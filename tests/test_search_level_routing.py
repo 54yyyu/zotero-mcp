@@ -363,8 +363,9 @@ def test_passage_search_fetches_enough_for_grouping(build):
 
     search.chroma_client.search = spy
 
+    # Passages come from a wide pool that is thinned per paper (test_passage_diversity.py).
     search.search("q", limit=5, level="passages")
-    assert seen["n_results"] == 20
+    assert seen["n_results"] == 200
 
     search.search("q", limit=5, level="articles")
     assert seen["n_results"] == 5
