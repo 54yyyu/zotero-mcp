@@ -6,6 +6,7 @@ import os
 import pytest
 
 from zotero_mcp import fulltext_cache
+from zotero_mcp.local_db import LocalZoteroReader
 
 
 @pytest.fixture
@@ -31,6 +32,55 @@ def test_round_trip_returns_text_and_source(cfg):
         "extracted body",
         "pdf",
     )
+
+
+@pytest.mark.parametrize("article_cached", [True, False])
+@pytest.mark.parametrize("legacy_hit", [True, False])
+def test_zotero_fallback_tracks_the_attachment_that_supplied_text(
+    cfg, tmp_path, monkeypatch, article_cached, legacy_hit,
+):
+    reader = LocalZoteroReader(
+        db_path=str(tmp_path / "zotero.sqlite"), pdf_max_pages=10,
+        fulltext_cache_enabled=True, config_path=cfg,
+    )
+    attachments = [
+        ("SUP00001", "storage:article_SI.pdf", "application/pdf"),
+        ("PDF00001", "storage:article.pdf", "application/pdf"),
+    ]
+    monkeypatch.setattr(reader, "_iter_parent_attachments", lambda item_id: iter(attachments))
+    monkeypatch.setattr(reader, "_extract_doc_from_file", lambda path: None)
+    supplement_dir = tmp_path / "storage" / "SUP00001"
+    article_dir = tmp_path / "storage" / "PDF00001"
+    supplement_dir.mkdir(parents=True)
+    article_dir.mkdir()
+    (supplement_dir / "article_SI.pdf").write_bytes(b"supplement")
+    (supplement_dir / ".zotero-ft-cache").write_text("Zotero supplement text")
+    article_path = article_dir / "article.pdf"
+    article_path.write_bytes(b"larger article PDF")
+    if article_cached:
+        (article_dir / ".zotero-ft-cache").write_text("Zotero article text")
+    stat = article_path.stat()
+    if legacy_hit:
+        _put(cfg, "PDF00001", stat.st_mtime_ns, stat.st_size, text="stale supplement text",
+             source="zotero-cache", profile="maxpages=10")
+
+    expected = (
+        ("Zotero article text", "PDF00001", "article.pdf") if article_cached
+        else ("Zotero supplement text", "SUP00001", "article_SI.pdf")
+    )
+    for _ in range(2):
+        result = reader.extract_fulltext_detailed(1, "ITEM1")
+        assert result.source == "zotero-cache"
+        assert result.text == expected[0]
+        assert (result.attachment_key, result.filename) == expected[1:]
+        assert result.other_attachments == (
+            (("SUP00001", "article_SI.pdf"),) if article_cached else (("PDF00001", "article.pdf"),)
+        )
+
+    if not legacy_hit and not article_cached:
+        assert fulltext_cache.get_cached_text(
+            "PDF00001", stat.st_mtime_ns, stat.st_size, profile="maxpages=10", config_path=cfg,
+        ) is None
 
 
 def test_changed_mtime_or_size_misses(cfg):

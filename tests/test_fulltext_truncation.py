@@ -11,7 +11,9 @@ extraction; these tests pin that they reach the caller and get rendered.
 """
 
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from conftest import DummyContext, FakeZotero
 
 import zotero_mcp.client as zotero_client
@@ -48,7 +50,7 @@ class _Reader(LocalZoteroReader):
         self._target = target
         self._cached = cached
 
-    def _resolve_extraction_target(self, item_id):
+    def _resolve_extraction_target(self, item_id, *, candidates=None):
         return (self._target, "ATT1") if self._target else None
 
     def _iter_parent_attachments(self, item_id):
@@ -244,3 +246,114 @@ def test_download_fallback_path_reports_truncation_too(monkeypatch):
 
     assert "## Full Text (pages 1-10 of 120 — TRUNCATED)" in out
     assert "start_page=11" in out
+
+
+@pytest.fixture
+def item_with_attachments(monkeypatch, tmp_path):
+    zot = FakeZotero()
+    attachments = [
+        ("PDF00001", "article.pdf", "application/pdf"),
+        ("SUP00001", "article_SI.pdf", "application/pdf"),
+        ("MD000001", "converted [draft].md", "text/markdown"),
+        ("MD000002", "converted [draft].md", "text/markdown"),
+        ("BIN00001", "unknown.bin", "application/octet-stream"),
+    ]
+    children = [
+        {"key": key, "data": {"itemType": "attachment", "filename": name, "contentType": mime}}
+        for key, name, mime in attachments
+    ]
+    zot._items.extend(children)
+    zot._children["PARENT01"] = children + [
+        children[2],
+        {"key": "NOTE0001", "data": {"itemType": "note", "title": "note.md"}},
+        {"key": "URL00001", "data": {"itemType": "attachment", "title": "link.pdf",
+                                     "contentType": "application/pdf", "linkMode": "linked_url"}},
+    ]
+    monkeypatch.setattr(retrieval._library, "get_library_backend", lambda: SimpleNamespace(get_item=zot.item))
+    monkeypatch.setattr(zotero_client, "get_zotero_client", lambda: zot)
+    monkeypatch.setattr(zotero_client, "configured_attachment_priority", lambda: ("pdf",))
+    monkeypatch.setattr(retrieval, "load_config", lambda: _FakeConfig())
+    monkeypatch.setattr(_FakeConfig.semantic_search.extraction, "attachment_priority", ("pdf",))
+
+    for key, name, _ in attachments:
+        path = tmp_path / "storage" / key / name
+        path.parent.mkdir(parents=True)
+        path.write_text("supplement body" * 10 if key == "SUP00001" else "article body")
+    return zot, attachments
+
+
+@pytest.mark.parametrize("mode", ["local", "indexed", "download"])
+def test_fulltext_names_the_selected_file_and_readable_siblings(
+    mode, item_with_attachments, monkeypatch, tmp_path,
+):
+    zot, attachments = item_with_attachments
+    monkeypatch.setattr(zotero_utils, "is_local_mode", lambda: mode == "local")
+
+    def parse(path, **kwargs):
+        return _doc(path.read_text(), page_count=1, truncated=False)
+
+    if mode == "local":
+        monkeypatch.setattr(LocalZoteroReader, "get_item_by_key", lambda self, key: SimpleNamespace(item_id=1))
+        monkeypatch.setattr(LocalZoteroReader, "_get_storage_dir", lambda self: tmp_path / "storage")
+        monkeypatch.setattr(LocalZoteroReader, "_iter_parent_attachments", lambda self, item_id: (
+            (key, f"storage:{name}", mime) for key, name, mime in attachments
+        ))
+        monkeypatch.setattr(local_db, "extract_file", parse)
+        monkeypatch.setattr(zotero_client, "get_zotero_client", lambda: pytest.fail("local read used the API"))
+    else:
+        def indexed_text(key):
+            assert key == "PDF00001"
+            return {"content": "article body"} if mode == "indexed" else {}
+
+        zot.fulltext_item = indexed_text
+
+        def download(key, _directory, filename, **kwargs):
+            assert mode == "download"
+            return SimpleNamespace(path=tmp_path / "storage" / key / filename, source="web")
+
+        monkeypatch.setattr(zotero_client, "download_attachment_file", download)
+        monkeypatch.setattr(zotero_client, "get_local_zotero_client", lambda: None)
+        monkeypatch.setattr(retrieval, "extract_file", parse)
+
+    out = retrieval.get_item_fulltext("PARENT01", ctx=DummyContext())
+
+    assert out.partition("\n\n---\n\n")[2] == (
+        "**Selected attachment:** article.pdf (`PDF00001`)\n\n"
+        "**Other readable attachments**\n"
+        "- article\\_SI.pdf (`SUP00001`)\n"
+        "- converted \\[draft\\].md (`MD000001`)\n"
+        "- converted \\[draft\\].md (`MD000002`)\n\n"
+        "## Full Text\n\narticle body"
+    )
+
+
+def test_direct_supplement_fulltext_names_only_that_file(item_with_attachments, monkeypatch):
+    zot, _ = item_with_attachments
+    monkeypatch.setattr(zotero_utils, "is_local_mode", lambda: False)
+    monkeypatch.setattr(zot, "children", lambda *a, **kw: pytest.fail("direct read fetched children"))
+    zot.fulltext_item = lambda key: {"content": {"SUP00001": "supplement body"}[key]}
+
+    out = retrieval.get_item_fulltext("SUP00001", ctx=DummyContext())
+
+    assert out.partition("\n\n---\n\n")[2] == (
+        "**Selected attachment:** article\\_SI.pdf (`SUP00001`)\n\n"
+        "## Full Text\n\nsupplement body"
+    )
+
+
+@pytest.mark.parametrize("title", ["Notes and/or annotations", ""])
+def test_indexed_file_without_filename_uses_title_or_key(title, item_with_attachments, monkeypatch):
+    zot, _ = item_with_attachments
+    zot._children["PARENT01"] = [{"key": "BIN00001", "data": {
+        "itemType": "attachment", "contentType": "application/epub+zip", "title": title,
+    }}]
+    monkeypatch.setattr(zotero_utils, "is_local_mode", lambda: False)
+    monkeypatch.setattr(zotero_client, "configured_attachment_priority", lambda: ("pdf", "other"))
+    zot.fulltext_item = lambda key: {"content": {"BIN00001": "indexed book text"}[key]}
+
+    out = retrieval.get_item_fulltext("PARENT01", ctx=DummyContext())
+
+    assert out.partition("\n\n---\n\n")[2] == (
+        f"**Selected attachment:** {title or 'BIN00001'} (`BIN00001`)\n\n"
+        "## Full Text\n\nindexed book text"
+    )

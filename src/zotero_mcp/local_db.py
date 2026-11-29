@@ -100,6 +100,9 @@ class FulltextExtraction:
     source: str
     page_count: int | None = None
     truncated: bool = False
+    attachment_key: str = ""
+    filename: str = ""
+    other_attachments: tuple[tuple[str, str], ...] = ()
 
 
 def _read_string_pref(prefs_path: Path, pref: str) -> str | None:
@@ -1650,19 +1653,9 @@ class LocalZoteroReader:
         # rather than a stub or thumbnail.
         return max(candidates, key=lambda p: p.stat().st_size)
 
-    def _resolve_extraction_target(self, item_id: int) -> tuple[Path, str] | None:
-        """Pick the attachment to extract for an item, by configured priority.
-
-        Returns ``(path, attachment_key)``, or None when the item has nothing
-        readable. Deliberately cheap — sqlite plus one ``stat()`` per
-        attachment, no parsing. That is what lets
-        :meth:`extract_fulltext_for_items` resolve every target in the parent
-        process (which owns the sqlite connection) and hand workers nothing
-        but a path.
-        """
-        candidates = []
-        keys: dict[Path, str] = {}
-        for key, path, ctype in self._iter_parent_attachments(item_id):
+    def _iter_extraction_candidates(self, attachments):
+        """Yield priority candidates for readable files that resolve on disk."""
+        for key, path, ctype in attachments:
             resolved = self._resolve_attachment_path(key, path or "")
             if not resolved or not resolved.exists():
                 # Filename drift fallback: scan the storage folder.
@@ -1676,13 +1669,15 @@ class LocalZoteroReader:
                 size = resolved.stat().st_size
             except OSError:
                 size = 0
-            candidates.append((category, size, resolved))
-            keys.setdefault(resolved, key)
+            yield category, size, (resolved, key)
 
-        target = pick_by_priority(candidates, self.attachment_priority)
-        if target is None:
-            return None
-        return target, keys.get(target, "")
+    def _resolve_extraction_target(self, item_id: int, *, candidates=None) -> tuple[Path, str] | None:
+        """Pick a readable ``(path, key)`` by configured priority without parsing."""
+        if candidates is None:
+            candidates = self._iter_extraction_candidates(self._iter_parent_attachments(item_id))
+        return pick_by_priority(
+            candidates, self.attachment_priority, identity=lambda value: (value[0].name, value[1])
+        )
 
     def _cache_profile(self) -> str:
         """Extraction settings that change the text produced for one file.
@@ -1701,13 +1696,17 @@ class LocalZoteroReader:
             st = target.stat()
         except OSError:
             return None
-        return fulltext_cache.get_cached_text(
+        hit = fulltext_cache.get_cached_text(
             attachment_key,
             st.st_mtime_ns,
             st.st_size,
             profile=self._cache_profile(),
             config_path=self.config_path,
         )
+        # Older versions could store another child's Zotero cache under this key.
+        if hit and hit[1] == "zotero-cache" and self._read_zotero_ft_cache(attachment_key) != hit[0]:
+            return None
+        return hit
 
     def _cache_store(
         self,
@@ -1744,24 +1743,24 @@ class LocalZoteroReader:
         item_id: int,
         chosen: tuple[Path, str] | None = None,
         item_key: str | None = None,
-    ) -> tuple[str, str] | None:
-        """Read Zotero's own ``.zotero-ft-cache`` for whatever we could not parse.
+        *,
+        attachments=None,
+    ) -> FulltextExtraction | None:
+        """Try the chosen attachment's Zotero cache, then those of its siblings."""
+        if chosen:
+            target, key = chosen
+            if cached := self._read_zotero_ft_cache(key):
+                self._cache_store(target, key, item_key, cached, "zotero-cache")
+                return FulltextExtraction(cached, "zotero-cache", attachment_key=key, filename=target.name)
 
-        When ``chosen`` is given, the result is written to the transient cache
-        against that attachment. This matters more than it looks: an
-        image-only PDF parses to an empty string, so without it every run
-        re-parses the file just to rediscover there is nothing in it — and
-        the files that behave this way are scanned books, the slowest things
-        in a library to parse. Keying on the chosen attachment keeps the
-        entry invalidating normally when the file changes.
-        """
-        for key, _path, _ctype in self._iter_parent_attachments(item_id):
-            cached = self._read_zotero_ft_cache(key)
-            if cached:
-                result = (cached, "zotero-cache")
-                if chosen:
-                    self._cache_store(chosen[0], chosen[1], item_key, cached, "zotero-cache")
-                return result
+        if attachments is None:
+            attachments = self._iter_parent_attachments(item_id)
+        for key, path, _ctype in attachments:
+            if chosen and key == chosen[1]:
+                continue
+            if cached := self._read_zotero_ft_cache(key):
+                filename = _api_filename(path).rsplit("\\", 1)[-1]
+                return FulltextExtraction(cached, "zotero-cache", attachment_key=key, filename=filename)
         return None
 
     def extract_fulltext_detailed(
@@ -1790,32 +1789,46 @@ class LocalZoteroReader:
         they are set on that path alone: both caches store flat text with no
         page bookkeeping, and neither is page-capped to begin with (#448).
         """
-        chosen = self._resolve_extraction_target(item_id)
+        attachments = list(self._iter_parent_attachments(item_id))
+        candidates = list(self._iter_extraction_candidates(attachments))
+        chosen = self._resolve_extraction_target(item_id, candidates=candidates)
+        result = self._extract_resolved_fulltext(item_id, chosen, item_key, attachments=attachments)
+        if result:
+            names = {key: path.name for _, _, (path, key) in candidates}
+            result.filename = names.pop(result.attachment_key, result.filename)
+            if not result.filename:
+                attachment = self.get_attachment_by_key(result.attachment_key)
+                result.filename = (attachment or {}).get("title") or result.attachment_key
+            result.other_attachments = tuple(names.items())
+        return result
 
+    def _extract_resolved_fulltext(
+        self, item_id: int, chosen: tuple[Path, str] | None, item_key: str | None, *, attachments=None
+    ) -> FulltextExtraction | None:
         # 1. Best attachment by the configured priority.
         if chosen:
             target, attachment_key = chosen
             hit = self._cache_lookup(target, attachment_key)
             if hit:
-                return FulltextExtraction(*hit)
+                return FulltextExtraction(*hit, attachment_key=attachment_key, filename=target.name)
             doc = self._extract_doc_from_file(target)
             if doc:
                 source = _source_for_path(target)
                 self._cache_store(target, attachment_key, item_key, doc.text, source)
                 return FulltextExtraction(
-                    doc.text, source, doc.page_count, doc.truncated
+                    doc.text, source, doc.page_count, doc.truncated,
+                    attachment_key=attachment_key, filename=target.name,
                 )
 
         # 2. Zotero's own cache, for whatever step 1 could not read.
-        cached = self._zotero_ft_cache_fallback(item_id, chosen, item_key)
-        return FulltextExtraction(*cached) if cached else None
+        return self._zotero_ft_cache_fallback(item_id, chosen, item_key, attachments=attachments)
 
     def _extract_fulltext_for_item(
         self, item_id: int, item_key: str | None = None
     ) -> tuple[str, str] | None:
-        """``extract_fulltext_detailed`` as the ``(text, source)`` pair that the
-        indexing paths consume."""
-        extraction = self.extract_fulltext_detailed(item_id, item_key)
+        """Return the ``(text, source)`` pair that the indexing paths consume."""
+        chosen = self._resolve_extraction_target(item_id)
+        extraction = self._extract_resolved_fulltext(item_id, chosen, item_key)
         return (extraction.text, extraction.source) if extraction else None
 
     def close(self):
@@ -2241,7 +2254,8 @@ class LocalZoteroReader:
         # .zotero-ft-cache, exactly as the sequential path does. Cheap file
         # reads, so there is nothing to gain from parallelising them.
         for item_id, item_key, chosen in deferred:
-            yield item_id, self._zotero_ft_cache_fallback(item_id, chosen, item_key)
+            cached = self._zotero_ft_cache_fallback(item_id, chosen, item_key)
+            yield item_id, (cached.text, cached.source) if cached else None
 
     def get_attachment_paths(self, parent_key: str) -> list[dict]:
         """Return resolved filesystem paths for a parent item's attachments.

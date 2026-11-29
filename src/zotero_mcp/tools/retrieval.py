@@ -68,6 +68,36 @@ def _fulltext_section_heading(
     )
 
 
+def _format_attachment_fulltext(
+    metadata: str,
+    text: str,
+    key: str,
+    name: str,
+    other_attachments: tuple[tuple[str, str], ...],
+    *,
+    heading: str = "## Full Text",
+    notice: str = "",
+) -> str:
+    def label(attachment_key: str, display_name: str) -> str:
+        display_name = " ".join((display_name or attachment_key).splitlines())
+        escaped = re.sub(r"([\\`*_{}\[\]()<>~!|&])", r"\\\1", display_name)
+        return f"{escaped} (`{attachment_key}`)"
+
+    selected = f"**Selected attachment:** {label(key, name)}"
+    alternatives = []
+    seen = {key}
+    for other_key, other_name in other_attachments:
+        if other_key and other_key not in seen:
+            alternatives.append(f"- {label(other_key, other_name)}")
+            seen.add(other_key)
+    other = "\n".join(["**Other readable attachments**", *alternatives]) if alternatives else ""
+    body = "\n\n".join(part for part in (selected, other, heading, notice, text) if part)
+    return _helpers._prepend_size_warning(
+        f"{metadata}\n\n---\n\n{body}",
+        "Consider using zotero_semantic_search to find specific content instead of reading full papers."
+    )
+
+
 @mcp.tool(
     name="zotero_get_item_metadata",
     description=(
@@ -209,12 +239,9 @@ def get_item_fulltext(
                             heading, notice = _fulltext_section_heading(
                                 extracted.truncated, extracted.page_count, max_pages, item_key
                             )
-                            body = "\n\n".join(
-                                part for part in (heading, notice, extracted.text) if part
-                            )
-                            return _helpers._prepend_size_warning(
-                                f"{metadata}\n\n---\n\n{body}",
-                                "Consider using zotero_semantic_search to find specific content instead of reading full papers."
+                            return _format_attachment_fulltext(
+                                metadata, extracted.text, extracted.attachment_key, extracted.filename,
+                                extracted.other_attachments, heading=heading, notice=notice,
                             )
         except Exception as local_extract_error:
             local_extract_error_msg = str(local_extract_error)
@@ -235,9 +262,10 @@ def get_item_fulltext(
             full_text_data = zot.fulltext_item(attachment.key)
             if full_text_data and "content" in full_text_data and full_text_data["content"]:
                 ctx.info("Successfully retrieved full text from Zotero's index")
-                return _helpers._prepend_size_warning(
-                    f"{metadata}\n\n---\n\n## Full Text\n\n{full_text_data['content']}",
-                    "Consider using zotero_semantic_search to find specific content instead of reading full papers."
+                return _format_attachment_fulltext(
+                    metadata, full_text_data["content"], attachment.key,
+                    attachment.filename or getattr(attachment, "title", ""),
+                    getattr(attachment, "other_attachments", ()),
                 )
         except Exception as fulltext_error:
             ctx.info(f"Couldn't retrieve indexed full text: {str(fulltext_error)}")
@@ -270,10 +298,10 @@ def get_item_fulltext(
                     heading, notice = _fulltext_section_heading(
                         doc.truncated, doc.page_count, max_pages, item_key
                     )
-                    body = "\n\n".join(part for part in (heading, notice, doc.text) if part)
-                    return _helpers._prepend_size_warning(
-                        f"{metadata}\n\n---\n\n{body}",
-                        "Consider using zotero_semantic_search to find specific content instead of reading full papers."
+                    return _format_attachment_fulltext(
+                        metadata, doc.text, attachment.key,
+                        attachment.filename or getattr(attachment, "title", ""),
+                        getattr(attachment, "other_attachments", ()), heading=heading, notice=notice,
                     )
 
                 error_details = "\n".join(f"  - {err}" for err in download.errors) or "  - No download source succeeded"

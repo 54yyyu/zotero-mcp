@@ -67,6 +67,10 @@ ATTACHMENT_CATEGORIES = ("pdf", "html", "markdown", "text", "other")
 #: behaviour exactly, because ``"other"`` sweeps up markdown and plain text
 #: together and the larger file wins.
 DEFAULT_ATTACHMENT_PRIORITY = ("pdf", "html", "other")
+_SUPPLEMENT_STEM = re.compile(
+    r"(?<![^\W_])(?:si|suppl?|supplement(?:al|ary|s)?|supporting|appendix|appendices|esm)(?:[_-]?\d+)?(?![^\W_])",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -755,13 +759,15 @@ def normalize_attachment_priority(priority) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
-def pick_by_priority(candidates, priority=DEFAULT_ATTACHMENT_PRIORITY):
+def pick_by_priority(candidates, priority=DEFAULT_ATTACHMENT_PRIORITY, *, identity=None):
     """Choose one attachment from ``candidates`` by category priority.
 
     ``candidates`` is an iterable of ``(category, size, value)``. The first
-    priority entry with any match wins, and within that bucket the largest
-    ``size`` wins — for PDFs that reliably picks the body over a stub or a
-    thumbnail. Returns the chosen ``value``, or ``None`` if nothing matched.
+    priority entry with any match wins. If ``identity(value)`` supplies a
+    ``(filename, attachment_key)`` pair, supplement-looking names rank below
+    other names in that bucket. Size still favors a full file over a stub,
+    and filename and key break size ties. Returns the chosen ``value``, or
+    ``None`` if nothing matched.
 
     ``"other"`` matches every category *not named elsewhere* in the list. So
     the default ``("pdf", "html", "other")`` sweeps markdown and plain text
@@ -770,6 +776,12 @@ def pick_by_priority(candidates, priority=DEFAULT_ATTACHMENT_PRIORITY):
     that is neither named nor covered by an ``"other"`` entry is never
     chosen, which is how a caller opts out of a format entirely.
     """
+    def rank(candidate):
+        _, size, value = candidate
+        filename, key = identity(value) if identity else ("", "")
+        stem = Path(filename.replace("\\", "/")).stem
+        return bool(_SUPPLEMENT_STEM.search(stem)), -size, filename.casefold(), filename, key
+
     candidates = list(candidates)
     if not candidates:
         return None
@@ -780,7 +792,7 @@ def pick_by_priority(candidates, priority=DEFAULT_ATTACHMENT_PRIORITY):
         else:
             bucket = [c for c in candidates if c[0] == entry]
         if bucket:
-            return max(bucket, key=lambda c: c[1])[2]
+            return min(bucket, key=rank)[2]
     return None
 
 
