@@ -133,7 +133,7 @@ const BASE = `
 .zmc .stat[data-state="warn"] .stat__dot { background: var(--warn); }
 .zmc .stat[data-state="bad"] .stat__dot { background: var(--danger); }
 .zmc .stat[data-state="checking"] .stat__dot { animation: zmc-pulse 900ms ease-in-out infinite; }
-.zmc .body, .zmc .chat, .zmc .viewhost { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.zmc .body, .zmc .chat, .zmc .viewhost { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .zmc .body { position: relative; }
 .zmc .dock { flex: none; width: 100%; max-width: 46rem; margin: 0 auto; padding: 0 var(--s4) var(--s3); }
 
@@ -302,7 +302,7 @@ const BASE = `
 .zmc .menu__note--bad { color: var(--danger); }
 
 /* ---------- other screens ---------- */
-.zmc .vw { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.zmc .vw { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .zmc .vw__head { flex: none; display: flex; align-items: center; gap: var(--s1); padding: var(--s2) var(--s4) 0 var(--s2); }
 .zmc .vw__t { font-size: var(--fs-5); }
 .zmc .vw__body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s1) var(--s4) var(--s5); overscroll-behavior: contain; }
@@ -333,7 +333,7 @@ const BASE = `
 .zmc .status__top { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: var(--s1) 0 var(--s3); }
 .zmc .status__sum { display: flex; align-items: center; gap: var(--s2); font-weight: 500; }
 .zmc .status__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); } .zmc .status__dot[data-ok="true"] { background: var(--ok); }
-.zmc .checks { display: grid; gap: var(--s2); }
+.zmc .checks { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
 .zmc .check { display: flex; gap: var(--s3); padding: var(--s3); border: 1px solid var(--rule); border-radius: var(--r2); background: var(--paper-raised); }
 .zmc .check--bad { border-color: var(--rule-strong); box-shadow: inset 2px 0 0 var(--warn); }
 .zmc .check__i { color: var(--ok); } .zmc .check--bad .check__i { color: var(--warn); } .zmc .check__i svg { width: 16px; height: 16px; margin-top: 1px; }

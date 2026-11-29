@@ -29,7 +29,7 @@ const OVERFLOW = () => {
     if (r.width && r.right > app.right + 1) out.push(`${el.tagName.toLowerCase()}.${el.className}`);
     if (r.width && r.left < app.left - 1) out.push(`left:${el.tagName.toLowerCase()}.${el.className}`);
   }
-  for (const s of root.querySelectorAll(".feed, .vw__body, .composer, .hd, .dock")) if (s.scrollWidth > s.clientWidth + 1) out.push(`scrollX:${s.className}`);
+  for (const s of root.querySelectorAll(".feed, .vw__body, .wel, .composer, .hd, .dock")) if (s.scrollWidth > s.clientWidth + 1) out.push(`scrollX:${s.className}`);
   return [...new Set(out)];
 };
 
@@ -1195,6 +1195,60 @@ await test("welcome: if the chosen agent is unusable and another works, it start
   await p.waitForSelector(".wcard--on");
   assert.match(await p.locator(".wcard--on").innerText(), /pi/);
 }, { params: { welcome: "1", doctor: "backend" } });
+
+for (const width of [400, 630]) {
+  await test(`welcome: long unavailable agent reasons truncate and stay inside the panel at ${width}px`, async (p) => {
+    await p.waitForFunction(() => {
+      const s = window.__zmc.shadow;
+      return s.querySelectorAll(".wrow").length >= 4 && !s.querySelector(".wrow--pending") && !s.querySelector(".sk");
+    });
+    await sim(p, () => {
+      const reasons = {
+        "claude-code": "请安装 Claude Code（https://claude.com/claude-code），然后运行一次 `claude` 以登录。",
+        codex: "请安装 Codex（npm i -g @openai/codex），然后运行 `codex login`。",
+        pi: "请安装 pi（npm i -g @earendil-works/pi-coding-agent）并配置服务商。",
+        opencode: "请安装 OpenCode（npm i -g opencode-ai）。可用 `opencode auth login` 添加服务商，或直接使用它的免费模型。",
+      };
+      for (const st of window.__zmc.sim.statuses) {
+        st.available = false;
+        st.account = undefined;
+        if (reasons[st.id]) st.reason = reasons[st.id];
+      }
+    });
+    await p.locator(".wfoot__acts .btn:has(svg)").click();
+    await p.waitForFunction(() => {
+      const s = window.__zmc.shadow;
+      return s.querySelectorAll(".wrow").length >= 4 && !s.querySelector(".wrow--pending") && !s.querySelector(".sk");
+    });
+    await p.waitForTimeout(150);
+    assert.deepEqual(await p.evaluate(OVERFLOW), []);
+    const cards = await p.evaluate(() => [...window.__zmc.shadow.querySelectorAll(".wcard")].map((c) => {
+      const cr = c.getBoundingClientRect();
+      const st = c.querySelector(".wcard__st");
+      const sr = st.getBoundingClientRect();
+      const stl = c.querySelector(".wcard__stl");
+      return {
+        stVisible: sr.width > 0 && sr.height > 0,
+        stInside: sr.left >= cr.left - 0.5 && sr.right <= cr.right + 0.5,
+        stlCut: stl.scrollWidth > stl.clientWidth,
+        stlInside: stl.getBoundingClientRect().right <= sr.right + 0.5,
+      };
+    }));
+    assert.equal(cards.length, 5);
+    for (const c of cards) {
+      assert.equal(c.stVisible, true);
+      assert.equal(c.stInside, true);
+      assert.equal(c.stlInside, true);
+    }
+    assert.equal(cards.some((c) => c.stlCut), true, "long install instructions truncate cleanly inside .wcard__stl");
+    assert.equal(await p.evaluate(() => window.__zmc.shadow.querySelector(".wel").scrollTop), 0);
+    await p.locator(".wfoot__acts .lnk").click();
+    await p.waitForSelector("section.sec");
+    await p.keyboard.press("Escape");
+    await p.waitForSelector(".wel");
+    assert.equal(await p.evaluate(() => window.__zmc.shadow.querySelector(".wel").scrollTop), 0);
+  }, { width, params: { welcome: "1", lang: "zh-CN", doctor: "many" } });
+}
 
 const look = (p) => p.evaluate(() => { const z = window.__zmc.shadow.querySelector(".zmc"); const cs = getComputedStyle(z); return { ...z.dataset, accent: cs.getPropertyValue("--accent").trim(), veil: cs.getPropertyValue("--bg-veil").trim(), img: cs.getPropertyValue("--bg-img").trim().slice(0, 30), fs4: cs.getPropertyValue("--fs-4").trim(), before: getComputedStyle(z, "::before").backgroundImage.slice(0, 40) }; });
 const appearance = (p) => p.evaluate(() => JSON.parse(JSON.stringify(window.__zmc.host.getSettings().appearance)));
