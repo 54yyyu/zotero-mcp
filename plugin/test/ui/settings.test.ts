@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FakeHost } from "../../src/ui/fake-host.ts";
 import { CATALOGS, defaultSettings } from "../../src/ui/fake-catalog.ts";
-import { addPrompt, editPrompt, effective, modeHelp, removePrompt, setAuth, setFlag, setFolder, setPerBackend, shortPath, shortcuts } from "../../src/ui/settings-model.ts";
+import { addPrompt, editPrompt, effective, isAgentShown, modeHelp, removePrompt, setAgentShown, setAuth, setFlag, setFolder, setPerBackend, shortPath, shortcuts, visibleBackends } from "../../src/ui/settings-model.ts";
+import { withDefaults } from "../../src/zotero/defaults.ts";
 
 const host = () => new FakeHost({ speed: 0, noHistory: true });
 
@@ -109,6 +110,27 @@ test("chat folder: choose saves it, use default clears it, a cancelled picker ch
   assert.equal(h.getSettings().chatFolder, picked);
   await h.setSettings(setFolder(""));
   assert.equal(h.about().workspace, "/Users/you/Documents/Zotero-Agent");
+});
+
+test("model menu agents: unconfigured hidden by default, active always shown, manual overrides respected", async () => {
+  const h = host();
+  const statuses = await h.runtime.detect();
+  assert.deepEqual(visibleBackends(h.getSettings(), statuses), ["claude-code", "pi", "opencode"], "unavailable codex and unconfigured custom are hidden by default");
+  assert.deepEqual(visibleBackends(h.getSettings(), null), ["claude-code"], "before detect(), only active and explicitly shown agents show");
+
+  await h.setSettings(setAgentShown(h.getSettings(), "codex", true));
+  await h.setSettings(setAgentShown(h.getSettings(), "custom", true));
+  await h.setSettings(setAgentShown(h.getSettings(), "pi", false));
+  assert.deepEqual(visibleBackends(h.getSettings(), statuses), ["claude-code", "codex", "opencode", "custom"]);
+  assert.equal(isAgentShown(h.getSettings(), statuses, "claude-code"), true);
+
+  await h.setSettings(setAgentShown(h.getSettings(), "claude-code", false));
+  assert.equal(isAgentShown(h.getSettings(), statuses, "claude-code"), true, "active settings backend stays visible even if marked false");
+  assert.equal(isAgentShown(h.getSettings(), statuses, "pi", "pi"), true, "active session backend stays visible even when hidden");
+
+  const sanitized = withDefaults({ shownAgents: { codex: true, bogus: true, pi: "yes" } as never });
+  assert.deepEqual(sanitized.shownAgents, { codex: true });
+  assert.deepEqual(withDefaults({ shownAgents: "junk" as never }).shownAgents, {});
 });
 
 test("a path is shortened in the middle, keeping the start and the last folder", () => {

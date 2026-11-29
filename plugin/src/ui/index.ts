@@ -16,8 +16,8 @@ import { Feed } from "./messages.ts";
 import { answerNote } from "./notes.ts";
 import { answerText, promptFor } from "./transcript.ts";
 import { settingsView } from "./settings.ts";
-import { ownProviders } from "./settings-model.ts";
-import { BACKEND_LABEL, BACKENDS, emptyState, historyView, setupCard, statusView } from "./views.ts";
+import { ownProviders, visibleBackends } from "./settings-model.ts";
+import { BACKEND_LABEL, emptyState, historyView, setupCard, statusView } from "./views.ts";
 import { welcomeView } from "./welcome.ts";
 import { enabledSkills, invocationText, parseInvocation, pinned, skillPath } from "./skills-model.ts";
 import { resolveLanguage, setLanguage, t } from "../i18n.ts";
@@ -379,11 +379,13 @@ class Panel {
     const saved = (k: "model" | "mode" | "effort") => s[k][b] || cat?.[k];
     // The agent's own default: what this session started on by itself, else what a probe session started on.
     const defaultModel = (sess?.backend === b ? sess.defaultModel() : undefined) ?? cat?.model;
+    const active = sess?.backend ?? b;
     return {
-      backend: sess?.backend ?? b,
-      agents: BACKENDS.map((id) => {
+      backend: active,
+      agents: visibleBackends(s, this.health.statuses, active).map((id) => {
         const st = this.health.statuses?.find((x) => x.id === id);
-        return { id, label: BACKEND_LABEL[id], available: st?.available, reason: st?.reason };
+        const label = (id === "custom" && s.customAgent?.label) || BACKEND_LABEL[id];
+        return { id, label, available: st?.available, reason: st?.reason };
       }),
       defaultEffort: this.catalogs.get(sess?.backend ?? b)?.effort,
       models: sess?.models() ?? cat?.models ?? [], model: sess ? sess.currentModel() : saved("model"), defaultModel,

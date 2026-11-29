@@ -292,6 +292,8 @@ export interface SkillHost {
 export interface PanelSettings {
   backend: BackendId;
   customAgent?: CustomAgentConfig;
+  /** Per backend: whether it appears in the composer's model menu (`true` = shown, `false` = hidden); omitted follows `available`. */
+  shownAgents?: Partial<Record<BackendId, boolean>>;
   /** Per backend; "" means the backend's own default. Ids are the backend's, so they are never shared between backends. */
   model: BackendValues<string>;
   mode: BackendValues<string>;
