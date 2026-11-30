@@ -252,6 +252,65 @@ class TestSearchWithVariants:
         assert zot.items.call_count == 1
         assert [item["key"] for item in result] == [f"N{i}" for i in range(limit)]
 
+    @staticmethod
+    def _fulltext_zot(requests):
+        """A Zotero whose only match for 'backpropagation' is inside a PDF.
+
+        Like the Web and local APIs, an 'everything' search answers a
+        full-text match with the attachment whose indexed text matched, not
+        with its parent item.
+        """
+        book = {"key": "BOOK0001", "data": {"itemType": "book", "title": "Deep Learning"}}
+        pdf = {"key": "ATTA0001", "data": {"itemType": "attachment", "parentItem": "BOOK0001"}}
+        zot = MagicMock()
+
+        def fake_add_params(**kw):
+            requests.append(kw)
+
+        def fake_items():
+            kw = requests[-1]
+            if "itemKey" in kw:
+                return [book] if "BOOK0001" in kw["itemKey"].split(",") else []
+            if kw.get("qmode") == "everything" and kw.get("itemType") == "attachment":
+                return [pdf]
+            return []
+
+        zot.add_parameters = fake_add_params
+        zot.items = fake_items
+        return zot
+
+    def test_everything_mode_returns_the_parent_of_a_fulltext_hit(self):
+        # The default itemType '-attachment' filters out the attachment that
+        # carries a full-text match, so without mapping it to its parent an
+        # 'everything' search never found a word inside a PDF.
+        requests = []
+        zot = self._fulltext_zot(requests)
+
+        result = search_module._search_with_variants(zot, "backpropagation", "everything", 10)
+
+        assert [item["key"] for item in result] == ["BOOK0001"]
+
+    def test_fulltext_parents_keep_the_callers_filters(self):
+        requests = []
+        zot = self._fulltext_zot(requests)
+
+        search_module._search_with_variants(
+            zot, "backpropagation", "everything", 10, item_type="book", tag=["ml"]
+        )
+
+        parent_fetch = next(kw for kw in requests if "itemKey" in kw)
+        assert parent_fetch["itemType"] == "book"
+        assert parent_fetch["tag"] == ["ml"]
+
+    def test_titlecreatoryear_does_not_search_fulltext_hits(self):
+        requests = []
+        zot = self._fulltext_zot(requests)
+
+        result = search_module._search_with_variants(zot, "backpropagation", "titleCreatorYear", 10)
+
+        assert result == []
+        assert [kw["itemType"] for kw in requests] == ["-attachment"]
+
 
 class TestSearchItemsCollectionKeyExcludesNotes:
     """search_items's collection_key path bypasses _search_with_variants
