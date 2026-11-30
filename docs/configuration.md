@@ -326,7 +326,9 @@ ChromaDB loads the whole vector index into memory the first time a search runs, 
 
 Passages and articles load separately, and the passage ChromaDB collection is much the larger. Once a worker has loaded passages, only passage activity keeps it running: a passage search, or an update that writes or deletes passages. Article searches alone let it exit after the wait, and the next one starts a new worker that loads articles only. On an index whose passages are still in the article collection (not yet migrated with `migrate-index`), every call keeps the worker. The worker never exits while an index update runs in the server.
 
-The article reload is quick: on an Apple M1 Max, a new worker answered its first article search in under a second for 50,000 articles, while the first passage search over 1.2 million passages took 6 to 7 s and about 15 GB. When the first passage search in a new worker takes 5 s or more, its result says so. To set the wait:
+The article reload is quick: on an Apple M1 Max, a new worker answered its first article search in under a second for 50,000 articles, while the first passage search over 1.2 million passages took 6 to 7 s and about 15 GB. When the first passage search in a new worker takes 5 s or more, its result says so.
+
+A local reranker (`reranker.enabled` with no `provider`) runs in the server process, not the worker, and is freed on the same timer: when the worker exits, the server drops the cross-encoder and empties PyTorch's GPU cache. On an Apple M3 Max with `BAAI/bge-reranker-v2-m3`, that took the server from 3.9 GB to 0.4 GB. With idle unload on, the server also skips loading the reranker at startup, so a client that never searches never loads it; the first search, and the first after each idle exit, loads it again, which takes a few seconds. To set the wait:
 
 ```json
 {
@@ -338,7 +340,7 @@ The article reload is quick: on an Apple M1 Max, a new worker answered its first
 
 | Setting | Default | What it does |
 |---|---|---|
-| `idle_unload_minutes` | `0` (off) | Minutes without a semantic search or index update before the worker exits. Once the worker has loaded passages from their own ChromaDB collection, only passage searches and updates that write or delete passages count. It never exits during an index update in the server. `0` runs ChromaDB inside the server, where the index stays loaded until the server exits. |
+| `idle_unload_minutes` | `0` (off) | Minutes without a semantic search or index update before the worker exits. Once the worker has loaded passages from their own ChromaDB collection, only passage searches and updates that write or delete passages count. It never exits during an index update in the server. A local reranker is unloaded at the same time. `0` runs ChromaDB inside the server, where the index and the reranker stay loaded until the server exits. |
 
 The status tool (`zotero_get_search_database_status`) reads its counts from the database file and never loads the index. Command-line tools such as `update-db` run ChromaDB in their own process, which frees the index when the command finishes.
 
