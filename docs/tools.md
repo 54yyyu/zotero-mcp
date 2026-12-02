@@ -34,7 +34,7 @@ group name is an error at startup rather than a silent no-op.
 | `feeds` | off | Zotero RSS feed subscriptions |
 | `relations` | off | Explicit item-to-item "related items" links |
 | `libraries` | **on** | List and switch between personal/group libraries |
-| `libraries-copy` | off | Copy items between libraries (`zotero_copy_items_between_libraries`) — separate from `libraries` since most multi-library users never call it |
+| `libraries-copy` | off | Copy items or the direct entries of one collection between libraries (`zotero_copy_items_between_libraries`) |
 | `search-admin` | **on** | Build and inspect the semantic search index (needs the `[semantic]` extra) |
 | `pdf-geometry` | **on** | Page layout and PDF outline — pairs with area annotations |
 | `chatgpt-connector` | auto | The `search`/`fetch` pair required by ChatGPT deep research |
@@ -141,6 +141,26 @@ not proof the paper stands. A retraction hidden in Zotero is not flagged.
 ### 🏛 Libraries (`libraries`)
 - `zotero_list_libraries`: Personal, group and feed libraries with their IDs
 - `zotero_switch_library`: Set the library every later call works on
+
+#### Copy references to a group collection (`libraries-copy`)
+
+Enable this tool with `ZOTERO_MCP_TOOLSETS=default,libraries-copy`.
+
+For a shared reference list, create the group [on zotero.org](https://www.zotero.org/groups/new),
+then find its ID with `zotero_list_libraries`. In that group, choose an existing
+collection or create one with `zotero_manage_collection`.
+
+Call `zotero_copy_items_between_libraries` with `source_collection_key`,
+`target_library_id` and `target_collection_key`. If the personal library holds
+the source, pass `source_library_id="0"`. The tool copies the collection's
+direct bibliographic entries and their child notes. Set `copy_attachments=false`
+to omit child attachments. The collection hierarchy and standalone notes or
+attachments are outside this copy operation.
+
+Set `if_exists="file"` to add matching items to the destination collection
+without creating duplicates. Matching uses DOI, ISBN or URL. The default
+`if_exists="skip"` leaves matching items as they are. You can also pass an
+explicit list of `item_keys` in place of `source_collection_key`.
 
 ### 🧹 Duplicates (`duplicates`)
 - `zotero_find_duplicates`: Find duplicate items by title and/or DOI, paged with `limit`/`offset`. With a readable local SQLite backend, scanning works with Zotero closed and has no item-count ceiling; API scans keep the 5,000-item ceiling (scope with `collection_key`)
