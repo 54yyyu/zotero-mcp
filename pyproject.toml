@@ -73,6 +73,12 @@ semantic = [
     # >=1.0.0 for chromadb.utils.embedding_functions.register_embedding_function,
     # used to register the custom OpenAI/Gemini/HF embedding functions (#315).
     "chromadb>=1.0.0",
+    # Used directly by the CPU Arctic Embed presets. Chroma already installs
+    # NumPy, ONNX Runtime and Tokenizers as semantic-search dependencies.
+    "huggingface-hub>=0.23.0",
+    "numpy>=1.22.5",
+    "onnxruntime>=1.14.1",
+    "tokenizers>=0.13.2",
     "sentence-transformers>=2.2.0",
     "openai>=1.30.0",
     "google-genai>=0.7.0",
