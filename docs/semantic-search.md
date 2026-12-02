@@ -28,6 +28,7 @@ zotero-mcp setup --semantic-config-only
 - **OpenAI**: Better quality, requires API key (`text-embedding-3-small` or `text-embedding-3-large`)
 - **Gemini**: Better quality, requires API key (`gemini-embedding-001`)
 - **Ollama**: Runs locally via Ollama API (requires model name, e.g., 'qwen3-embedding')
+- **Snowflake Arctic Embed**: Quantized local embeddings using ONNX Runtime on CPU
 
 ### Instructions for query embeddings
 
@@ -50,11 +51,36 @@ model name):
 
 Queries become `Instruct: <instruction>\nQuery: <query>`. Document text is
 unchanged, so changing only this setting does not require re-indexing. Omit it,
-set it to `null`, or use an empty/whitespace-only string to keep plain queries.
+set it to `null`, or use an empty/whitespace-only string to use the model's
+default query behavior.
 The setting is saved with the embedding function's configuration and restored
 when the collection is reopened. Instructions are per embedding-function
-instance, even when HuggingFace instances share the same loaded model. No
-instruction is selected automatically; choose one appropriate for your model.
+instance, even when HuggingFace instances share the same loaded model. Arctic
+Embed presets use the model's retrieval prompt when no instruction is set.
+
+### Snowflake Arctic Embed on CPU
+
+Install Zotero MCP with the `[semantic]` extra as above and set
+`embedding_model` in your semantic-search configuration:
+
+```json
+{
+  "semantic_search": {
+    "embedding_model": "snowflake-arctic-embed-xs"
+  }
+}
+```
+
+The available presets share the `snowflake-arctic-embed-` prefix and end in
+`xs`, `s`, `m`, `m-long`, `l`, `m-v2.0`, or `l-v2.0`. Both v2.0 models support
+multilingual retrieval. The presets download the published
+INT8 checkpoint on first use and run inference locally on CPU. The model's
+retrieval prompt applies to queries only. An explicit `query_instruction`
+takes precedence.
+
+Switching to a preset changes the embedding model, even if you previously used
+the corresponding full Hugging Face ID. Rebuild your index with
+`zotero-mcp update-db --force-rebuild`.
 
 ### Ollama
 
