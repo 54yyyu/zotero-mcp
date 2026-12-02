@@ -30,9 +30,15 @@
 //                            and Stop (session/cancel) is the way out. Measured 2026-11-12 with no account (Zen's free
 //                            models): handshake, chat, session/load, the zotero-cli skill and a locked Translate session,
 //                            through this runtime. Not measured: paid providers' model lists and effort names, Windows.
+//   omp 19.2.1 (measured 2026-11-28)  no bridge: `omp acp`. configOptions: mode (default, plan) / model ("provider/model") /
+//                            thinking (category thought_level, only for a model with reasoning levels); a `modes` block too;
+//                            no `models`. An unknown method is -32603 "Internal error" {details:"Unknown ACP ext method: …"},
+//                            NOT -32601, so the model call must be picked from what session/new advertised (session.ts
+//                            #modelVia). session/set_config_option works and answers with the full configOptions plus a
+//                            config_option_update update; session/set_mode works; `_meta.steering` is advertised.
 import type { BackendId, BuiltinBackendId, Spawner } from "../types.ts";
 import { dirnameOf, findBinary } from "./env.ts";
-import { shimTarget } from "./windows.ts";
+import { readShimTarget } from "./windows.ts";
 import { t } from "../i18n.ts";
 import type { Key } from "../i18n.ts";
 
@@ -225,12 +231,10 @@ export async function findClaudeExecutable(spawner: Spawner, env: Record<string,
   if (!cli || !spawner.windows || !/\.(cmd|bat)$/i.test(cli)) return cli;
 
   try {
-    const opts = { env, timeoutMs: 10_000 };
-    const shim = await spawner.run(node, ["-e", 'process.stdout.write(require("fs").readFileSync(process.argv[1], "utf8"))', cli], opts);
-    const target = shim.code === 0 ? shimTarget(shim.stdout) : null;
+    const target = await readShimTarget(spawner, env, node, cli);
     if (!target || !/\.exe$/i.test(target)) return null;
     const file = `${dirnameOf(cli)}\\${target}`;
-    const check = await spawner.run(node, ["-e", 'process.exit(require("fs").statSync(process.argv[1], {throwIfNoEntry:false})?.isFile() ? 0 : 1)', file], opts);
+    const check = await spawner.run(node, ["-e", 'process.exit(require("fs").statSync(process.argv[1], {throwIfNoEntry:false})?.isFile() ? 0 : 1)', file], { env, timeoutMs: 10_000 });
     return check.code === 0 ? file : null;
   } catch {
     // The bridge can use its bundled CLI if this shim cannot be resolved.
