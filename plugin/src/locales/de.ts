@@ -693,7 +693,6 @@ const de: Catalog = {
   "agent.custom.badEnv": "Die Umgebung muss ein JSON-Objekt aus Variablennamen und String-Werten sein.",
   "agent.custom.notFound": "Der Befehl des eigenen Agenten wurde in Ihrem Login-PATH nicht gefunden. Geben Sie unter Einstellungen > Agent den vollständigen Pfad zur ausführbaren Datei ein.",
   "agent.custom.noTranslate": "Übersetzen ist mit einem eigenen Agenten nicht verfügbar: seine Werkzeugbeschränkungen sind nicht geprüft.",
-  "agent.custom.noResume": "Ein gespeicherter Chat mit einem eigenen Agenten kann nicht fortgesetzt werden. Beginnen Sie einen neuen Chat.",
   // prompt
   "prompt.detailed.title": "Ausführliche Zusammenfassung",
   "prompt.detailed.text": "Fassen Sie diesen Artikel ausführlich zusammen: Fragestellung, Daten und Methode, Hauptergebnisse und Einschränkungen. Geben Sie die Seiten an.",

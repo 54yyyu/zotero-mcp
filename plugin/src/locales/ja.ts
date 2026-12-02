@@ -693,7 +693,6 @@ const ja: Catalog = {
   "agent.custom.badEnv": "環境変数は、変数名と文字列値からなる JSON オブジェクトで指定してください。",
   "agent.custom.notFound": "ログイン時の PATH にカスタムエージェントのコマンドが見つかりません。「設定」>「エージェント」で実行ファイルのフルパスを入力してください。",
   "agent.custom.noTranslate": "カスタムエージェントでは翻訳を使えません。ツールの制限が検証されていないためです。",
-  "agent.custom.noResume": "カスタムエージェントとの保存済みチャットは続けられません。新しいチャットを始めてください。",
   // prompt
   "prompt.detailed.title": "詳しい要約",
   "prompt.detailed.text": "この論文を詳しく要約してください。研究課題、データと手法、主な結果、限界について、該当ページを示しながらまとめてください。",
