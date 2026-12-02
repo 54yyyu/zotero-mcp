@@ -296,6 +296,10 @@ Passage chunking also indexes each item as several overlapping passages, in a se
 | `chunk_size` | `1500` | Target passage length in characters. |
 | `overlap` | `200` | Characters shared between neighbouring passages. |
 | `max_chunks_per_item` | `20` | Passages kept per item. Text past the last passage is not indexed. |
+| `search_pool` | `200` | Passages a passage search retrieves before thinning them per paper. Raised to 20 × the number of results asked for, at most 1000. |
+| `max_passages_per_item` | `2` | Passages of one paper that may compete for the results. With a re-ranker, more than one lets it pick the passage that answers the query rather than the one nearest in embedding space. |
+
+The paper most about a query contributes the most passages to it, often near-identical ones, so a pool of a few passages per wanted result can be taken up by one or two papers. A passage search therefore retrieves a wide pool, keeps at most `max_passages_per_item` passages of each paper, and only then groups them into results: asking for 10 results returns 10 papers rather than the passages of one book. Both keys apply from the next search, without a rebuild.
 
 After turning it on, run `zotero-mcp update-db --fulltext` once in local mode (`ZOTERO_LOCAL=true`). With the web API, where `--fulltext` is not available, run `zotero-mcp update-db`, which uses the text Zotero has already extracted. It adds the passages and keeps the article vectors you already have, with no `--force-rebuild` and no re-embedding of articles. It works the same on the realtime and Batch API paths.
 
