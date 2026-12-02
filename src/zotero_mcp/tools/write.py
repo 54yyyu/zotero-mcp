@@ -6506,6 +6506,37 @@ def _read_copy_source(src: _CopyLibrary, keys: list[str]) -> tuple[dict, dict]:
         return backend.get_items(keys), backend.get_children(keys)
 
 
+def _matches_live_collection(collection: dict | None, key: str) -> bool:
+    if not collection:
+        return False
+    data = collection.get("data", {})
+    return (collection.get("key") or data.get("key")) == key and not data.get("deleted")
+
+
+def _copy_collection_keys(src: _CopyLibrary, key: str) -> list[str]:
+    """Read the direct bibliographic entries of a source collection."""
+    with _client.temporary_active_library(src.library_id, src.library_type):
+        backend = _library.get_library_backend()
+        if not _matches_live_collection(backend.get_collection(key), key):
+            raise ValueError(f"Source collection '{key}' not found in library {src.library_id}.")
+        items = backend.collection_items(key)
+        if items is None:
+            raise ValueError(f"Source collection '{key}' is no longer accessible.")
+
+    keys = []
+    for item in items:
+        data = item.get("data", {})
+        if (
+            not data.get("parentItem")
+            and data.get("itemType") not in (None, "attachment", "note", "annotation")
+            and not data.get("deleted")
+            # An invalid collection query can fall back to library-wide results.
+            and key in (data.get("collections") or [])
+        ):
+            keys.append(item["key"])
+    return keys
+
+
 def _source_file_clients(src: _CopyLibrary) -> tuple:
     """(local_client, web_client) scoped to the source library, for
     ``download_attachment_file``. Built here because the downloads run while
@@ -6553,19 +6584,21 @@ def _copy_result(key, title=None, *, error=None, status="copied", target_key=Non
     name="zotero_copy_items_between_libraries",
     description=(
         "Copy items with their child notes, tags and attachments to another "
-        "library, leaving the source untouched. Library ids: '0'/'user' is the "
-        "personal library, otherwise a groupID; omitted means the active "
-        "library. A source may be an RSS feed (source_library_type='feed', id "
-        "= its libraryID). if_exists: 'skip' (default), 'file' (add missing "
-        "tags to the match) or 'duplicate'. Matches are by DOI, ISBN or URL, "
-        "so an item with none is always copied. Annotations, collections, "
-        "related links and trashed items are not copied. A rate limit stops "
-        "the batch and lists the keys not attempted."
+        "library, leaving the source untouched. Pass item_keys or copy the "
+        "direct entries of source_collection_key into an existing target_collection_key. "
+        "Use '0' or 'user' for the personal library, a groupID for a group, "
+        "or omit the ID to use the active library. Item keys can also come "
+        "from an RSS feed (source_library_type='feed', id = its libraryID). if_exists: 'skip' "
+        "(default), 'file' (add missing tags and file the match in the target "
+        "collection if given) or 'duplicate'. Matches are by DOI, ISBN or URL. "
+        "An item with no matching identifier is copied as a new item. "
+        "Subcollections, annotations, related links and trashed items are excluded. "
+        "A rate limit stops the batch and lists the keys not attempted."
     ),
 )
 @with_zotero_api_lock
 def copy_items_between_libraries(
-    item_keys: list[str] | str,
+    item_keys: list[str] | str | None = None,
     target_library_id: str | int | None = None,
     target_library_type: Literal["user", "group"] | None = None,
     source_library_id: str | int | None = None,
@@ -6575,12 +6608,23 @@ def copy_items_between_libraries(
     copy_tags: bool = True,
     if_exists: Literal["duplicate", "file", "skip"] = "skip",
     *,
+    source_collection_key: str | None = None,
+    target_collection_key: str | None = None,
     ctx: Context,
 ) -> str:
     """Copy items from one Zotero library to another."""
     keys = _helpers._normalize_str_list_input(item_keys, "item_keys")
-    if not keys:
+    if source_collection_key is not None and keys:
+        return "Error: Specify either item_keys or source_collection_key."
+    if source_collection_key is None and not keys:
         return "Error: No item_keys provided."
+    if source_collection_key is not None and target_collection_key is None:
+        return "Error: target_collection_key is required when copying a source collection."
+    source_collection_key = source_collection_key.strip() if source_collection_key is not None else None
+    target_collection_key = target_collection_key.strip() if target_collection_key is not None else None
+    for field, key in (("source_collection_key", source_collection_key), ("target_collection_key", target_collection_key)):
+        if key is not None and not _helpers._COLLECTION_KEY_RE.fullmatch(key):
+            return f"Error: Invalid {field}. Use an 8-character Zotero collection key."
 
     if if_exists not in _IF_EXISTS_VALUES:
         return f"Error: if_exists must be one of {_IF_EXISTS_VALUES}."
@@ -6603,6 +6647,16 @@ def copy_items_between_libraries(
             "Specify target_library_id (or source_library_id) to copy between different libraries."
         )
 
+    if source_collection_key:
+        if src.library_type == "feed":
+            return "Error: RSS feed libraries do not have collections. Use item_keys."
+        try:
+            keys = _copy_collection_keys(src, source_collection_key)
+        except Exception as exc:
+            return f"Error reading source collection: {_helpers.format_zotero_error(exc)}"
+        if not keys:
+            return f"No copyable items in source collection '{source_collection_key}'."
+
     ctx.info(
         f"Copying {len(keys)} item(s) from library {src.library_id} ({src.library_type}) "
         f"to {dst.library_id} ({dst.library_type})"
@@ -6621,6 +6675,14 @@ def copy_items_between_libraries(
         except ValueError as e:
             return str(e)
 
+        if target_collection_key:
+            try:
+                target_collection = target_zot.collection(target_collection_key)
+            except Exception as exc:
+                return f"Error reading target collection: {_helpers.format_zotero_error(exc)}"
+            if not _matches_live_collection(target_collection, target_collection_key):
+                return f"Error: Target collection '{target_collection_key}' not found in library {dst.library_id}."
+
         # Earlier items are already in the target by the time a later one
         # fails, so a failure becomes that item's result rather than an
         # exception that would lose the report of what was written.
@@ -6633,7 +6695,7 @@ def copy_items_between_libraries(
                     key, source_item, source_children.get(key, []),
                     target_zot, src, file_clients,
                     copy_notes=copy_notes, copy_attachments=copy_attachments,
-                    copy_tags=copy_tags, if_exists=if_exists, ctx=ctx,
+                    copy_tags=copy_tags, if_exists=if_exists, target_collection_key=target_collection_key, ctx=ctx,
                 )
             except _RATE_LIMIT_ERRORS as exc:
                 result = _copy_result(key, _source_title(source_item),
@@ -6647,15 +6709,28 @@ def copy_items_between_libraries(
                 break
 
     return _format_copy_results(src, dst, results, not_attempted,
-                                copy_attachments=copy_attachments)
+                                copy_attachments=copy_attachments, target_collection_key=target_collection_key)
 
 
 def _source_title(source_item) -> str | None:
     return _utils.item_display_title((source_item or {}).get("data", {})) or None
 
 
+def _file_copied_item(target_zot, item_key: str, collection_key: str | None, ctx: Context) -> tuple[list[str], bool]:
+    """Verify or add membership after an item exists, preserving its copy result."""
+    if collection_key is None:
+        return [], False
+    try:
+        missing = _helpers.ensure_collection_membership(
+            target_zot, item_key, [collection_key], ctx=ctx, stop_on_rate_limit=True
+        )
+    except _RATE_LIMIT_ERRORS as exc:
+        return [f"Collection `{collection_key}`: {_rate_limit_message(exc)}"], True
+    return [f"Could not file the item in target collection `{key}`." for key in missing], False
+
+
 def _copy_one(key, source_item, children, target_zot, src, file_clients, *,
-              copy_notes, copy_attachments, copy_tags, if_exists, ctx) -> dict:
+              copy_notes, copy_attachments, copy_tags, if_exists, target_collection_key, ctx) -> dict:
     """Copy one item and its children into the (already active) target library."""
     data = (source_item or {}).get("data", {})
     item_type = data.get("itemType")
@@ -6690,8 +6765,9 @@ def _copy_one(key, source_item, children, target_zot, src, file_clients, *,
             existing_key = existing.get("key") or existing.get("data", {}).get("key")
             if if_exists == "skip":
                 return _copy_result(key, title, status="skipped", target_key=existing_key)
+            failed, stopped = _file_copied_item(target_zot, existing_key, target_collection_key, ctx)
             tags_to_add = [t["tag"] for t in data.get("tags", []) if copy_tags and "tag" in t]
-            if tags_to_add:
+            if tags_to_add and not stopped:
                 def _add_tags(it):
                     have = {x.get("tag") for x in it["data"].get("tags", [])}
                     it["data"].setdefault("tags", []).extend(
@@ -6702,15 +6778,16 @@ def _copy_one(key, source_item, children, target_zot, src, file_clients, *,
                 try:
                     _helpers._update_item_with_version_retry(target_zot, existing_key, _add_tags, ctx=ctx)
                 except _RATE_LIMIT_ERRORS as exc:
-                    return _copy_result(key, title, status="reused", target_key=existing_key,
-                                        failed=[f"Tags: {_rate_limit_message(exc)}"], stopped=True)
+                    failed.append(f"Tags: {_rate_limit_message(exc)}")
+                    stopped = True
                 except Exception as exc:
-                    return _copy_result(key, title, status="reused", target_key=existing_key,
-                                        failed=[f"Tags: {_helpers.format_zotero_error(exc)}"])
-            return _copy_result(key, title, status="reused", target_key=existing_key)
+                    failed.append(f"Tags: {_helpers.format_zotero_error(exc)}")
+            return _copy_result(key, title, status="reused", target_key=existing_key, failed=failed, stopped=stopped)
 
     try:
         payload = _helpers._sanitize_item_for_creation(data, target_zot, copy_tags=copy_tags)
+        if target_collection_key:
+            payload["collections"] = [target_collection_key]
         create_res = target_zot.create_items([payload])
     except _RATE_LIMIT_ERRORS:
         raise
@@ -6730,8 +6807,11 @@ def _copy_one(key, source_item, children, target_zot, src, file_clients, *,
     ]
     notes = attachments = 0
     copied: list[str] = []
-    failed: list[str] = []
-    stopped = False
+    failed, stopped = _file_copied_item(target_zot, target_key, target_collection_key, ctx)
+    if stopped:
+        if to_copy:
+            failed.append(f"{len(to_copy)} child item(s): not attempted")
+        return _copy_result(key, title, target_key=target_key, failed=failed, stopped=True)
     for i, child in enumerate(to_copy):
         child_data = child["data"]
         tags = copy.deepcopy(child_data.get("tags", [])) if copy_tags else []
@@ -6828,20 +6908,23 @@ def _copy_attachment(child, target_zot, target_key, tags, file_clients, ctx) -> 
     return f"File: {filename}{suffix if ok else ''}", None if ok else suffix
 
 
-def _format_copy_results(src, dst, results, not_attempted, *, copy_attachments) -> str:
+def _format_copy_results(src, dst, results, not_attempted, *, copy_attachments, target_collection_key) -> str:
     lines = [
         "# zotero_copy_items_between_libraries",
         "",
         f"- **Source library:** ID={src.library_id} (type={src.library_type})",
         f"- **Target library:** ID={dst.library_id} (type={dst.library_type})",
-        "",
     ]
+    if target_collection_key:
+        lines.append(f"- **Target collection:** `{target_collection_key}`")
+    lines.append("")
     if any(r["stopped"] for r in results):
         lines.append("**Stopped early: Zotero is rate-limiting requests.** Each item "
                      "below shows what was written before the stop.")
         if not_attempted:
             keys = ", ".join(f"`{k}`" for k in not_attempted)
-            lines.append(f"- **Not attempted:** {keys}. Wait a minute, then rerun with these keys.")
+            retry = " and the same target_collection_key" if target_collection_key else ""
+            lines.append(f"- **Not attempted:** {keys}. Wait a minute, then rerun with these keys{retry}.")
         lines.append("")
     labels = {"copied": "Copied", "skipped": "Skipped", "reused": "Reused"}
     for r in results:
