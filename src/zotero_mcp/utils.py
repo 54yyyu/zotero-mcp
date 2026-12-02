@@ -250,6 +250,21 @@ def is_local_mode() -> bool:
 # Pagination helper
 # ---------------------------------------------------------------------------
 
+#: Zotero's item and collection keys: eight characters from this alphabet (no 0, 1 or O).
+_ZOTERO_KEY_RE = re.compile(r"^[23456789ABCDEFGHIJKLMNPQRSTUVWXYZ]{8}$")
+
+
+def _valid_item_keys(keys) -> list[str]:
+    """The keys in *keys* (a list or a comma-separated string) that Zotero could have issued.
+
+    Zotero's local API ignores an ``itemKey`` filter in which no key is valid, such as
+    ``ABCD1234`` or a key in lower case, and answers with every item.
+    """
+    if isinstance(keys, str):
+        keys = keys.split(",")
+    return [k for k in (str(k).strip() for k in keys or []) if _ZOTERO_KEY_RE.match(k)]
+
+
 def _paginate(zot_method, *args, max_items=None, keep=None, **kwargs):
     """Fetch all results from a pyzotero method using manual pagination.
 
@@ -262,6 +277,10 @@ def _paginate(zot_method, *args, max_items=None, keep=None, **kwargs):
     #542) — a full page of filtered-out items is not exhaustion, so paging
     continues and the cap is not spent on results nobody will see.
     """
+    # Zotero's local API drops an itemKey filter in which no key is valid and answers with
+    # the whole library; one page is then enough, because callers keep only the keys they
+    # asked for, and paging on read every item (about 30 s for 14,000 items).
+    one_page = "itemKey" in kwargs and not _valid_item_keys(kwargs["itemKey"])
     items = []
     start = 0
     page_size = 100
@@ -275,7 +294,7 @@ def _paginate(zot_method, *args, max_items=None, keep=None, **kwargs):
         if keep is not None:
             batch = [item for item in batch if keep(item)]
         items.extend(batch)
-        if fetched < page_size:
+        if fetched < page_size or one_page:
             break
         start += page_size
         if max_items and len(items) >= max_items:

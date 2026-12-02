@@ -80,11 +80,11 @@ class _SearchableFake:
     """Minimal pyzotero stub with the methods search_items needs."""
 
     def __init__(self):
-        self.last_params = {}
+        self.requests = []  # every add_parameters call, in order
         self._items_to_return = []
 
     def add_parameters(self, **kwargs):
-        self.last_params = kwargs
+        self.requests.append(kwargs)
 
     def items(self):
         return list(self._items_to_return)
@@ -134,7 +134,7 @@ class TestSearchItemsIntegration:
             ctx=DummyContext(),
         )
         # Normalized to list[str] before hitting pyzotero
-        assert fake.last_params.get("tag") == ["FIXME"]
+        assert fake.requests[0].get("tag") == ["FIXME"]
         # No pydantic explosion; search ran to a clean "no results"
         assert "FIXME" in result
 
@@ -151,7 +151,7 @@ class TestSearchItemsIntegration:
             tag='[{"tag": "FIXME"}]',
             ctx=DummyContext(),
         )
-        assert fake.last_params.get("tag") == ["FIXME"]
+        assert fake.requests[0].get("tag") == ["FIXME"]
         assert "FIXME" in result
 
     def test_search_items_accepts_canonical_list_of_strings(self, monkeypatch):
@@ -167,7 +167,7 @@ class TestSearchItemsIntegration:
             tag=["a", "b"],
             ctx=DummyContext(),
         )
-        assert fake.last_params.get("tag") == ["a", "b"]
+        assert fake.requests[0].get("tag") == ["a", "b"]
         assert "a, b" in result
 
     def test_search_items_no_tag(self, monkeypatch):
@@ -179,7 +179,7 @@ class TestSearchItemsIntegration:
         self._patch(monkeypatch, fake)
 
         server.search_items(query="whatever", ctx=DummyContext())
-        assert "tag" not in fake.last_params or not fake.last_params.get("tag")
+        assert not any(request.get("tag") for request in fake.requests)
 
     def test_semantic_fallback_reads_the_sandbox_config(self, monkeypatch, fake_home):
         """The cascade still reaches Strategy 4, but on the config this test wrote."""
