@@ -1,6 +1,6 @@
 // Windows: no /bin/sh anywhere on the detection and launch path (#700). A scripted Spawner plays where.exe and node.
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { BACKENDS } from "../../src/agent/backends.ts";
@@ -166,7 +166,8 @@ describe("windows: Codex executable for chats", () => {
   const shim = '@"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n';
 
   function npmCodex({ arch = "x64", layout = "hoisted", missingExe = false } = {}) {
-    const prefix = tempDir("zmc Codex npm prefix ");
+    // The resolver returns real paths; on macOS the temp dir is a /var -> /private/var symlink.
+    const prefix = realpathSync(tempDir("zmc Codex npm prefix "));
     const pkg = join(prefix, "node_modules", "@openai", "codex");
     const cli = join(prefix, "codex.cmd");
     mkdirSync(join(pkg, "bin"), { recursive: true });
