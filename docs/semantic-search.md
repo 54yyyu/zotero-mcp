@@ -28,6 +28,7 @@ zotero-mcp setup --semantic-config-only
 - **OpenAI**: Better quality, requires API key (`text-embedding-3-small` or `text-embedding-3-large`)
 - **Gemini**: Better quality, requires API key (`gemini-embedding-001`)
 - **Ollama**: Runs locally via Ollama API (requires model name, e.g., 'qwen3-embedding')
+- **AssetFeed**: Hosted OpenAI-compatible embeddings, see [AssetFeed](#assetfeed)
 
 ### Instructions for query embeddings
 
@@ -97,6 +98,29 @@ reports an input that is too large, for example llama-server's
 `input (N tokens) is too large to process`. It is counted with OpenAI's
 tokenizer, so leave headroom for the model's own: `3000` for a model served
 with a 4096-token batch.
+
+### AssetFeed
+
+[AssetFeed](https://assetfeed.com/models/embeddings) serves `assetfeed/assetfeed-embed-v1` through an OpenAI-compatible
+endpoint, so it uses the OpenAI provider with a custom `base_url`. Create a key at
+<https://assetfeed.com/api-keys> and set it as `OPENAI_API_KEY`:
+
+```json
+{
+  "semantic_search": {
+    "embedding_model": "openai",
+    "embedding_config": {
+      "model_name": "assetfeed/assetfeed-embed-v1",
+      "base_url": "https://api.assetfeed.com/api/v1/models",
+      "dimensions": 1024
+    }
+  }
+}
+```
+
+`dimensions` can be 1024, 512 or 256. A request takes up to 64 inputs. Rebuild the index after
+changing the embedding model (`zotero-mcp update-db --force-rebuild`). The same key re-ranks results,
+see [Re-ranking](#re-ranking).
 
 ### OpenAI Batch API
 
@@ -216,9 +240,9 @@ strong models want a GPU):
 ```
 
 A hosted re-ranker answers in well under a second without a GPU. Set
-`provider` to `voyage`, `cohere`, `openrouter` or `contextual`, and put the
+`provider` to `voyage`, `cohere`, `openrouter`, `contextual` or `assetfeed`, and put the
 provider's key in the environment the server runs in (`VOYAGE_API_KEY`,
-`COHERE_API_KEY`, `OPENROUTER_API_KEY`, `CONTEXTUAL_API_KEY`):
+`COHERE_API_KEY`, `OPENROUTER_API_KEY`, `CONTEXTUAL_API_KEY`, `ASSETFEED_API_KEY`):
 
 ```jsonc
 "reranker": {
@@ -229,6 +253,10 @@ provider's key in the environment the server runs in (`VOYAGE_API_KEY`,
   "instruction": "Prefer passages that report findings over ones that cite them."  // optional
 }
 ```
+
+For [AssetFeed](https://assetfeed.com/models/reranker), use `"provider": "assetfeed"` with the model
+`assetfeed/assetfeed-rerank-v1`; one request takes up to 100 passages, so keep `candidate_multiplier`
+times the result count at or below 100.
 
 Any other endpoint that takes `{model, query, documents, top_n}` and answers
 with `{index, relevance_score}` records works with `base_url` and

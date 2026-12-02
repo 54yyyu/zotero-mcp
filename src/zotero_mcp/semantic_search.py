@@ -962,6 +962,12 @@ _RERANK_PROVIDERS: dict[str, dict[str, str]] = {
         "top_field": "top_n",
         "instruction": "query",
     },
+    "assetfeed": {
+        "url": "https://api.assetfeed.com/api/v1/models/rerank",
+        "key_env": "ASSETFEED_API_KEY",
+        "top_field": "top_n",
+        "instruction": "query",
+    },
     "contextual": {
         "url": "https://api.contextual.ai/v1/rerank",
         "key_env": "CONTEXTUAL_API_KEY",
