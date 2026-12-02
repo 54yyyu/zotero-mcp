@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import ModuleType
 from typing import Any
 
@@ -369,6 +369,7 @@ class AttachmentDetails:
     title: str
     filename: str
     content_type: str
+    other_attachments: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -1205,8 +1206,8 @@ def get_attachment_details(
     if item_type == "attachment":
         return AttachmentDetails(
             key=item_key,
-            title=data.get("title", "Untitled"),
-            filename=data.get("filename", ""),
+            title=data.get("title") or "",
+            filename=PureWindowsPath(data.get("filename") or "").name,
             content_type=data.get("contentType", ""),
         )
 
@@ -1218,21 +1219,24 @@ def get_attachment_details(
         children = _paginate(zot.children, item_key)
 
         candidates = []
+        readable = []
         for child in children:
             child_data = child.get("data", {})
             if child_data.get("itemType") != "attachment":
                 continue
             content_type = child_data.get("contentType", "")
-            filename = child_data.get("filename", "")
-            title = child_data.get("title", "Untitled")
-            key = child.get("key", "")
+            filename = PureWindowsPath(child_data.get("filename") or "").name
+            title = child_data.get("title") or ""
+            key = child.get("key") or child_data.get("key") or ""
 
             # Unlike the local path, an attachment we cannot parse ourselves
             # is still worth returning: the caller tries Zotero's
             # server-side fulltext index first, which covers formats we have
             # no reader for (EPUB, DOCX). So an uncategorized attachment
             # joins the catch-all bucket rather than being dropped.
-            category = categorize_attachment(filename or title, content_type) or "other"
+            category = categorize_attachment(filename or title, content_type)
+            if category and key and child_data.get("linkMode") != "linked_url":
+                readable.append((key, filename or title or key))
 
             # The API exposes no file size, so this only distinguishes a
             # stored file (32-char md5) from a linked one (no md5) — enough
@@ -1240,7 +1244,7 @@ def get_attachment_details(
             size_proxy = len(child_data.get("md5") or "")
 
             candidates.append((
-                category,
+                category or "other",
                 size_proxy,
                 AttachmentDetails(
                     key=key,
@@ -1250,7 +1254,11 @@ def get_attachment_details(
                 ),
             ))
 
-        if (chosen := pick_by_priority(candidates, priority)) is not None:
+        chosen = pick_by_priority(
+            candidates, priority, identity=lambda att: (att.filename or att.title, att.key)
+        )
+        if chosen is not None:
+            chosen.other_attachments = tuple((key, name) for key, name in readable if key != chosen.key)
             return chosen
     except Exception:
         pass
