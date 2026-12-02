@@ -1,8 +1,34 @@
 // What the settings screen changes, as pure functions from the current settings to a patch for
 // `host.setSettings`. No DOM, so the save paths are unit-tested against the fake host.
-import type { BackendId, Catalog, ModeOption, PanelSettings, PromptEntry } from "../types.ts";
+import type { BackendId, BackendStatus, Catalog, ModeOption, PanelSettings, PromptEntry } from "../types.ts";
 import { t } from "../i18n.ts";
 import type { Key } from "../i18n.ts";
+
+export const BACKENDS: BackendId[] = ["claude-code", "codex", "pi", "opencode", "custom"];
+
+/** Whether `id` appears in the composer's model menu: active always shows, explicit boolean wins, otherwise `available`. */
+export function isAgentShown(
+  s: PanelSettings,
+  statuses: readonly BackendStatus[] | null | undefined,
+  id: BackendId,
+  active: BackendId = s.backend,
+): boolean {
+  if (id === active) return true;
+  const explicit = s.shownAgents?.[id];
+  if (typeof explicit === "boolean") return explicit;
+  if (id === "custom" && !s.customAgent?.command) return false;
+  const st = statuses?.find((x) => x.id === id);
+  return st ? st.available : false;
+}
+
+export const visibleBackends = (
+  s: PanelSettings,
+  statuses: readonly BackendStatus[] | null | undefined,
+  active: BackendId = s.backend,
+): BackendId[] => BACKENDS.filter((id) => isAgentShown(s, statuses, id, active));
+
+export const setAgentShown = (s: PanelSettings, backend: BackendId, on: boolean): Partial<PanelSettings> =>
+  ({ shownAgents: { ...s.shownAgents, [backend]: on } });
 
 /** Friendly one-liners for the permission modes we know; anything else shows the catalog's own words. */
 const MODE_HELP: Record<string, Key> = {

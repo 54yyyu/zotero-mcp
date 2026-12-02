@@ -4,7 +4,7 @@
 import type { Appearance, BackendId, BackendStatus, Catalog, PanelSettings, SettingsHost } from "../types.ts";
 import type { Look } from "./appearance.ts";
 import { clear, env, errMessage, h, icon, isMac } from "./dom.ts";
-import { LANGUAGES, effective, modeHelp, ownProviders, setAuth, setFlag, setFolder, setPerBackend, shortPath, shortcuts } from "./settings-model.ts";
+import { LANGUAGES, effective, isAgentShown, modeHelp, ownProviders, setAgentShown, setAuth, setFlag, setFolder, setPerBackend, shortPath, shortcuts } from "./settings-model.ts";
 import type { FlagKey } from "./settings-model.ts";
 import { confirmAction, hint, radios, row, section, seg, select, selectField, sub, switchRow } from "./settings-parts.ts";
 import { appearanceCard } from "./settings-look.ts";
@@ -128,7 +128,34 @@ export function settingsView(host: SettingsHost, o: SettingsDeps): { el: HTMLEle
       hint(sts ? (cur?.available ? t("settings.agent.ready", { agent: cur.label }) : t("settings.agent.notReady", { agent: cur?.label ?? BACKEND_LABEL[b], reason: cur?.reason ?? t("health.notFound") })) : t("settings.agent.looking")),
       b === "custom" ? customEditor() : signIn(s),
       parts.length ? h("div.fields", null, ...parts) : null,
-      hint(t("settings.agent.nextChat")));
+      hint(t("settings.agent.nextChat")),
+      shownInMenu(s));
+  }
+
+  function shownInMenu(s: PanelSettings): HTMLElement {
+    const sts = o.statuses();
+    return sub(t("settings.agent.menu"),
+      hint(t("settings.agent.menuHint")),
+      h("div.aglist", null, BACKENDS.map((id) => {
+        const st = sts?.find((x) => x.id === id);
+        const label = (id === "custom" && s.customAgent?.label) || BACKEND_LABEL[id];
+        const active = id === s.backend;
+        const on = isAgentShown(s, sts, id);
+        const input = h("input", {
+          type: "checkbox", role: "switch", checked: on, disabled: active ? true : null,
+          dataset: { fid: `agent-shown:${id}` },
+          onchange: () => void save(setAgentShown(host.getSettings(), id, (input as HTMLInputElement).checked)),
+        });
+        return h("label.agrow", {
+          dataset: { state: st === undefined ? "" : st.available ? "ok" : "bad" },
+          title: st?.available === false ? st.reason : undefined,
+        },
+          h("span.agrow__main", null,
+            h("span.agrow__dot", { "aria-hidden": "true" }),
+            h("span.agrow__t", null, label),
+            active ? h("span.agrow__note", null, t("settings.agent.active")) : null),
+          h("span.switch", null, input, h("span.switch__track", null, h("span.switch__thumb"))));
+      })));
   }
 
   function signIn(s: PanelSettings): HTMLElement {

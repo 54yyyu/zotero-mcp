@@ -13,8 +13,20 @@ export const defaultPrompts = (lang = "en"): PromptEntry[] => [
 
 const each = <T>(v: T): Record<BackendId, T> => ({ "claude-code": v, codex: v, pi: v, opencode: v, custom: v });
 
+const VALID_BACKENDS = new Set<BackendId>(["claude-code", "codex", "pi", "opencode", "custom"]);
+
+function readShownAgents(raw: unknown): Partial<Record<BackendId, boolean>> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Partial<Record<BackendId, boolean>> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (VALID_BACKENDS.has(k as BackendId) && typeof v === "boolean") out[k as BackendId] = v;
+  }
+  return out;
+}
+
 export const DEFAULT_SETTINGS: PanelSettings = {
   backend: "claude-code",
+  shownAgents: {},
   // "" = the backend's own default; the pickers list what each backend really offers.
   model: each(""),
   mode: each(""),
@@ -52,6 +64,7 @@ export function withDefaults(saved: Partial<PanelSettings>, locale?: string): Pa
     ...d, ...saved,
     model: { ...d.model, ...saved.model }, mode: { ...d.mode, ...saved.mode },
     effort: { ...d.effort, ...saved.effort }, auth: { ...d.auth, ...saved.auth },
+    shownAgents: readShownAgents(saved.shownAgents),
     skills: saved.skills && typeof saved.skills === "object" ? saved.skills : {},
     translate: typeof saved.translate === "boolean" ? saved.translate : d.translate,
     scrollOnSend: typeof saved.scrollOnSend === "boolean" ? saved.scrollOnSend : d.scrollOnSend,

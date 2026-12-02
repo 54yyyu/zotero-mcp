@@ -82,6 +82,7 @@ export function bigPiCatalog(): Catalog {
 export function defaultSettings(): PanelSettings {
   return {
     backend: "claude-code",
+    shownAgents: {},
     model: { "claude-code": "", codex: "", pi: "", opencode: "" },
     mode: { "claude-code": "", codex: "", pi: "", opencode: "" },
     effort: { "claude-code": "", codex: "", pi: "", opencode: "" },

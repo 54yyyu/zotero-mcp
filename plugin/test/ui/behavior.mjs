@@ -687,7 +687,17 @@ await test("agent switch: an empty chat switches at once; a chat with messages a
   await p.locator(".pick--model").click();
   await p.waitForSelector(".mdd .menu__item");
   assert.deepEqual(await p.locator(".mdd__agent").evaluateAll((els) => els.map((e) => [e.textContent, e.dataset.state, e.getAttribute("aria-checked")])),
-    [["Claude Code", "ok", "true"], ["Codex", "bad", "false"], ["pi", "ok", "false"], ["OpenCode", "ok", "false"], ["Custom", "bad", "false"]], "every agent, with the status detect() gave (Custom unconfigured, #813)");
+    [["Claude Code", "ok", "true"], ["pi", "ok", "false"], ["OpenCode", "ok", "false"]], "unready Codex and unconfigured Custom are hidden by default");
+  // manual overrides in Settings > Agent show or hide agents in the model menu
+  await p.keyboard.press("Escape");
+  await openSettings(p);
+  await p.locator('.agrow input[data-fid="agent-shown:codex"]').click({ force: true });
+  await p.locator('.agrow input[data-fid="agent-shown:opencode"]').click({ force: true });
+  await p.getByRole("button", { name: "Back to the chat" }).click();
+  await p.locator(".pick--model").click();
+  await p.waitForSelector(".mdd .menu__item");
+  assert.deepEqual(await p.locator(".mdd__agent").evaluateAll((els) => els.map((e) => [e.textContent, e.dataset.state, e.getAttribute("aria-checked")])),
+    [["Claude Code", "ok", "true"], ["Codex", "bad", "false"], ["pi", "ok", "false"]], "manually toggled Codex shows and OpenCode hides");
   // an agent that is not ready says why and stays unchosen
   await agentTab(p, "Codex").click();
   assert.match(await p.locator(".mdd__note").innerText(), /Codex isn't ready: codex is not installed/);
