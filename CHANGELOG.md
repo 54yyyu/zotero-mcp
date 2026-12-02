@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading: the semantic index
+
+0.18 keys every index record by its own Zotero item (see Changed below). An index from 0.17 keeps working without a rebuild; these steps move it to the new shape at the lowest cost. Saved search filters change too: see [Upgrading: search filters change in 0.18](#upgrading-search-filters-change-in-018).
+
+1. Stop any running server and copy the `chroma_db` folder (`~/.config/zotero-mcp/chroma_db` unless `persist_directory` names another). 0.17.1 and earlier do not read the new records and embed those items again, so the copy is the way back; see [Going back to 0.17](docs/semantic-search.md#going-back-to-017).
+2. Run `zotero-mcp migrate-index --dry-run`, which reports what would change and changes nothing, then `zotero-mcp migrate-index` (add `--config-path` if you use one; `zotero-cli` has no such command). It splits a chunked index built before 0.17.0 into its two collections, moves old passages to their attachment's key with their vectors, and adds parent hints, embedding nothing. An item whose attachment cannot be told for certain loses its passages, which the next `update-db` embeds again; the dry run counts them. An interrupted run can be run again and carries on.
+3. Run one explicit update: `zotero-mcp update-db --fulltext` in local mode, `zotero-mcp update-db` with the web API, or `zotero-cli db update` with the same options. It first re-keys what is left, without embedding. Then it embeds: an article vector for each item that has passages but none, an attachment record for each file whose passages were re-keyed (one embedding per file, passages untouched), and the files earlier versions never indexed, that is the other files of items with several of the chosen kind and every standalone attachment. A paid embedding API bills for these in this run. Each library needs its own explicit run.
+4. Check the result with `zotero-mcp db-status`, `zotero-cli db status` or the `zotero_get_search_database_status` tool: they count bibliographic, attachment, passage and legacy records, and list per library the files still waiting for an explicit update. `zotero-mcp db-inspect --stats` (`zotero-cli db inspect --stats`) shows the record kinds. `zotero-mcp repair-db` is only for an index ChromaDB can no longer read.
+
+Automatic updates (the server's startup update and the pre-search sync) do none of steps 2 and 3: they never re-key, they hold extra and standalone files rather than embed them, and they do not fill the article vectors the migration leaves missing. Until the explicit update, an automatic update indexes only the file earlier versions chose for each item.
+
 ### Upgrading: search filters change in 0.18
 
 `zotero_semantic_search` and `zotero-cli search --mode semantic --filters` read the bibliographic fields from current Zotero data instead of from copies stored in the index, and a few filters that worked, or silently matched nothing, in 0.17 now mean something different or raise an error. Saved filters may need editing. The full field list and how each is applied is in [Filters](docs/semantic-search.md#filters).
