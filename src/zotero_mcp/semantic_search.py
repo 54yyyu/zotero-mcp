@@ -1187,6 +1187,36 @@ def get_cached_reranker(
         return cached
 
 
+def unload_cached_rerankers() -> int:
+    """Drop every cached reranker and hand its memory back to the OS.
+
+    Called when semantic search goes idle (see ``chroma_worker``), so a local
+    cross-encoder does not stay resident for the life of the server the way the
+    index used to. The next search loads it again via ``get_cached_reranker``.
+    Returns how many rerankers were dropped. Never raises.
+    """
+    import gc
+
+    with _RERANKER_CACHE_LOCK:
+        dropped = len(_RERANKER_CACHE)
+        _RERANKER_CACHE.clear()
+    if not dropped:
+        return 0
+    gc.collect()
+    # Freed tensors stay in PyTorch's caching allocator until it is emptied.
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        try:
+            if torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception as e:
+            logger.debug(f"Could not empty the torch cache after unloading the reranker: {e}")
+    logger.info(f"Semantic search idle; unloaded {dropped} reranker model(s) to free memory")
+    return dropped
+
+
 def _new_scoped_client(library_id: str, library_type: str, api_key: str | None, local: bool):
     """Construct a pyzotero client scoped to one library — seam for tests."""
     from pyzotero import zotero
