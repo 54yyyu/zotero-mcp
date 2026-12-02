@@ -160,6 +160,111 @@ it("passes the executable behind claude.cmd to the Windows ACP bridge", { skip: 
   }
 });
 
+describe("windows: Codex executable for chats", () => {
+  const bundledVersion = "0.159.3";
+  const newVersion = "0.172.0";
+  const shim = '@"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n';
+
+  function npmCodex({ arch = "x64", layout = "hoisted", missingExe = false } = {}) {
+    const prefix = tempDir("zmc Codex npm prefix ");
+    const pkg = join(prefix, "node_modules", "@openai", "codex");
+    const cli = join(prefix, "codex.cmd");
+    mkdirSync(join(pkg, "bin"), { recursive: true });
+    writeFileSync(join(pkg, "bin", "codex.js"), 'throw new Error("launcher must not run during resolution");');
+    writeFileSync(cli, shim);
+    const platformPkg = layout === "vendor" ? pkg : join(layout === "nested" ? pkg : prefix, "node_modules", "@openai", `codex-win32-${arch}`);
+    mkdirSync(platformPkg, { recursive: true });
+    if (layout !== "vendor") writeFileSync(join(platformPkg, "package.json"), "{}");
+    const triple = arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
+    const exe = join(platformPkg, "vendor", triple, "bin", "codex.exe");
+    if (!missingExe) {
+      mkdirSync(join(platformPkg, "vendor", triple, "bin"), { recursive: true });
+      writeFileSync(exe, ""); // The Spawner simulates the native version probe.
+    }
+    return { cli, exe };
+  }
+
+  async function startCodex({ cli, exe, arch = "x64", version = newVersion, versionExit = 0, baseOverride, chatOverride }: {
+    cli: string; exe?: string; arch?: string; version?: string; versionExit?: number; baseOverride?: string; chatOverride?: string;
+  }) {
+    const bridgeDir = fakeBridgeDir(["codex"]);
+    const bundled = join(bridgeDir, "node_modules", "@openai", "codex");
+    mkdirSync(bundled, { recursive: true });
+    writeFileSync(join(bundled, "package.json"), JSON.stringify({ version: bundledVersion, bin: "codex.js" }));
+    writeFileSync(join(bundled, "codex.js"), "");
+
+    const env = { ...ENV, ...(baseOverride ? { CODEX_PATH: baseOverride } : {}) };
+    const base = createNodeSpawner({ baseEnv: env });
+    const probes: string[] = [];
+    let codexPath: string | undefined;
+    const spawner: Spawner = {
+      ...base,
+      windows: true,
+      run(command, args, opts) {
+        if (command === WHERE) {
+          assert.deepEqual(args, ["codex"]);
+          return Promise.resolve({ code: 0, stdout: cli + "\r\n", stderr: "" });
+        }
+        if (args[0] === "--version") {
+          assert.deepEqual(args, ["--version"]);
+          probes.push(command);
+          return Promise.resolve({ code: command === exe ? versionExit : 1, stdout: `codex-cli ${version}\n`, stderr: "" });
+        }
+        assert.equal(command, process.execPath);
+        assert.equal(args[0], "-e");
+        // Exercise both Windows platform packages using the real Node resolution script and filesystem.
+        return base.run(command, ["-e", `Object.defineProperty(process, "arch", {value: ${JSON.stringify(arch)}});\n${args[1]}`, ...args.slice(2)], opts);
+      },
+      spawn(command, args, opts) {
+        codexPath = opts.env.CODEX_PATH;
+        return base.spawn(command, args, opts);
+      },
+    };
+    const session = await createRuntime({ spawner, bridgeDir, nodePath: process.execPath }).start({
+      backend: "codex", cwd: bridgeDir, brief: "", ...(chatOverride ? { env: { CODEX_PATH: chatOverride } } : {}),
+    });
+    await session.close();
+    return { codexPath, probes };
+  }
+
+  for (const { arch, layout } of [{ arch: "x64", layout: "hoisted" }, { arch: "arm64", layout: "nested" }, { arch: "x64", layout: "vendor" }]) {
+    it(`passes codex.exe from the ${arch} ${layout} npm layout with spaces to the bridge`, async () => {
+      const { cli, exe } = npmCodex({ arch, layout });
+      assert.deepEqual(await startCodex({ cli, exe, arch }), { codexPath: exe, probes: [exe] });
+    });
+  }
+
+  it("passes codex.exe found directly on PATH at the same version as bundled", async () => {
+    const exe = join(tempDir(), "codex.exe");
+    assert.deepEqual(await startCodex({ cli: exe, exe, version: bundledVersion }), { codexPath: exe, probes: [exe] });
+  });
+
+  it("keeps an explicit CODEX_PATH from the environment or chat options", async () => {
+    const { cli, exe } = npmCodex();
+    const baseOverride = "C:\\my Codex\\codex.exe";
+    const chatOverride = "C:\\other Codex\\codex.exe";
+    assert.deepEqual(await startCodex({ cli, exe, baseOverride }), { codexPath: baseOverride, probes: [] });
+    assert.deepEqual(await startCodex({ cli, exe, baseOverride, chatOverride }), { codexPath: chatOverride, probes: [] });
+  });
+
+  it("keeps the bundled Codex if the shim target is unrecognized", async () => {
+    const { cli, exe } = npmCodex();
+    writeFileSync(cli, '@"%dp0%\\node_modules\\another-cli\\bin\\codex.js" %*\r\n');
+    assert.deepEqual(await startCodex({ cli, exe }), { codexPath: undefined, probes: [] });
+  });
+
+  it("keeps the bundled Codex if the platform executable is missing", async () => {
+    const { cli, exe } = npmCodex({ missingExe: true });
+    assert.deepEqual(await startCodex({ cli, exe }), { codexPath: undefined, probes: [] });
+  });
+
+  it("keeps the bundled Codex if the native version probe fails or reports an older version", async () => {
+    const { cli, exe } = npmCodex();
+    assert.deepEqual(await startCodex({ cli, exe, versionExit: 1 }), { codexPath: undefined, probes: [exe] });
+    assert.deepEqual(await startCodex({ cli, exe, version: "0.150.1" }), { codexPath: undefined, probes: [exe] });
+  });
+});
+
 describe("windows: detect and workspace never touch /bin/sh", () => {
   it("detect() finds a .cmd CLI, probes its login through it, and explains the CLIs that are missing", async () => {
     const entry = JSON.stringify({ version: BACKENDS["codex"].version, entry: "C:\\data\\bridges\\node_modules\\p\\index.js" });
