@@ -199,6 +199,16 @@ def test_assetfeed_preset_posts_top_n_and_reads_results(calls):
     assert calls["payloads"][0]["model"] == "assetfeed/assetfeed-rerank-v1"
 
 
+def test_assetfeed_preset_sends_at_most_100_documents(calls):
+    calls["responses"].append(_Resp(body={"results": [{"index": 99, "relevance_score": 0.5}]}))
+    r = APIReranker("assetfeed/assetfeed-rerank-v1", "assetfeed")
+    pairs, error = r.rerank_detailed("dogs", [f"doc {i}" for i in range(150)], top_k=150)
+    assert error is None
+    assert pairs == [(99, 0.5)]
+    assert len(calls["payloads"][0]["documents"]) == 100
+    assert calls["payloads"][0]["top_n"] == 100
+
+
 def test_missing_key_raises(monkeypatch):
     monkeypatch.delenv("VOYAGE_API_KEY")
     with pytest.raises(ValueError, match="VOYAGE_API_KEY"):

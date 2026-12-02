@@ -118,7 +118,7 @@ endpoint, so it uses the OpenAI provider with a custom `base_url`. Create a key 
 }
 ```
 
-`dimensions` can be 1024, 512 or 256. A request takes up to 64 inputs. Rebuild the index after
+`dimensions` can be 1024, 512 or 256. A request takes up to 64 inputs, which is the default `request_batch_size`. Rebuild the index after
 changing the embedding model (`zotero-mcp update-db --force-rebuild`). The same key re-ranks results,
 see [Re-ranking](#re-ranking).
 
@@ -255,8 +255,9 @@ provider's key in the environment the server runs in (`VOYAGE_API_KEY`,
 ```
 
 For [AssetFeed](https://assetfeed.com/models/reranker), use `"provider": "assetfeed"` with the model
-`assetfeed/assetfeed-rerank-v1`; one request takes up to 100 passages, so keep `candidate_multiplier`
-times the result count at or below 100.
+`assetfeed/assetfeed-rerank-v1`; one request takes up to 100 passages, so only the first 100 candidates
+(in retrieval order) are sent. Passage-level search fetches at least four candidates per result, so
+keep `candidate_multiplier` and the result count low enough that the product stays at or below 100.
 
 Any other endpoint that takes `{model, query, documents, top_n}` and answers
 with `{index, relevance_score}` records works with `base_url` and
