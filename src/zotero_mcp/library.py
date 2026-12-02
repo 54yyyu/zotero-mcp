@@ -599,7 +599,14 @@ class ApiBackend:
         if tag:
             params["tag"] = tag
         self._zot.add_parameters(**params)
-        return self._zot.items() or []
+        items = self._zot.items() or []
+        if qmode == "everything" and item_type != "attachment" and len(items) < limit:
+            # Full-text matches arrive as attachments; see fulltext_hit_parents.
+            from zotero_mcp.tools import _helpers
+
+            seen = {item.get("key") for item in items}
+            items += _helpers.fulltext_hit_parents(self._zot, query, item_type, tag, limit - len(items), seen)
+        return items
 
     # -- files ------------------------------------------------------------
 

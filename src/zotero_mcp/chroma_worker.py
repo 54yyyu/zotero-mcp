@@ -256,6 +256,14 @@ class WorkerChromaClient:
             )
             self._passages_freed = self._passages_loaded
             self._stop_locked()
+            # The reranker lives in this (server) process, not the worker, so
+            # stopping the worker leaves it loaded. Free it on the same timer.
+            try:
+                from zotero_mcp.semantic_search import unload_cached_rerankers
+
+                unload_cached_rerankers()
+            except Exception as e:
+                logger.warning("Could not unload the reranker on idle: %s", e)
             return True
 
     def _stop_locked(self) -> None:

@@ -121,6 +121,18 @@ def reranker_enabled(config_path: str | None) -> bool:
     return bool(load_reranker_config(config_path).get("enabled", False))
 
 
+def idle_unload_enabled(config_path: str | None) -> bool:
+    """Whether ``semantic_search.idle_unload_minutes`` is set above 0, from the config alone."""
+    if not config_path or not os.path.exists(config_path):
+        return False
+    try:
+        with open(config_path) as f:
+            minutes = json.load(f).get("semantic_search", {}).get("idle_unload_minutes", 0)
+        return float(minutes or 0) > 0
+    except Exception:
+        return False
+
+
 def semantic_search_configured(config_path: str | None) -> bool:
     """Whether this install has semantic search set up at all.
 

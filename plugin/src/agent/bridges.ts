@@ -5,6 +5,7 @@
 import type { Spawner } from "../types.ts";
 import type { BridgeSpec } from "./backends.ts";
 import { dirnameOf, findBinary, withPathFirst } from "./env.ts";
+import { resolveWindowsCodex } from "./windows.ts";
 
 export interface BridgeLocation {
   /** The bridge's JS entry (its package.json `bin`), absolute. */
@@ -68,14 +69,16 @@ export function atLeast(a: string, b: string): boolean {
 /**
  * The user's own Codex, when chats should run it instead of the bridge's bundled one: when it is at least as new
  * (#811: a config.toml written for a newer Codex fails to load in the older bundled one, as "failed to load
- * workspace requirements"). codex-acp runs it through CODEX_PATH. An older or unversioned Codex, or on Windows
- * anything but an .exe (CODEX_PATH is launched directly, so npm's .cmd shim would not start), keeps the bundled one.
+ * workspace requirements"). codex-acp launches CODEX_PATH directly, so resolve Windows npm shims to their native
+ * executable before probing the version. Keep the bundled Codex if the user's own cannot be used.
  */
-export async function systemCodexForChats(spawner: Spawner, env: Record<string, string>, cli: string | null, bundled: { version: string } | null): Promise<string | null> {
-  if (!cli || !bundled?.version || (spawner.windows && !/\.exe$/i.test(cli))) return null;
+export async function systemCodexForChats(spawner: Spawner, env: Record<string, string>, node: string, cli: string | null, bundled: { version: string } | null): Promise<string | null> {
+  if (!cli || !bundled?.version) return null;
   try {
-    const r = await spawner.run(cli, ["--version"], { env, timeoutMs: 15_000 });
-    return r.code === 0 && atLeast(r.stdout, bundled.version) ? cli : null;
+    const executable = spawner.windows ? await resolveWindowsCodex(spawner, env, node, cli) : cli;
+    if (!executable) return null;
+    const r = await spawner.run(executable, ["--version"], { env, timeoutMs: 15_000 });
+    return r.code === 0 && atLeast(r.stdout, bundled.version) ? executable : null;
   } catch {
     return null;
   }

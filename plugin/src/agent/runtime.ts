@@ -147,7 +147,7 @@ export function createRuntime(opts: RuntimeOpts): AgentRuntime {
         // bundled one; either Codex can be killed while the other works (#797), so a probe that could not tell
         // never hides a successful one.
         const found = id === "codex" && installed ? await locateBundledCodex(spawner, nodeEnv, node, installed) : null;
-        const own = found ? await systemCodexForChats(spawner, nodeEnv, cli, found) : null;
+        const own = found ? await systemCodexForChats(spawner, nodeEnv, node, cli, found) : null;
         const bundled = found && !own ? found.entry : null;
         let login = bundled ? await probeLogin(spawner, nodeEnv, id, node, [bundled]) : {};
         if (cli && (!bundled || (login.loggedIn !== true && !login.configError && (login.reason || login.loggedIn === undefined)))) {
@@ -222,11 +222,11 @@ export function createRuntime(opts: RuntimeOpts): AgentRuntime {
         spec.claudeMeta ? findClaudeExecutable(spawner, withPathFirst(env, dirnameOf(node)), node) : null,
       ]);
       const extra: Record<string, string> = { ...start.env, ...(start.locked ? await lockedEnv(spawner, env, spec, start) : {}) };
-      if (start.backend === "codex" && !extra.CODEX_PATH) {
+      if (start.backend === "codex" && !(extra.CODEX_PATH ?? env.CODEX_PATH)) {
         // Chats run the user's own Codex when it is at least as new as the bridge's (#811); see systemCodexForChats.
         const nodeEnv = withPathFirst(env, dirnameOf(node));
         const found = await locateBundledCodex(spawner, nodeEnv, node, bridge);
-        const own = found ? await systemCodexForChats(spawner, nodeEnv, await findCli(spawner, env, spec), found) : null;
+        const own = found ? await systemCodexForChats(spawner, nodeEnv, node, await findCli(spawner, env, spec), found) : null;
         if (own) extra.CODEX_PATH = own;
       }
       const childEnv = bridgeEnv(env, { claudeExecutable: claude, node, extra });
