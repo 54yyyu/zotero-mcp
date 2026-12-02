@@ -1952,28 +1952,6 @@ def _fetch_one_doi_metadata(normalized: str, ctx) -> tuple[str, dict | str]:
         return ("final", f"Error adding by DOI: {_helpers.format_zotero_error(e)}")
 
 
-def _with_parent_editors(cr: dict, ctx) -> dict:
-    """A chapter's or proceedings paper's record with its book's editors.
-
-    CrossRef often deposits a chapter without the book's editors (Springer
-    chapters among them) but links the book through ``relation.is-part-of``;
-    Zotero's bookSection then lacked its editors. One extra request, only
-    when the editors are missing and the book's DOI is known; on any error
-    the record comes back unchanged.
-    """
-    if cr.get("type") not in ("book-chapter", "proceedings-article") or cr.get("editor"):
-        return cr
-    parents = [r.get("id", "") for r in (cr.get("relation") or {}).get("is-part-of", [])
-               if r.get("id-type") == "doi"]
-    if not parents:
-        return cr
-    parent_doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", parents[0])
-    kind, book = _fetch_one_doi_metadata(parent_doi, ctx)
-    if kind != "fetched" or not book.get("editor"):
-        return cr
-    return {**cr, "editor": book["editor"]}
-
-
 def _fetch_doi_metadata_batch(normalized_dois: list[str], ctx) -> dict[str, tuple[str, dict | str]]:
     """Fetch CrossRef metadata for many DOIs in one request per 50 (#A5).
 
@@ -2234,7 +2212,6 @@ def add_by_doi(
                     fetch_payload, normalized, ctx,
                     policy="thin_only" if is_batch else page_check,
                 )
-            fetch_payload = _with_parent_editors(fetch_payload, ctx)
             built = _build_one_doi_item_data(fetch_payload, normalized, template_fn,
                                              tags, coll_keys, page_meta)
             pending.append((i, built))

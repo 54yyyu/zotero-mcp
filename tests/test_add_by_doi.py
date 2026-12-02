@@ -1538,14 +1538,13 @@ class TestChapterInBookSeries:
 
     CrossRef's record of U-Net (Ronneberger, Fischer and Brox 2015, a chapter
     of the MICCAI 2015 proceedings in Lecture Notes in Computer Science, record
-    trimmed) lists the series before the book, carries the series' ISSN, and
-    has no editors; the book's record, linked through relation.is-part-of,
-    has them. The item used to come out with "Lecture Notes in Computer
-    Science" as its bookTitle and no editors.
+    trimmed) lists the series before the book and carries the series' ISSN.
+    The item used to come out with "Lecture Notes in Computer Science" as its
+    bookTitle. Its editors are not fetched from the book's record: that would
+    cost one more CrossRef request per chapter.
     """
 
     CHAPTER = "10.1007/978-3-319-24574-4_28"
-    BOOK = "10.1007/978-3-319-24574-4"
     BOOK_TITLE = "Medical Image Computing and Computer-Assisted Intervention – MICCAI 2015"
 
     def _messages(self):
@@ -1560,19 +1559,10 @@ class TestChapterInBookSeries:
             "author": [{"given": "Olaf", "family": "Ronneberger", "sequence": "first"},
                        {"given": "Philipp", "family": "Fischer", "sequence": "additional"},
                        {"given": "Thomas", "family": "Brox", "sequence": "additional"}],
-            "relation": {"is-part-of": [{"id-type": "doi", "id": f"https://doi.org/{self.BOOK}",
-                                         "asserted-by": "object"}]},
         }
-        book = {
-            "type": "book", "DOI": self.BOOK, "title": [self.BOOK_TITLE],
-            "editor": [{"given": "Nassir", "family": "Navab"},
-                       {"given": "Joachim", "family": "Hornegger"},
-                       {"given": "William M.", "family": "Wells"},
-                       {"given": "Alejandro F.", "family": "Frangi"}],
-        }
-        return {self.CHAPTER: chapter, self.BOOK: book}
+        return {self.CHAPTER: chapter}
 
-    def test_book_series_editors_isbn_and_place(self, monkeypatch, fake_zot, dummy_ctx):
+    def test_book_series_isbn_and_place(self, monkeypatch, fake_zot, dummy_ctx):
         monkeypatch.setattr(
             "zotero_mcp.tools._helpers._get_write_client", lambda ctx: (fake_zot, fake_zot)
         )
@@ -1589,6 +1579,4 @@ class TestChapterInBookSeries:
         assert item["place"] == "Cham"
         assert item["pages"] == "234-241"
         roles = [(c["creatorType"], c["lastName"]) for c in item["creators"]]
-        assert roles == [("author", "Ronneberger"), ("author", "Fischer"), ("author", "Brox"),
-                         ("editor", "Navab"), ("editor", "Hornegger"), ("editor", "Wells"),
-                         ("editor", "Frangi")]
+        assert roles == [("author", "Ronneberger"), ("author", "Fischer"), ("author", "Brox")]

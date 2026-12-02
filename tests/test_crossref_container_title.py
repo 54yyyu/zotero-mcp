@@ -73,22 +73,3 @@ def test_two_titles_without_issn_keep_the_first():
     item, _, _ = _crossref_to_item_data(cr, "10.1000/x", _tmpl_full)
     assert item["proceedingsTitle"] == "Proc. of the X Conference"
     assert item["series"] == ""
-
-
-def test_parent_editors_filled_from_the_book(monkeypatch):
-    from zotero_mcp.tools import write
-    asked = []
-
-    def fake_fetch(doi, ctx):
-        asked.append(doi)
-        return ("fetched", {"editor": [{"given": "Nassir", "family": "Navab"}]})
-
-    monkeypatch.setattr(write, "_fetch_one_doi_metadata", fake_fetch)
-    cr = {**_SERIES_CHAPTER, "relation": {"is-part-of": [
-        {"id-type": "doi", "id": "https://doi.org/10.1007/978-3-319-24574-4"}]}}
-    out = write._with_parent_editors(cr, ctx=None)
-    assert asked == ["10.1007/978-3-319-24574-4"]
-    assert out["editor"] == [{"given": "Nassir", "family": "Navab"}]
-    # a record that already has editors, or no parent, is left alone
-    assert write._with_parent_editors({**cr, "editor": [{"family": "X"}]}, None)["editor"] == [{"family": "X"}]
-    assert write._with_parent_editors(_SERIES_CHAPTER, None) is _SERIES_CHAPTER
