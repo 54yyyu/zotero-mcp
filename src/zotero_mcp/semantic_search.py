@@ -7969,7 +7969,11 @@ class ZoteroSemanticSearch:
                     results, _, load_note, candidates = self._query_candidates(
                         query, fetch_limit, where, search_level, None, embedded
                     )
-                    survivors = self._filter_hits(self._resolve_hits(_collect_hits(results), memo), live_where)
+                    # Re-ranking reorders the survivors, so all of them are
+                    # resolved then; without it the first `limit` owners do.
+                    survivors = self._resolve_and_filter(
+                        _collect_hits(results), memo, live_where, None if reranker else limit
+                    )
                     enough = len({h["owner_key"] for h in survivors}) >= limit
                     if reranker and survivors:
                         # A record ranked in an earlier round keeps its score
@@ -8448,7 +8452,50 @@ class ZoteroSemanticSearch:
         hits = _collect_hits(chroma_results)
         if not hits:
             return []
-        return self._build_results(self._filter_hits(self._resolve_hits(hits, memo), live_where), query, limit)
+        return self._build_results(self._resolve_and_filter(hits, memo, live_where, limit), query, limit)
+
+    def _resolve_and_filter(
+        self,
+        hits: list[dict[str, Any]],
+        memo: dict[str, Any] | None,
+        live_where: dict[str, Any] | None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """``_filter_hits(_resolve_hits(hits))``, stopping once ``limit`` owners pass.
+
+        ``hits`` are in their final rank order, so the first ``limit`` owners
+        are settled by the hits up to the one that brings the last of them in.
+        They are resolved in that order, at most ``_ITEMKEY_BATCH`` new keys
+        (a hit's own and its parent hint) a batch, one request per library,
+        and later hits are never looked up. Without a ``limit``, or with a
+        ``has_fulltext`` filter (an owner's other hits tell it), all are.
+        """
+        if not limit or (live_where and "has_fulltext" in referenced_fields(live_where)):
+            return self._filter_hits(self._resolve_hits(hits, memo), live_where)
+        if memo is None:
+            memo = self._new_lookup_memo()
+        kept: list[dict[str, Any]] = []
+        owners: set[str] = set()
+        start = 0
+        while start < len(hits) and len(owners) < limit:
+            new: set[tuple[int | None, str]] = set()
+            end = start
+            while end < len(hits):
+                hit = hits[end]
+                keys = {(hit["library"], hit["record_key"])}
+                hint = hit["meta"].get("parent_hint")
+                if isinstance(hint, str) and hint:
+                    keys.add((hit["library"], hint))
+                keys -= memo["asked"]
+                if end > start and len(new | keys) > _ITEMKEY_BATCH:
+                    break
+                new |= keys
+                end += 1
+            batch = self._filter_hits(self._resolve_hits(hits[start:end], memo), live_where)
+            kept += batch
+            owners.update(h["owner_key"] for h in batch)
+            start = end
+        return kept
 
     def _filter_hits(
         self, resolved: list[dict[str, Any]], live_where: dict[str, Any] | None

@@ -77,3 +77,86 @@ def test_a_wrong_hint_still_resolves_with_a_second_call(monkeypatch, tmp_path):
     assert _keys(out) == ["PAP1", "PAP2", "PAP3"]
     assert len(zot.batch_calls) == 2
     assert set(zot.batch_calls[1]) == {"PAP2", "PAP3"}
+
+
+# --- lookups stop once `limit` owners are found (0.17.3 made one request) ---
+
+def _papers_with_two_files(n):
+    hits, items = [], []
+    for i in range(n):
+        paper = f"PAP{i:05d}"
+        hits.append(_hit(paper, "the abstract", item_key=paper))
+        items.append(_regular(paper))
+        for side in "AB":
+            att = f"AT{side}{i:05d}"
+            hits.append(_hit(att, "the file text", item_key=att, parent_hint=paper))
+            items.append(_attachment(att, paper))
+    return hits, items
+
+
+def _papers_with_passages(n, per=5, trashed=(), titles=None):
+    hits, items = [], []
+    for i in range(n):
+        paper, att = f"PAP{i:05d}", f"ATT{i:05d}"
+        for k in range(per):
+            hits.append(_hit(f"{att}#{k}", "text", item_key=att, parent_hint=paper, chunk_index=k, n_chunks=per))
+        title = titles(i) if titles else "A Paper"
+        items += [_regular(paper, title=title, deleted=i in trashed), _attachment(att, paper)]
+    return hits, items
+
+
+def _asked(zot):
+    return {key for batch in zot.batch_calls for key in batch}
+
+
+@pytest.mark.parametrize("chunking", [False, True])
+@pytest.mark.parametrize("limit", [10, 25])
+def test_a_paper_and_its_file_cost_one_query_and_one_request(monkeypatch, tmp_path, chunking, limit):
+    hits, items = _papers_with_files(200)
+    s, zot = _search(monkeypatch, tmp_path, hits, items, chunking=chunking)
+
+    out = s.search("q", limit=limit)
+
+    assert _keys(out) == [f"PAP{i:05d}" for i in range(limit)]
+    assert len(s.chroma_client.calls) == 1
+    assert len(zot.batch_calls) == 1
+
+
+@pytest.mark.parametrize("limit", [10, 25])
+def test_items_with_two_files_stop_asking_once_limit_owners_are_found(monkeypatch, tmp_path, limit):
+    hits, items = _papers_with_two_files(200)
+    s, zot = _search(monkeypatch, tmp_path, hits, items, chunking=False)
+
+    out = s.search("q", limit=limit)
+
+    assert _keys(out) == [f"PAP{i:05d}" for i in range(limit)]
+    # Two files a paper leave the first fetch short, so Chroma is asked again,
+    # but only the keys up to the limit-th paper are looked up.
+    assert [c["n_results"] for c in s.chroma_client.calls] == [limit * 2, limit * 8]
+    assert len(zot.batch_calls) == 2
+    assert f"PAP{limit + 17:05d}" not in _asked(zot)
+
+
+@pytest.mark.parametrize("limit", [10, 25])
+def test_passage_heavy_chunked_search_stops_asking_once_limit_owners_are_found(monkeypatch, tmp_path, limit):
+    hits, items = _papers_with_passages(200)
+    s, zot = _search(monkeypatch, tmp_path, hits, items, chunking=True)
+
+    out = s.search("q", limit=limit)
+
+    assert _keys(out) == [f"PAP{i:05d}" for i in range(limit)]
+    assert [c["n_results"] for c in s.chroma_client.calls] == [limit * 4, limit * 16]
+    assert len(zot.batch_calls) == 2
+    assert len(_asked(zot)) <= 2 * limit + 50
+
+
+def test_stopping_early_keeps_rank_order_trash_and_filters(monkeypatch, tmp_path):
+    trashed = {i for i in range(200) if i % 3 == 0}
+    hits, items = _papers_with_passages(200, trashed=trashed, titles=lambda i: "Keep" if i % 2 else "Drop")
+    s, zot = _search(monkeypatch, tmp_path, hits, items, chunking=True)
+
+    out = s.search("q", limit=10, filters={"title": "Keep"})
+
+    expected = [f"PAP{i:05d}" for i in range(200) if i % 2 and i not in trashed][:10]
+    assert _keys(out) == expected
+    assert f"PAP{199:05d}" not in _asked(zot)
