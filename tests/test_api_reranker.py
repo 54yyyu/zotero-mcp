@@ -57,7 +57,7 @@ def calls(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def keys(monkeypatch):
-    for var in ("VOYAGE_API_KEY", "COHERE_API_KEY", "OPENROUTER_API_KEY", "CONTEXTUAL_API_KEY", "MY_KEY"):
+    for var in ("VOYAGE_API_KEY", "COHERE_API_KEY", "OPENROUTER_API_KEY", "CONTEXTUAL_API_KEY", "ASSETFEED_API_KEY", "MY_KEY"):
         monkeypatch.setenv(var, "test-key")
 
 
@@ -184,6 +184,29 @@ def test_no_instruction_sends_neither(calls):
     APIReranker("rerank-3", "voyage").rerank_detailed("q", DOCS, top_k=1)
     assert calls["payloads"][0]["query"] == "q"
     assert "instruction" not in calls["payloads"][0]
+
+
+def test_assetfeed_preset_posts_top_n_and_reads_results(calls):
+    calls["responses"].append(_Resp(body={
+        "results": [{"index": 1, "relevance_score": 0.8}, {"index": 0, "relevance_score": 0.1}],
+    }))
+    r = APIReranker("assetfeed/assetfeed-rerank-v1", "assetfeed")
+    pairs, error = r.rerank_detailed("dogs", DOCS, top_k=2)
+    assert error is None
+    assert pairs == [(1, 0.8), (0, 0.1)]
+    assert calls["urls"][0] == "https://api.assetfeed.com/api/v1/models/rerank"
+    assert calls["payloads"][0]["top_n"] == 2
+    assert calls["payloads"][0]["model"] == "assetfeed/assetfeed-rerank-v1"
+
+
+def test_assetfeed_preset_sends_at_most_100_documents(calls):
+    calls["responses"].append(_Resp(body={"results": [{"index": 99, "relevance_score": 0.5}]}))
+    r = APIReranker("assetfeed/assetfeed-rerank-v1", "assetfeed")
+    pairs, error = r.rerank_detailed("dogs", [f"doc {i}" for i in range(150)], top_k=150)
+    assert error is None
+    assert pairs == [(99, 0.5)]
+    assert len(calls["payloads"][0]["documents"]) == 100
+    assert calls["payloads"][0]["top_n"] == 100
 
 
 def test_missing_key_raises(monkeypatch):

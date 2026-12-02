@@ -943,7 +943,7 @@ class CrossEncoderReranker:
 #   Voyage's instruction-following models (rerank-2.5 and later) read the
 #   instruction from the query itself and have no such field, so for them,
 #   and for any provider without a documented field, it is prepended.
-_RERANK_PROVIDERS: dict[str, dict[str, str]] = {
+_RERANK_PROVIDERS: dict[str, dict[str, Any]] = {
     "voyage": {
         "url": "https://api.voyageai.com/v1/rerank",
         "key_env": "VOYAGE_API_KEY",
@@ -961,6 +961,13 @@ _RERANK_PROVIDERS: dict[str, dict[str, str]] = {
         "key_env": "COHERE_API_KEY",
         "top_field": "top_n",
         "instruction": "query",
+    },
+    "assetfeed": {
+        "url": "https://api.assetfeed.com/api/v1/models/rerank",
+        "key_env": "ASSETFEED_API_KEY",
+        "top_field": "top_n",
+        "instruction": "query",
+        "max_documents": 100,
     },
     "contextual": {
         "url": "https://api.contextual.ai/v1/rerank",
@@ -1014,6 +1021,7 @@ class APIReranker:
         self.url = base_url or preset["url"]
         self.top_field = preset.get("top_field", "top_n")
         self.instruction_mode = preset.get("instruction", "query")
+        self.max_documents = None if base_url else preset.get("max_documents")
         self.key_env = api_key_env or preset.get("key_env", "")
         self.instruction = instruction
         self.timeout = timeout
@@ -1092,6 +1100,8 @@ class APIReranker:
 
         if not documents:
             return [], None
+        if self.max_documents:
+            documents = documents[: self.max_documents]
         cutoff = max(1, min(top_k, len(documents)))
         fallback = [(i, 0.0) for i in range(cutoff)]
         payload = self._payload(query, documents, cutoff)
