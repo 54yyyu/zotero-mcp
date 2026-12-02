@@ -20,6 +20,13 @@ async function main(ctx) {
   await ctx.waitFor(() => $$(".wrow").length >= 4 && !$(".wrow--pending") && !$(".sk"), "checks settled", 30000);
   out.rows = $$(".wrow").map((r) => r.querySelector(".wrow__t")?.textContent + ":" + (r.classList.contains("wrow--ok") ? "ok" : "bad"));
   await ctx.snapshot("welcome-2-checked");
+  const zmcRect = $(".zmc").getBoundingClientRect();
+  const wel = $(".wel");
+  check(wel.scrollWidth <= wel.clientWidth + 1, `welcome does not overflow horizontally: ${wel.scrollWidth} <= ${wel.clientWidth}`);
+  for (const el of [...$$(".wcard"), ...$$(".wrow"), $(".wfoot")]) {
+    const r = el.getBoundingClientRect();
+    check(r.left >= zmcRect.left - 1 && r.right <= zmcRect.right + 1, `${el.className} fits inside panel: [${r.left}, ${r.right}] vs [${zmcRect.left}, ${zmcRect.right}]`);
+  }
 
   // the agent cards: the three built-ins and the user-configured one (#813), one chosen, choosing another is saved
   check($$(".wcard").length === 5 && $$(".wcard[aria-checked=true]").length === 1, "five cards, one chosen");
