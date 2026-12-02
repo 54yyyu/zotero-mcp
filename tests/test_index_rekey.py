@@ -817,6 +817,36 @@ def test_a_second_round_costs_the_same_calls_again(index, monkeypatch):
     assert [m for m in messages if "re-keyed" in m] == [f"  re-keyed {n}/12 items" for n in (4, 8, 12)]
 
 
+class BatchMigReader(MigReader):
+    """A reader with the keyed lookup local mode has; the per-key scan it replaces is counted."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.batched: list[tuple[list[str], int | None]] = []
+        self.one_by_one: list[str] = []
+
+    def get_text_items_by_keys(self, keys, group_id=None):
+        self.batched.append((list(keys), group_id))
+        return {key: self.items[key] for key in keys if key in self.items}
+
+    def get_item_by_key(self, key):
+        self.one_by_one.append(key)
+        return super().get_item_by_key(key)
+
+
+def test_a_local_rekey_looks_each_round_up_in_one_query_not_one_scan_per_item(index, monkeypatch):
+    directory, config = index
+    plain, keys = _many_items(directory, 12)
+    reader = BatchMigReader(plain.items.values(), targets=plain.targets)
+    monkeypatch.setattr(index_migration, "_REKEY_BATCH", 5)
+
+    report = migrate_index(config, sources=LocalSources(reader, config), **QUIET)
+
+    assert (report.rekeyed_items, report.failed_items) == (12, 0)
+    assert reader.one_by_one == []
+    assert [batch for batch, _group in reader.batched] == [keys[0:5], keys[5:10], keys[10:12]]
+
+
 def test_a_kill_in_the_middle_of_a_round_leaves_every_item_old_or_rekeyed(index, monkeypatch):
     directory, config = index
     reader, keys = _many_items(directory, 6)
