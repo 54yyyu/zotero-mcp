@@ -6730,7 +6730,7 @@ def _file_copied_item(target_zot, item_key: str, collection_key: str | None, ctx
 
 
 def _copy_one(key, source_item, children, target_zot, src, file_clients, *,
-              copy_notes, copy_attachments, copy_tags, if_exists, target_collection_key, ctx) -> dict:
+              copy_notes, copy_attachments, copy_tags, if_exists, ctx, target_collection_key=None) -> dict:
     """Copy one item and its children into the (already active) target library."""
     data = (source_item or {}).get("data", {})
     item_type = data.get("itemType")
@@ -6908,7 +6908,7 @@ def _copy_attachment(child, target_zot, target_key, tags, file_clients, ctx) -> 
     return f"File: {filename}{suffix if ok else ''}", None if ok else suffix
 
 
-def _format_copy_results(src, dst, results, not_attempted, *, copy_attachments, target_collection_key) -> str:
+def _format_copy_results(src, dst, results, not_attempted, *, copy_attachments, target_collection_key=None) -> str:
     lines = [
         "# zotero_copy_items_between_libraries",
         "",
