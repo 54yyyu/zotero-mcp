@@ -169,6 +169,10 @@ at once, and each result is labelled with the library it came from:
 **Library:** AI in entrepreneurship (groupID=6015547)
 ```
 
+With `zotero-cli --json search --all-libraries`, each item carries the same
+label as a `library` object with `id` (the groupID, or 0 for the personal
+library), `type` (`user` or `group`) and `name`.
+
 This is deliberately limited to the SQLite backend. The Zotero API can
 only search one library per request, so without direct SQL the best anyone could
 do is replay a single-library search against each library in turn — a different
