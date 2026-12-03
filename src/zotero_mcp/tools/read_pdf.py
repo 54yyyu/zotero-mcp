@@ -410,9 +410,9 @@ def read_pdf_text(
 ) -> str:
     """Markdown for a page range, with pages the text garbles flagged.
 
-    ``surface`` picks whether the closing advice names the MCP tool's image
-    format or the zotero-cli flag. A key naming a Markdown or plain-text
-    attachment reads that file in blocks of ``_TEXT_BLOCK_LINES`` lines.
+    ``surface`` picks the wording for image and size-warning advice.
+    A key naming a Markdown or plain-text attachment reads that file in
+    blocks of ``_TEXT_BLOCK_LINES`` lines.
     """
     try:
         with _page_range(item_key, start_page, end_page,
@@ -453,9 +453,10 @@ def read_pdf_text(
                 output.extend([flags[page_index], ""])
         if flags:
             output.append(_IMAGE_HINTS[surface].format(item_key=item_key))
+        search = "`zotero-cli search --mode semantic`" if surface == "cli" else "zotero_semantic_search"
         return _helpers._prepend_size_warning(
             "\n".join(output),
-            "Consider using zotero_semantic_search to find specific content instead of reading full pages.",
+            f"Consider using {search} to find specific content instead of reading full pages.",
         )
 
     except _TextAttachment as text:

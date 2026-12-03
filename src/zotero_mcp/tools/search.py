@@ -1625,7 +1625,7 @@ def semantic_search(
         if results.get("error"):
             message = f"Semantic search error: {results['error']}"
             if results.get("embedding_api_unreachable"):
-                message += " Use zotero_search_items for a keyword search meanwhile."
+                message += _helpers._format_hint(ctx, " Use zotero_search_items for a keyword search meanwhile.")
             return message
 
         search_results = results.get("results", [])

@@ -2771,6 +2771,12 @@ def _estimate_tokens(text: str) -> int:
     return len(text) // 4
 
 
+def _format_hint(ctx: object, hint: str, *, cli: str | None = None) -> str:
+    """Let the CLI choose wording for advice that the tool generated."""
+    formatter = getattr(type(ctx), "format_hint", None)
+    return formatter(ctx, hint, cli=cli) if formatter is not None else hint
+
+
 def _prepend_size_warning(text: str, suggestions: str = "") -> str:
     """If text exceeds ~5K tokens, prepend a size warning header."""
     est = _estimate_tokens(text)
