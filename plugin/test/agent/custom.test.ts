@@ -91,9 +91,28 @@ test("custom agents do not get unverified translation restrictions or resume com
   const spawner = { baseEnv: async () => ({}), spawn: async () => { spawned = true; throw new Error("unexpected"); }, run: async () => { throw new Error("unexpected"); } };
   const runtime = createRuntime({ spawner, bridgeDir: "/unused" });
   await assert.rejects(runtime.start({ backend: "custom", cwd: "/unused", brief: "", locked: true }), /Translate is not available/);
-  await assert.rejects(runtime.start({ backend: "custom", cwd: "/unused", brief: "", resumeSessionId: "old" }), /Start a new chat/);
+  // A saved chat's session ID reaches the agent's session/load now; an unconfigured agent still fails, but at launch.
+  await assert.rejects(runtime.start({ backend: "custom", cwd: "/unused", brief: "", resumeSessionId: "old" }), /custom agent.*command/i);
   assert.equal(resumeCommand("custom", "/unused", "old"), null);
   assert.equal(spawned, false);
+});
+
+test("a saved chat is resumed with a custom agent through session/load", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "zmc-custom-"));
+  const config = { label: "omp", command: process.execPath, args: [mock], env: { MOCK_VARIANT: "omp" } };
+  const native = createNodeSpawner({ baseEnv: { HOME: cwd, PATH: "", ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) } });
+  const runtime = createRuntime({ spawner: native, bridgeDir: join(cwd, "never-install"), customAgent: () => config });
+  try {
+    const session = await runtime.start({ backend: "custom", cwd, brief: "", resumeSessionId: "mock-old" });
+    try {
+      assert.equal(session.sessionId, "mock-old");
+      // The agent's replay arrives as notifications, not as live panel messages (session.test.ts pins that too).
+      const events: string[] = [];
+      session.on((event) => { if (event.t === "text") events.push(event.delta); });
+      await session.prompt({ text: "hello again" });
+      assert.doesNotMatch(events.join(""), /REPLAYED/);
+    } finally { await session.close(); }
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
 test("custom detection checks executables without launching an agent or probing its login", async () => {

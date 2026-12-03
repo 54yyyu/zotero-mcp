@@ -693,7 +693,6 @@ const zhHant: Catalog = {
   "agent.custom.badEnv": "環境變數必須是 JSON 物件，鍵為變數名稱，值為字串。",
   "agent.custom.notFound": "在登入 shell 的 PATH 中找不到自訂 AI 代理的命令。請在「設定 > AI 代理」中填寫可執行檔的完整路徑。",
   "agent.custom.noTranslate": "自訂 AI 代理無法使用翻譯：其工具限制尚未經過驗證。",
-  "agent.custom.noResume": "與自訂 AI 代理的已儲存對話無法繼續。請開始新對話。",
   // prompt
   "prompt.detailed.title": "詳細總結",
   "prompt.detailed.text": "請詳細總結這篇論文：研究問題、資料與方法、主要結果及限制，並註明頁碼。",

@@ -693,7 +693,6 @@ const zhHans: Catalog = {
   "agent.custom.badEnv": "环境变量必须是 JSON 对象，键为变量名，值为字符串。",
   "agent.custom.notFound": "在登录 shell 的 PATH 中未找到自定义智能体的命令。请在“设置 > 智能体”中填写可执行文件的完整路径。",
   "agent.custom.noTranslate": "自定义智能体不能使用翻译：其工具限制未经验证。",
-  "agent.custom.noResume": "与自定义智能体的已保存对话无法继续。请新建对话。",
   // prompt
   "prompt.detailed.title": "详细总结",
   "prompt.detailed.text": "请详细总结这篇论文：研究问题、数据与方法、主要结果和局限性，并注明页码。",
