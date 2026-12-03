@@ -277,9 +277,25 @@ def _read_text_attachment(item_key, path, title, start_page, end_page) -> str:
               f"**Item Key:** {item_key}",
               f"**Text attachment:** {total} blocks of {_TEXT_BLOCK_LINES} lines; "
               "page numbers count blocks", ""]
-    for block in range(start_page, end + 1):
-        output += [f"## Block {block} ({_block_lines(block, total_lines)})", "", blocks[block - 1].strip(), ""]
+    if end_page is not None and end_page > total:
+        output += [f"*End block {end_page} is past the last block; read through block {total}.*", ""]
+    if warning := _decode_warning(path):
+        output += [warning, ""]
+    for block in range(start_page, end + 1):  # not stripped: indentation can be Markdown (a code block)
+        output += [f"## Block {block} ({_block_lines(block, total_lines)})", "", blocks[block - 1], ""]
     return "\n".join(output)
+
+
+def _decode_warning(path: str) -> str | None:
+    """A note when the file is not valid UTF-8, whose undecodable bytes ``_read_text`` shows as U+FFFD."""
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return (f"*This file is not valid UTF-8 (first bad byte at offset {exc.start}); "
+                "characters that could not be decoded show as \ufffd.*")
+    return None
 
 
 @mcp.tool(
@@ -293,7 +309,7 @@ def _read_text_attachment(item_key, path, title, start_page, end_page) -> str:
         "returns PNG page images (up to 10) to read those exactly. rect=[x, "
         "y, width, height] (normalized 0-1, e.g. from zotero_get_page_layout) "
         "returns just that region of start_page, zoomed in. item_key may also "
-        "name a Markdown or plain-text attachment: its text is read in blocks "
+        "name a Markdown or plain-text attachment (local mode): its text is read in blocks "
         "of 50 lines that stand in for pages (text format only)."
     ),
     # Text or a list of text and images, so no single structured schema fits.
@@ -459,7 +475,9 @@ def read_pdf_text(
         )
 
     except _TextAttachment as text:
-        return _read_text_attachment(item_key, text.path, text.title, start_page, end_page)
+        return _helpers._prepend_size_warning(
+            _read_text_attachment(item_key, text.path, text.title, start_page, end_page),
+            "Read fewer blocks at a time.")
     except PdfReadError:
         # Already carries the specific code; re-wrapping it here would bury
         # that under the generic one and repeat the message.
@@ -556,44 +574,94 @@ def find_in_pages(
     words, pages holding all the words are returned instead (``mode`` says
     which). ``page_numbers`` are 0-based, as ``ExtractedDoc`` carries them.
     """
-    words = [w for w in (_alnum_key(w)[0] for w in query.split()) if w]
-    if not words:
-        raise PdfReadError("Error: the search text has no letters or digits.", code="empty_query")
+    words = _query_words(query)
     if not any(p.strip() for p in pages):
         raise PdfReadError("This PDF has no text layer to search (it looks scanned).",
                            code="no_text_layer")
-    context = max(1, min(60, context))
-    indexed = []
-    for number, text in zip(page_numbers, pages):
-        key, idx = _alnum_key(text)
-        indexed.append((number + 1, text, key, idx))
-
-    def spans(text, idx, positions, length):
-        return [(idx[p], idx[p + length - 1] + 1) for p in positions]
-
+    pages = list(zip(page_numbers, pages))
     mode, found = "phrase", []
-    phrase = "".join(words)
-    for number, text, key, idx in indexed:
-        positions = _word_start_hits(text, key, idx, phrase)
-        if positions:
-            found.append((number, len(positions), text, spans(text, idx, positions, len(phrase))))
+    for number, text in pages:
+        spans = _phrase_spans(text, words)
+        if spans:
+            found.append((number + 1, len(spans), text, spans, None))
     if not found and len(words) > 1:
         mode = "words"
-        for number, text, key, idx in indexed:
-            per_word = [_word_start_hits(text, key, idx, w) for w in words]
-            if all(per_word):
-                rarest = min(range(len(words)), key=lambda i: len(per_word[i]))
-                found.append((number, sum(map(len, per_word)), text,
-                              spans(text, idx, per_word[rarest], len(words[rarest]))))
+        for number, text in pages:
+            hit = _all_words(text, words)
+            if hit:
+                found.append((number + 1, hit[0], text, hit[1], None))
+    return _ranked(query, mode, len(pages), found, context)
 
+
+def _find_in_blocks(blocks: list[str], first: int, last: int, query: str, context: int) -> dict:
+    """``find_in_pages`` for blocks ``first``..``last`` of a text attachment.
+
+    Blocks are not pages: a phrase is searched in the requested blocks'
+    joined text, so it may cross a block boundary, and it counts for the block
+    where it starts. The all-words fallback stays per block. Each match gives
+    the line span of each snippet. A blank range has no hits; "no text layer"
+    is a PDF's answer.
+    """
+    words = _query_words(query)
+    joined = "\n".join(blocks[first - 1:last])
+    by_block: dict[int, list[tuple[int, int]]] = {}
+    for start, end in _phrase_spans(joined, words):
+        by_block.setdefault(first + joined.count("\n", 0, start) // _TEXT_BLOCK_LINES, []).append((start, end))
+    base = (first - 1) * _TEXT_BLOCK_LINES + 1
+    mode, found = "phrase", [(block, len(spans), joined, spans, base) for block, spans in by_block.items()]
+    if not found and len(words) > 1:
+        mode = "words"
+        for block in range(first, last + 1):
+            hit = _all_words(blocks[block - 1], words)
+            if hit:
+                found.append((block, hit[0], blocks[block - 1], hit[1], (block - 1) * _TEXT_BLOCK_LINES + 1))
+    return _ranked(query, mode, last - first + 1, found, context)
+
+
+def _query_words(query: str) -> list[str]:
+    """The query's words as match keys; an error if it has no letters or digits."""
+    words = [w for w in (_alnum_key(w)[0] for w in query.split()) if w]
+    if not words:
+        raise PdfReadError("Error: the search text has no letters or digits.", code="empty_query")
+    return words
+
+
+def _phrase_spans(text: str, words: list[str]) -> list[tuple[int, int]]:
+    """``(start, end)`` in ``text`` of each match of the words as one phrase."""
+    key, idx = _alnum_key(text)
+    phrase = "".join(words)
+    return [(idx[p], idx[p + len(phrase) - 1] + 1) for p in _word_start_hits(text, key, idx, phrase)]
+
+
+def _all_words(text: str, words: list[str]) -> tuple[int, list[tuple[int, int]]] | None:
+    """Hits of all ``words`` in ``text`` and the spans of the rarest; None if one is missing."""
+    key, idx = _alnum_key(text)
+    per_word = [_word_start_hits(text, key, idx, w) for w in words]
+    if not all(per_word):
+        return None
+    rarest = min(range(len(words)), key=lambda i: len(per_word[i]))
+    size = len(words[rarest])
+    return sum(map(len, per_word)), [(idx[p], idx[p + size - 1] + 1) for p in per_word[rarest]]
+
+
+def _ranked(query: str, mode: str, searched: int, found: list, context: int) -> dict:
+    """The find result from ``found`` = ``[(page, hits, text, spans, first line)]``.
+
+    Pages are ranked by hits, with a few snippets each. ``first line`` is the
+    line number of ``text``'s first line for a text attachment (each match
+    then lists its snippets' line spans), None for a PDF page.
+    """
+    context = max(1, min(60, context))
     found.sort(key=lambda f: (-f[1], f[0]))
-    matches = [
-        {"page": number, "hits": hits,
-         "snippets": [_snippet(text, s, e, context) for s, e in occ[:_FIND_MAX_SNIPPETS]]}
-        for number, hits, text, occ in found[:_FIND_MAX_PAGES]
-    ]
+    matches = []
+    for number, hits, text, spans, base in found[:_FIND_MAX_PAGES]:
+        shown = spans[:_FIND_MAX_SNIPPETS]
+        match = {"page": number, "hits": hits, "snippets": [_snippet(text, s, e, context) for s, e in shown]}
+        if base is not None:
+            match["lines"] = [[base + text.count("\n", 0, s), base + text.count("\n", 0, e - 1)] for s, e in shown]
+        matches.append(match)
     return {
-        "query": query, "mode": mode, "pages_searched": len(indexed),
+        "query": query, "mode": mode, "pages_searched": searched,
         "hits": sum(f[1] for f in found), "matches": matches,
         "more_pages": sorted(f[0] for f in found[_FIND_MAX_PAGES:]),
     }
@@ -611,19 +679,32 @@ def format_find(result: dict) -> str:
     unit = f"blocks of {result['block_lines']} lines" if text_file else "pages"
     where = (lambda page: _block_lines(page, result["text_lines"])) if text_file else (lambda page: f"p.{page}")
     scope = f"{total} {unit}" if searched == total else f"{searched} of {total} {unit}"
+    warning = [result["warning"]] if result.get("warning") else []
     if not result["matches"]:
-        return f'No match for "{query}" in {title} ({scope}).'
+        return "\n".join([f'No match for "{query}" in {title} ({scope}).', *warning])
     shown = result["matches"]
     pages_hit = len(shown) + len(result["more_pages"])
     how = "" if result["mode"] == "phrase" else "no exact phrase; pages with all words: "
-    lines = [f'# "{query}" in {title} ({key}): {how}{_hits(result["hits"])} on {pages_hit} of {scope}']
+    lines = [f'# "{query}" in {title} ({key}): {how}{_hits(result["hits"])} on {pages_hit} of {scope}', *warning]
     for match in shown:
-        lines.append(f'{where(match["page"])} ({_hits(match["hits"])}): ' + " | ".join(match["snippets"]))
+        snippets = match["snippets"]
+        if "lines" in match:
+            snippets = [f"{_line_span(a, b)} {s}" for (a, b), s in zip(match["lines"], snippets)]
+        lines.append(f'{where(match["page"])} ({_hits(match["hits"])}): ' + " | ".join(snippets))
     if result["more_pages"]:
         lines.append(("Also in " + ", ".join(map(where, result["more_pages"]))) if text_file
                      else "Also on pages " + ", ".join(map(str, result["more_pages"])))
-    lines.append(f"Read one: zotero-cli read {key} --start-page {shown[0]['page']}")
+    read = f"zotero-cli read {key} --start-page {shown[0]['page']}"
+    if "lines" in shown[0]:  # a phrase that runs into the next block: read both
+        last = (shown[0]["lines"][0][1] - 1) // result["block_lines"] + 1
+        if last > shown[0]["page"]:
+            read += f" --end-page {last}"
+    lines.append(f"Read one: {read}")
     return "\n".join(lines)
+
+
+def _line_span(first: int, last: int) -> str:
+    return f"line {first}" if first == last else f"lines {first}-{last}"
 
 
 def find_in_pdf(
@@ -657,9 +738,10 @@ def find_in_pdf(
                 f"Start page {first} is out of range. This text attachment has {len(blocks)} "
                 f"blocks of {_TEXT_BLOCK_LINES} lines (1-{len(blocks)}).", code="page_out_of_range") from None
         last = min(end_page or len(blocks), len(blocks))
-        result = find_in_pages(range(first - 1, last), blocks[first - 1:last], query, context=context)
+        result = _find_in_blocks(blocks, first, last, query, context)
         return {"item_key": item_key, "title": text.title, "total_pages": len(blocks),
-                "block_lines": _TEXT_BLOCK_LINES, "text_lines": total_lines, **result}
+                "block_lines": _TEXT_BLOCK_LINES, "text_lines": total_lines,
+                "warning": _decode_warning(text.path), **result}
     if resolved is None:
         raise PdfReadError(f"No PDF attachment found for item: {item_key}", code="no_pdf_attachment")
     pdf_path, title, is_temp = resolved

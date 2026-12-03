@@ -171,3 +171,63 @@ def test_a_database_error_surfaces(library):
     library.error = sqlite3.OperationalError("database is locked")
     with pytest.raises(sqlite3.OperationalError):
         find_in_pdf("MD1", "x", ctx=DummyContext())
+
+
+def _md(library, tmp_path, lines, encoding="utf-8"):
+    """Point MD1 at a new file made of ``lines``."""
+    path = tmp_path / "other.md"
+    path.write_bytes("\n".join(lines).encode(encoding))
+    library.files["MD1"] = path
+
+
+def test_a_phrase_across_a_block_boundary_is_found(library, tmp_path):
+    _md(library, tmp_path, ["x"] * (N - 1) + ["the primary end", "point was met"] + ["y"] * 10)
+    result = find_in_pdf("MD1", "primary end point", ctx=DummyContext())
+    assert result["mode"] == "phrase" and [(m["page"], m["lines"]) for m in result["matches"]] == [(1, [[N, N + 1]])]
+    out = format_find(result)
+    assert f"lines {N}-{N + 1} …" in out and "zotero-cli read MD1 --start-page 1 --end-page 2" in out
+
+
+def test_each_hit_gives_its_line(library):
+    result = find_in_pdf("MD1", "low dose", ctx=DummyContext())
+    assert result["matches"][0]["lines"] == [[75, 75]] and "line 75 …" in format_find(result)
+    words = find_in_pdf("MD1", "dose line", ctx=DummyContext())  # no such phrase: all words of block 2
+    assert words["mode"] == "words" and words["matches"][0]["lines"] == [[75, 75]]
+
+
+def test_a_pdf_match_has_no_lines(library, monkeypatch):
+    monkeypatch.setattr(read_pdf_mod, "extract_pdf", lambda path: SimpleNamespace(
+        page_numbers=[0], pages=["low dose"], page_count=1))
+    assert "lines" not in find_in_pdf("PDF1", "low dose", ctx=DummyContext())["matches"][0]
+
+
+def test_a_blank_block_has_no_hits(library, tmp_path):
+    _md(library, tmp_path, [""] * N + ["colchicine"])
+    assert find_in_pdf("MD1", "colchicine", 1, 1, ctx=DummyContext())["matches"] == []
+    assert find_in_pdf("MD1", "colchicine", ctx=DummyContext())["matches"][0]["lines"] == [[N + 1, N + 1]]
+
+
+def test_an_end_block_past_the_last_says_so(library):
+    out = read_pdf_text("MD1", 2, 9, ctx=DummyContext())
+    assert "*End block 9 is past the last block; read through block 3.*" in out
+    assert "past the last block" not in read_pdf_text("MD1", 2, 3, ctx=DummyContext())
+
+
+def test_indentation_is_kept(library, tmp_path):
+    _md(library, tmp_path, ["x"] * N + ["    score = 0.05"])
+    assert "\n    score = 0.05\n" in read_pdf_text("MD1", 2, ctx=DummyContext())
+
+
+def test_a_file_that_is_not_utf8_says_so(library, tmp_path):
+    _md(library, tmp_path, ["Ateş, ağrı, şişlik"], encoding="cp1254")
+    out = read_pdf_text("MD1", 1, ctx=DummyContext())
+    assert "not valid UTF-8 (first bad byte at offset 3)" in out and "�" in out
+    result = find_in_pdf("MD1", "ate", ctx=DummyContext())
+    assert "not valid UTF-8" in result["warning"] and "not valid UTF-8" in format_find(result)
+    library.files["MD1"].write_bytes("Ateş".encode())
+    assert find_in_pdf("MD1", "ate", ctx=DummyContext())["warning"] is None
+
+
+def test_a_large_read_carries_the_size_warning(library, tmp_path):
+    _md(library, tmp_path, ["word " * 200] * N)
+    assert read_pdf_text("MD1", 1, ctx=DummyContext()).startswith("*Response size:")
