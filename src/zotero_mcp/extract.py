@@ -220,11 +220,10 @@ _repair_memo: dict[_ParseKey, bytes] = {}
 def _repaired_pdf(path: str) -> bytes | None:
     """The PDF re-saved by PyMuPDF, for a file pdf-inspector cannot parse.
 
-    pdf-inspector reads a file's cross-reference table as written and gives
-    up with "Invalid PDF structure" when it is damaged (a wrong ``startxref``,
-    offsets that are off, bytes before the header), which is how some
-    producers write every file (#563). PyMuPDF rebuilds the table, so its
-    copy of the file parses. None when PyMuPDF is not installed or cannot
+    pdf-inspector gives up with "Invalid PDF structure" on some damage that
+    producers write into every file (#563), such as bytes before the header.
+    Since 1.x it rebuilds a wrong ``startxref`` or a missing cross-reference
+    table itself. PyMuPDF rebuilds the rest, so its copy of the file parses. None when PyMuPDF is not installed or cannot
     open the file either. The last copy is kept, since a read asks for the
     page count and then for the pages.
     """
@@ -297,36 +296,42 @@ def pdf_page_count(file_path: str | Path) -> int:
 #: Visible words on a page above which it is not checked for a hidden OCR layer.
 _OCR_RECOVERY_MAX_WORDS = 150
 
-#: A page with a hidden and a visible layer is a duplicate when both layers have
-#: at least this many words and they share half of the larger one. Smaller
-#: overlaps are a download stamp or a heading echoed in the OCR, or a few stray
-#: hidden glyphs on a born-digital page; neither doubles the page.
-_DUPLICATE_LAYER_MIN_WORDS = 30
+#: A page's hidden and visible layers are two transcriptions of one text when
+#: both have at least this many words and they share this share of the larger
+#: one. A download stamp or a heading echoed in the OCR shares less, and so do
+#: a few stray hidden glyphs on a born-digital page: those pages keep both layers.
+_DUPLICATE_LAYER_MIN_WORDS = 5
+_DUPLICATE_LAYER_MIN_SHARE = 0.8
 
 #: The plain text PyMuPDF reads from a page pdf-inspector flagged is used only
-#: when letters (with their combining marks) make up at least half of its
-#: non-space characters and control or unassigned characters at most 5 %.
-#: Measured on 9 961 flagged pages of 91 PDFs: 9 174 pass and none of them is
-#: garbage; fonts whose codes come out as control characters (glyph IDs, or
-#: Unicode shifted by 29) fail. ``Cn`` depends on the running Python's Unicode
-#: version. Private-use characters (mostly Adobe small caps) count neither way.
+#: when it passes three tests, which reject the corrupt text layers measured on
+#: an 860-PDF library sample (fonts whose codes come out as control characters:
+#: glyph IDs, or Unicode shifted by 29; fonts shifted into letters and
+#: punctuation, ``Q9/fB:F8X:OQf9(Y/``). They test the shape of the text, not
+#: that it reads: a font shifted into letters only (``WKH TXLFN``) passes.
+#:
+#: - Letters (with their combining marks) make up at least half of its
+#:   non-space characters, and control or unassigned characters at most 5 %.
+#:   ``Cn`` depends on the running Python's Unicode version. Private-use
+#:   characters (mostly Adobe small caps) count neither way, up to as many as
+#:   the other characters.
+#: - Half of the tokens that are not plain numbers are words: letters and
+#:   marks, with punctuation only at the edges or single between two parts.
+#: - It has at least 20 characters and three words.
 _TEXT_LAYER_MIN_LETTER_SHARE = 0.5
 _TEXT_LAYER_MAX_CONTROL_SHARE = 0.05
 _TEXT_LAYER_MIN_CHARS = 20
-#: Fonts whose codes are shifted into letters and punctuation pass the
-#: character test (``Q9/fB:F8X:OQf9(Y/``); half of the tokens that are not
-#: plain numbers must also be words: letters and marks, with punctuation only
-#: at the edges or joining two parts.
 _TEXT_LAYER_MIN_WORD_SHARE = 0.5
 _TEXT_LAYER_MIN_WORDS = 3
 
 _OCR_LAYER_NOTE = "*[Plain text from the PDF's OCR layer; layout and headings are not preserved.]*\n\n"
 _TEXT_LAYER_NOTE = "*[Plain text from the PDF's text layer; layout and headings are not preserved.]*\n\n"
 
-#: Set to False to leave flagged born-digital pages blank (measurement switch).
-_TEXT_LAYER_ROUTE = True
-
 _NOT_APPLICABLE = object()
+
+#: Characters that separate lines: NEL (U+0085) is one in the layers measured,
+#: not a Windows-1252 ellipsis. No gate counts them as controls.
+_LINE_BREAKS = "\n\r\f\v\x85"
 
 # C1 control codes that are really Windows-1252 punctuation (0x92 is a right quote).
 _C1_AS_WINDOWS_1252 = {}
@@ -335,30 +340,99 @@ for _byte in range(0x80, 0xA0):
         _C1_AS_WINDOWS_1252[chr(_byte)] = bytes([_byte]).decode("cp1252")
     except UnicodeDecodeError:
         pass
-_C1_AS_WINDOWS_1252["\x85"] = "\n"  # NEL separates lines; it is not an ellipsis here.
 
 
 def _words(text: str) -> Counter:
     return Counter(re.findall(r"\w+", unicodedata.normalize("NFC", text).casefold()))
 
 
-def _duplicate_layers(hidden: Counter, visible: Counter) -> bool:
+@dataclass
+class _Layers:
+    """A page's visible and hidden (render mode 3) text, as words and as PyMuPDF reads them.
+
+    The texts are None when this PyMuPDF does not tell the layers apart in its
+    text output (before 1.25, ``char_flags``); the words then come from the
+    glyph trace, which carries no spaces.
+    """
+
+    visible: Counter
+    hidden: Counter
+    visible_text: str | None = None
+    hidden_text: str | None = None
+
+
+def _page_layers(page) -> _Layers:
+    traced, sizes = _traced_layers(page)
+    # The text output costs far more than the glyph trace: read it only where
+    # the layers could be duplicates, two of similar size (letters do not fuse).
+    if not min(sizes) or min(sizes) < max(sizes) * _DUPLICATE_LAYER_MIN_SHARE * 0.75:
+        return traced
+    lines = {True: [], False: []}
+    for block in page.get_text("dict")["blocks"]:
+        for line in block.get("lines", ()):
+            parts = {True: [], False: []}
+            for span in line["spans"]:
+                if "char_flags" not in span:
+                    return traced
+                parts[bool(span["char_flags"] & 48)].append(span["text"])  # filled or stroked
+            for visible, spans in parts.items():
+                if spans:
+                    lines[visible].append(spans)
+    # Spans join with a space for the words, so two spans never fuse into one word.
+    return _Layers(
+        visible=_words("\n".join(" ".join(spans) for spans in lines[True])),
+        hidden=_words("\n".join(" ".join(spans) for spans in lines[False])),
+        visible_text="\n".join("".join(spans) for spans in lines[True]),
+        hidden_text="\n".join("".join(spans) for spans in lines[False]),
+    )
+
+
+def _traced_layers(page) -> tuple[_Layers, tuple[int, int]]:
+    """The layers' words from the glyph trace, and how many letters and digits each layer has."""
+    trace = page.get_texttrace()
+    visible = "".join(chr(char[0]) for span in trace if span["type"] != 3 for char in span["chars"])
+    hidden = "".join(chr(char[0]) for span in trace if span["type"] == 3 for char in span["chars"])
+    return _Layers(visible=_words(visible), hidden=_words(hidden)), (
+        sum(map(str.isalnum, visible)),
+        sum(map(str.isalnum, hidden)),
+    )
+
+
+def _duplicate_layers(layers: _Layers) -> bool:
     """True when a page's hidden and visible layers are two transcriptions of one text."""
-    larger = max(sum(hidden.values()), sum(visible.values()))
-    if min(sum(hidden.values()), sum(visible.values())) < _DUPLICATE_LAYER_MIN_WORDS:
+    hidden, visible = sum(layers.hidden.values()), sum(layers.visible.values())
+    if min(hidden, visible) < _DUPLICATE_LAYER_MIN_WORDS:
         return False
-    return sum((hidden & visible).values()) >= larger / 2
+    return sum((layers.hidden & layers.visible).values()) >= max(hidden, visible) * _DUPLICATE_LAYER_MIN_SHARE
+
+
+def _one_layer(layers: _Layers) -> str | None:
+    """One copy of a page whose two layers carry the same text: the visible one, else the OCR.
+
+    None when this PyMuPDF cannot read the layers apart: the page then stays
+    blank rather than doubled.
+    """
+    if layers.visible_text is not None and (text := _clean_text_layer(layers.visible_text)):
+        return _TEXT_LAYER_NOTE + text
+    if layers.hidden_text is not None and (text := _clean_ocr_layer(layers.hidden_text)):
+        return _OCR_LAYER_NOTE + text
+    return None
 
 
 def _unify_line_breaks(text: str) -> str:
-    return text.replace("\r\n", "\n").replace("\r", "\n").replace(PAGE_SEPARATOR, "\n")
+    return re.sub("\r\n|[\r\f\v\x85]", "\n", text)
 
 
 #: Stray control characters an OCR layer may carry, per non-space character:
 #: some scanners leave one to five in a 5 000-character page. A layer denser
-#: than this is a font without a usable Unicode map. NUL is not counted: JSTOR
-#: writes one between the lines of its download stamp, as a separator.
+#: than this is a font without a usable Unicode map. NUL counts apart, up to
+#: 1 %: JSTOR writes one between the lines of its download stamp, as a separator.
 _OCR_LAYER_MAX_CONTROL_SHARE = 0.002
+_OCR_LAYER_MAX_NUL_SHARE = 0.01
+
+
+def _is_control(char: str) -> bool:
+    return unicodedata.category(char) == "Cc" and char not in _LINE_BREAKS and char != "\t"
 
 
 def _replace_controls(text: str) -> str:
@@ -367,27 +441,26 @@ def _replace_controls(text: str) -> str:
     A control is never deleted: it may stand for a space, and deleting it joins words.
     """
     return "".join(
-        _C1_AS_WINDOWS_1252.get(char, " ") if unicodedata.category(char) == "Cc" and char not in "\n\t" else char
-        for char in _unify_line_breaks(text)
+        _C1_AS_WINDOWS_1252.get(char, " ") if _is_control(char) else char for char in _unify_line_breaks(text)
     )
 
 
 def _clean_ocr_layer(raw: str) -> str | None:
     """An OCR layer's text, or None when it carries characters a sound layer lacks."""
-    if "\ufffd" in raw:
+    if "�" in raw:
         return None
     visible = sum(1 for char in raw if not char.isspace())
-    controls = sum(
-        1 for char in raw if unicodedata.category(char) == "Cc" and char not in "\n\r\t\f\x00"
-    )
-    if controls > visible * _OCR_LAYER_MAX_CONTROL_SHARE:
+    nuls = raw.count("\x00")
+    controls = sum(map(_is_control, raw)) - nuls
+    if controls > visible * _OCR_LAYER_MAX_CONTROL_SHARE or nuls > visible * _OCR_LAYER_MAX_NUL_SHARE:
         return None
     return _replace_controls(raw).strip() or None
 
 
 def _is_number(token: str) -> bool:
-    """Digits and punctuation only (``47``, ``246-247,``, ``3.14``): neither word nor garbage."""
-    return any(char.isdigit() for char in token) and all(
+    """Mostly digits, the rest punctuation (``47``, ``246-247,``, ``3.14``, ``42%``): neither word nor garbage."""
+    digits = sum(char.isdigit() for char in token)
+    return digits * 2 >= len(token) and all(
         char.isdigit() or unicodedata.category(char)[0] in "PS" for char in token
     )
 
@@ -395,29 +468,41 @@ def _is_number(token: str) -> bool:
 def _is_word(token: str) -> bool:
     core = token.strip("".join(ch for ch in set(token) if unicodedata.category(ch)[0] in "PS"))
     letters = 0
+    previous_joiner = True  # no joiner at the start either
     for char in core:
         category = unicodedata.category(char)
         if category[0] == "L":
             letters += 1
-        elif category[0] != "M" and char not in "-'’.":
+            previous_joiner = False
+        elif category[0] == "M":
+            previous_joiner = False
+        elif char in "-'’." and not previous_joiner:
+            previous_joiner = True
+        else:
             return False
     return letters >= 2
 
 
 def _clean_text_layer(raw: str) -> str | None:
-    """A flagged page's plain text, or None when it does not read as text."""
-    if "\ufffd" in raw:
+    """A flagged page's plain text, or None when it does not read as text.
+
+    Controls are counted in the raw text, and words in the text they are
+    replaced in (``it\\x92s`` is the word ``it’s``).
+    """
+    if "�" in raw:
         return None
-    tokens = [token for token in raw.split() if not _is_number(token)]
+    text = _replace_controls(raw)
+    tokens = [token for token in text.split() if not _is_number(token)]
     words = sum(map(_is_word, tokens))
     if words < _TEXT_LAYER_MIN_WORDS or words < len(tokens) * _TEXT_LAYER_MIN_WORD_SHARE:
         return None
-    letters = controls = total = 0
+    letters = controls = private = total = 0
     for char in raw:
-        if char in " \t\n\r\f\v":
-            continue
         category = unicodedata.category(char)
-        if category in ("Zs", "Zl", "Zp", "Co"):
+        if char in " \t" or char in _LINE_BREAKS or category in ("Zs", "Zl", "Zp"):
+            continue
+        if category == "Co":
+            private += 1
             continue
         total += 1
         if category[0] in "LM":
@@ -426,11 +511,12 @@ def _clean_text_layer(raw: str) -> str | None:
             controls += 1
     if (
         total < _TEXT_LAYER_MIN_CHARS
+        or private > total
         or letters < total * _TEXT_LAYER_MIN_LETTER_SHARE
         or controls > total * _TEXT_LAYER_MAX_CONTROL_SHARE
     ):
         return None
-    return _replace_controls(raw).strip() or None
+    return text.strip() or None
 
 
 def _recover_page(page, parsed, markdown: str, pymupdf) -> str | None:
@@ -446,28 +532,26 @@ def _recover_page(page, parsed, markdown: str, pymupdf) -> str | None:
       a readable text layer (fonts it suspects of garbling, born-digital pages
       it takes for scans). Only for blank Markdown, so nothing it read is lost,
       and never after the OCR route rejected the page.
+
+    A page whose two layers carry the same text gives one of them.
     """
-    trace = page.get_texttrace()
-    hidden = _words("".join(chr(char[0]) for span in trace if span["type"] == 3 for char in span["chars"]))
+    layers = _page_layers(page)
     primary = _words(markdown)
     blank = not markdown.strip()
-    if hidden:
-        result = _recover_ocr_layer(page, parsed, primary, hidden, blank, trace, pymupdf)
+    if layers.hidden:
+        result = _recover_ocr_layer(page, parsed, primary, layers, pymupdf)
         if result is not _NOT_APPLICABLE:
             return result
-    if not (_TEXT_LAYER_ROUTE and blank and getattr(parsed, "needs_ocr", False)):
+    if not (blank and getattr(parsed, "needs_ocr", False)):
         return None
-    if hidden and _duplicate_layers(hidden, _visible_words(trace)):
-        return None
+    if _duplicate_layers(layers):
+        return _one_layer(layers)
     text = _clean_text_layer(page.get_text())
     return _TEXT_LAYER_NOTE + text if text else None
 
 
-def _visible_words(trace) -> Counter:
-    return _words("".join(chr(char[0]) for span in trace if span["type"] != 3 for char in span["chars"]))
-
-
-def _recover_ocr_layer(page, parsed, primary: Counter, hidden: Counter, blank: bool, trace, pymupdf):
+def _recover_ocr_layer(page, parsed, primary: Counter, layers: _Layers, pymupdf):
+    hidden = layers.hidden
     if getattr(parsed, "ocr_reason", None) != "invisible_text_layer":
         area = page.rect.get_area()
         if not area or sum(
@@ -480,13 +564,15 @@ def _recover_ocr_layer(page, parsed, primary: Counter, hidden: Counter, blank: b
     # Preserve Markdown; single unspaced/fragmented layers are exempt.
     if 1 < sum(hidden.values()) <= sum(primary.values()):
         return None
-    if blank and _duplicate_layers(hidden, _visible_words(trace)):
+    if _duplicate_layers(layers):
+        text = _one_layer(layers)
+    else:
+        # PyMuPDF reads the hidden layer and the visible stamps together.
+        text = _clean_ocr_layer(page.get_text())
+        text = text and _OCR_LAYER_NOTE + text
+    if not text or not (_words(text) - primary - _words(_OCR_LAYER_NOTE + _TEXT_LAYER_NOTE)):
         return None
-    # PyMuPDF already reads both the hidden layer and visible stamps.
-    text = _clean_ocr_layer(page.get_text())
-    if not text or not (_words(text) - primary):
-        return None
-    return _OCR_LAYER_NOTE + text
+    return text
 
 
 def _recover_pages(
@@ -629,20 +715,27 @@ def extract_pdf(
         if fallback is not None:
             return fallback
     elif (
-        pages is None
-        and result.pages
+        not truncated
+        and (wanted is None or wanted == list(range(total)))
         and not any(page.markdown and page.markdown.strip() for page in result.pages)
         and all(markdown.startswith(_TEXT_LAYER_NOTE) for markdown in markdown_pages if markdown.strip())
+        and sum(not markdown.strip() for markdown in markdown_pages) * 2 > len(markdown_pages)
     ):
-        # Every page was blank and only the text-layer route filled some of
-        # them. Where it passed few pages, the whole-document text reads far
-        # more (a Ghostscript book: 14 of 920 pages, 6 500 words against
-        # 91 000), so that wins; otherwise the pages keep their numbers.
+        # Every page was blank, only the text-layer route filled some of them,
+        # and most are still blank. The whole-document text may read far more
+        # (a Ghostscript book: 14 of 920 pages, 6 500 words against 91 000):
+        # it wins when it reads more than twice the words and passes the same
+        # test. Only for a read of the whole document in order, so a capped or
+        # memoized read gives the same pages.
         recovered_words = sum(len(markdown.removeprefix(_TEXT_LAYER_NOTE).split()) for markdown in markdown_pages)
         fallback = _text_layer_fallback(
             pdf_inspector, path, wanted=wanted, total=total, truncated=truncated,
         )
-        if fallback is not None and len(fallback.text.split()) > 2 * recovered_words:
+        if (
+            fallback is not None
+            and len(fallback.text.split()) > 2 * recovered_words
+            and _clean_text_layer(fallback.text) is not None
+        ):
             return fallback
 
     return _doc_from_pages(

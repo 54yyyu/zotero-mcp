@@ -35,9 +35,9 @@ dependencies = [
     "pyzotero>=1.14.0",
     "python-dotenv>=1.0.0",
     # PDF text extraction. Rust with prebuilt abi3 wheels for every platform
-    # we support and no Python dependencies of its own. Pinned exactly while
-    # it is pre-1.0 — the extraction output is user-visible. A bump also means
-    # the version and hashes in flake.nix.
+    # we support and no Python dependencies of its own. Pinned exactly: the
+    # extraction output is user-visible and changes between minor releases.
+    # A bump also means the version and hashes in flake.nix.
     "pdf-inspector==1.27.1",
     # HTML snapshots only.
     "markdownify>=1.2",

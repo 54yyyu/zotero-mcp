@@ -234,14 +234,14 @@ def test_chart_ocr_does_not_replace_the_body(tmp_path, kind):
 
 def test_failed_optional_page_does_not_stop_later_pages(scanned_pdf, monkeypatch, caplog):
     pymupdf = pytest.importorskip("pymupdf")
-    original = pymupdf.Page.get_texttrace
+    original = pymupdf.Page.get_text
 
     def fail_first(self, *args, **kwargs):
         if self.number == 0:
             raise RuntimeError("synthetic first-page failure")
         return original(self, *args, **kwargs)
 
-    monkeypatch.setattr(pymupdf.Page, "get_texttrace", fail_first)
+    monkeypatch.setattr(pymupdf.Page, "get_text", fail_first)
     doc = extract_pdf(scanned_pdf, pages=[0, 1])
     assert "OCR_PAGE_0" not in doc.pages[0]
     assert "OCR_PAGE_1" in doc.pages[1]
@@ -454,6 +454,14 @@ def _blank_parse(monkeypatch, reason, whole_text=False):
     monkeypatch.setattr(pdf_inspector, "extract_pages_markdown", blanked)
 
 
+def _plain_text(monkeypatch, pymupdf, fake):
+    """Replace what PyMuPDF reads as a page's plain text; its structured output stays real."""
+    original = pymupdf.Page.get_text
+    monkeypatch.setattr(
+        pymupdf.Page, "get_text", lambda self, *a, **k: original(self, *a, **k) if a or k else fake(self)
+    )
+
+
 def _born_digital(path, pymupdf, pages=1, text=None):
     with pymupdf.open() as pdf:
         for number in range(pages):
@@ -497,10 +505,10 @@ def test_text_layer_that_reads_as_control_characters_stays_flagged(tmp_path, mon
     path = _born_digital(tmp_path / "digital.pdf", pymupdf)
     _blank_parse(monkeypatch, "suspected_garbled_text")
     shifted = "\x03".join("WHPSWDWLRQ WR FRQWLQXH ZDVWLQJ KLV WLPH".split()) * 10  # Unicode - 29, 1990s TrueType
-    monkeypatch.setattr(pymupdf.Page, "get_text", lambda self, *a, **k: "\x0b\x03\x08\x19\x02" * 40)
+    _plain_text(monkeypatch, pymupdf, lambda page: "\x0b\x03\x08\x19\x02" * 40)
     doc = extract_pdf(path)
     assert doc.needs_ocr == (0,) and "*[Plain text" not in doc.text
-    monkeypatch.setattr(pymupdf.Page, "get_text", lambda self, *a, **k: shifted.replace("\x03", "\x03\x03"))
+    _plain_text(monkeypatch, pymupdf, lambda page: shifted.replace("\x03", "\x03\x03"))
     assert extract_pdf(path).needs_ocr == (0,)
 
 
@@ -511,7 +519,7 @@ def test_jstor_nul_between_stamp_lines_reads_as_a_space(tmp_path, monkeypatch):
         "This content downloaded from\n\x00128.230.234.162 on Fri, 27 Nov 2026 12:18:02 UTC\x00All use subject to "
         f"https://about.jstor.org/terms\nOCR_PAGE_0 {_FILLER}"
     )
-    monkeypatch.setattr(pymupdf.Page, "get_text", lambda self, *a, **k: layer)
+    _plain_text(monkeypatch, pymupdf, lambda page: layer)
     doc = extract_pdf(path)
     assert doc.pages[0].startswith("*[Plain text from the PDF's OCR layer")
     text = doc.text
@@ -526,26 +534,96 @@ def test_ocr_layer_with_other_controls_is_not_taken_by_the_text_layer_route(tmp_
     import pdf_inspector
 
     monkeypatch.setattr(pdf_inspector, "extract_text", lambda path: "")  # no #611 answer
-    monkeypatch.setattr(pymupdf.Page, "get_text", lambda self, *a, **k: layer)
+    _plain_text(monkeypatch, pymupdf, lambda page: layer)
     doc = extract_pdf(path, pages=[0])
     assert doc.needs_ocr == (0,) and "OCR_PAGE_0" not in doc.text
 
 
-@pytest.mark.parametrize("cover", [0.95, 0.0])
-def test_a_blank_page_with_a_visible_body_and_its_hidden_copy_is_not_doubled(tmp_path, monkeypatch, cover):
-    pymupdf = pytest.importorskip("pymupdf")
-    body = " ".join(["the quiet market sold silver lamps and simple maps"] * 6)
-    path = tmp_path / "two-layers.pdf"
+_SHORT_BODY = "the quiet market sold silver lamps closing remark"
+_LONG_BODY = " ".join(["the quiet market sold silver lamps and simple maps"] * 6) + " closing remark"
+
+
+def _two_layer_page(path, pymupdf, body, *, cover, positioned):
+    """A visible body and its hidden copy; ``positioned`` places each hidden word alone, with no space glyphs."""
     with pymupdf.open() as pdf:
         page = pdf.new_page()
         if cover:
             _image(page, pymupdf, page.rect)
         page.insert_textbox(pymupdf.Rect(60, 80, 540, 400), body, fontsize=11)
-        page.insert_textbox(pymupdf.Rect(60, 420, 540, 760), body, fontsize=11, render_mode=3)
+        if positioned:
+            x, y = 60, 440
+            for word in body.split():
+                page.insert_text((x, y), word, fontsize=11, render_mode=3)
+                x += 9 * len(word) + 6
+                if x > 480:
+                    x, y = 60, y + 16
+        else:
+            page.insert_textbox(pymupdf.Rect(60, 420, 540, 760), body, fontsize=11, render_mode=3)
         pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize("cover", [0.95, 0.0])
+@pytest.mark.parametrize("body", [_SHORT_BODY, _LONG_BODY], ids=["short", "long"])
+@pytest.mark.parametrize("positioned", [False, True], ids=["spaced", "positioned"])
+def test_a_blank_page_with_a_visible_body_and_its_hidden_copy_gives_one_copy(
+    tmp_path, monkeypatch, cover, body, positioned
+):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _two_layer_page(tmp_path / "two-layers.pdf", pymupdf, body, cover=cover, positioned=positioned)
     _blank_parse(monkeypatch, "invisible_text_layer" if cover else "suspected_garbled_text")
     doc = extract_pdf(path, pages=[0])
+    assert doc.needs_ocr == () and doc.text.count("closing remark") == 1
+    assert doc.pages[0].startswith("*[Plain text from the PDF's text layer")
+
+
+def test_without_the_layer_split_a_duplicate_page_stays_blank_rather_than_doubled(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    from zotero_mcp import extract
+
+    path = _two_layer_page(tmp_path / "two-layers.pdf", pymupdf, _LONG_BODY, cover=0.95, positioned=False)
+    _blank_parse(monkeypatch, "invisible_text_layer")
+    monkeypatch.setattr(extract, "_page_layers", lambda page: extract._traced_layers(page)[0])  # before char_flags
+    doc = extract_pdf(path, pages=[0])
     assert doc.needs_ocr == (0,) and doc.pages == ("",)
+
+
+def test_partial_markdown_over_two_layers_is_replaced_by_one_copy(tmp_path, monkeypatch):
+    import types
+
+    import pdf_inspector
+
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _two_layer_page(tmp_path / "two-layers.pdf", pymupdf, _LONG_BODY, cover=0.95, positioned=False)
+    partial = " ".join(_LONG_BODY.split()[:20])
+    monkeypatch.setattr(
+        pdf_inspector,
+        "extract_pages_markdown",
+        lambda path, **k: types.SimpleNamespace(
+            pages=[types.SimpleNamespace(page=0, markdown=partial, needs_ocr=True, ocr_reason="invisible_text_layer")]
+        ),
+    )
+    doc = extract_pdf(path)
+    assert doc.text.count("closing remark") == 1 and len(re.findall(r"simple\s+maps", doc.text)) == 6
+
+
+def test_layers_that_share_only_part_of_their_words_are_both_kept(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = tmp_path / "overlap.pdf"
+    shared = " ".join(["the quiet market sold silver lamps and simple maps"] * 5)
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_textbox(pymupdf.Rect(60, 80, 540, 400), shared + " visible only remark", fontsize=11)
+        page.insert_textbox(
+            pymupdf.Rect(60, 420, 540, 760),
+            shared + " " + " ".join(["hidden words nobody else reads"] * 5),
+            fontsize=11,
+            render_mode=3,
+        )
+        pdf.save(path)
+    _blank_parse(monkeypatch, "suspected_garbled_text")
+    doc = extract_pdf(path, pages=[0])
+    assert "visible only remark" in doc.text and "nobody else reads" in doc.text
 
 
 def test_a_heading_echoed_in_the_ocr_layer_is_not_a_duplicate(tmp_path, monkeypatch):
@@ -576,14 +654,13 @@ def test_repaired_file_recovers_on_the_right_page(tmp_path):
 
 def _few_pages_pass(monkeypatch, pymupdf, passing):
     original = pymupdf.Page.get_text
-    monkeypatch.setattr(
-        pymupdf.Page, "get_text", lambda self, *a, **k: original(self, *a, **k) if self.number in passing else "\x01" * 50
-    )
+    _plain_text(monkeypatch, pymupdf, lambda page: original(page) if page.number in passing else "\x01" * 50)
 
 
 @pytest.mark.parametrize(
     ("options", "fallback_wins"),
-    [({}, True), ({"max_pages": 3}, True), ({"pages": [0, 1, 2]}, False), ({"pages": [0]}, False)],
+    [({}, True), ({"max_pages": 3}, True), ({"pages": [0, 1, 2]}, True), ({"pages": [0]}, False),
+     ({"pages": [2, 1, 0]}, False), ({"max_pages": 2}, False)],
 )
 def test_whole_document_text_wins_when_few_flagged_pages_pass(tmp_path, monkeypatch, options, fallback_wins):
     pymupdf = pytest.importorskip("pymupdf")
@@ -594,7 +671,8 @@ def test_whole_document_text_wins_when_few_flagged_pages_pass(tmp_path, monkeypa
     if fallback_wins:
         assert len(doc.pages) == 1 and "Born digital page 2." in doc.text and "*[Plain text" not in doc.text
     else:
-        assert doc.pages[0].startswith("*[Plain text from the PDF's text layer")
+        first = doc.pages[doc.page_numbers.index(0)]
+        assert first.startswith("*[Plain text from the PDF's text layer")
         assert "Born digital page 2." not in doc.text
 
 
@@ -653,3 +731,118 @@ def test_ocr_layer_keeps_numeric_text_and_rejects_controls():
     assert _clean_ocr_layer("row\r\nnext\fpage") == "row\nnext\npage"
     assert _clean_ocr_layer("ok \x92 text") is None
     assert _clean_ocr_layer("ok � text") is None
+
+
+def test_a_capped_read_is_the_same_with_and_without_the_memo(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    from zotero_mcp import extract
+
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=4)
+    _blank_parse(monkeypatch, None, whole_text=True)
+    _few_pages_pass(monkeypatch, pymupdf, passing={0})
+    extract._parse_memo.clear()
+    direct = extract_pdf(path, max_pages=2)
+    reused = extract_pdf(path, max_pages=2, reuse=True)
+    extract._parse_memo.clear()
+    assert direct == reused
+    assert direct.page_numbers == (0, 1) and direct.truncated and direct.needs_ocr == (1,)
+    assert "Born digital page 2." not in direct.text
+
+
+def test_a_one_page_read_is_the_same_with_and_without_the_memo(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    from zotero_mcp import extract
+
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=1)
+    _blank_parse(monkeypatch, None, whole_text=True)
+    extract._parse_memo.clear()
+    direct = extract_pdf(path, pages=[0])
+    reused = extract_pdf(path, pages=[0], reuse=True)
+    extract._parse_memo.clear()
+    assert direct == reused and direct.pages[0].startswith("*[Plain text from the PDF's text layer")
+
+
+def test_an_ocr_route_page_keeps_the_document_paginated(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _partial_scan(tmp_path / "scan.pdf", pymupdf, cover=0.71, pages=3)
+    _blank_parse(monkeypatch, "invisible_text_layer", whole_text=True)
+    original = pymupdf.Page.get_text
+    _plain_text(monkeypatch, pymupdf, lambda page: original(page) if page.number == 0 else "\x01" * 50)
+    doc = extract_pdf(path)
+    assert doc.page_numbers == (0, 1, 2) and doc.needs_ocr == (1, 2)
+    assert doc.pages[0].startswith("*[Plain text from the PDF's OCR layer")
+
+
+def test_whole_document_text_that_fails_the_gate_does_not_replace_recovered_pages(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    import pdf_inspector
+
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=3)
+    _blank_parse(monkeypatch, None)
+    monkeypatch.setattr(pdf_inspector, "extract_text", lambda path: "Q9/fB:F8X:OQf9(Y/ " * 2000)
+    _few_pages_pass(monkeypatch, pymupdf, passing={0})
+    doc = extract_pdf(path)
+    assert doc.page_numbers == (0, 1, 2) and "Q9/fB" not in doc.text
+
+
+@pytest.mark.parametrize(("controls", "passes"), [(5, True), (20, False)])
+def test_text_layer_control_budget_alone(controls, passes):
+    from zotero_mcp.extract import _clean_text_layer
+
+    raw = "alpha beta gamma delta " * 10 + "\x07" * controls
+    assert (_clean_text_layer(raw) is not None) is passes
+
+
+@pytest.mark.parametrize(("private", "passes"), [(10, True), (1000, False)])
+def test_text_layer_private_use_characters_are_capped(private, passes):
+    from zotero_mcp.extract import _clean_text_layer
+
+    assert (_clean_text_layer("alpha beta gamma delta epsilon " + "" * private) is not None) is passes
+
+
+@pytest.mark.parametrize(
+    ("token", "word"),
+    [("aa---bb", False), ("aa..bb", False), ("U.S.", True), ("well-known", True), ("it’s", True), ("(word),", True),
+     ("COVID19", False)],
+)
+def test_word_shape(token, word):
+    from zotero_mcp.extract import _is_word
+
+    assert _is_word(token) is word
+
+
+@pytest.mark.parametrize(("token", "number"), [("246-247,", True), ("42%", True), ("1@$%^", False), ("3.14", True)])
+def test_number_shape(token, number):
+    from zotero_mcp.extract import _is_number
+
+    assert _is_number(token) is number
+
+
+def test_a_windows_1252_quote_inside_a_word_still_counts_as_a_word():
+    from zotero_mcp.extract import _clean_text_layer
+
+    # The quote is mapped before words are counted; the 5 % control budget still counts it.
+    raw = "it\x92s don\x92t can\x92t won\x92t isn\x92t 1 2 3 " + "alpha beta gamma " * 10
+    assert _clean_text_layer(raw).startswith("it’s don’t can’t won’t isn’t")
+    assert _clean_text_layer("it\x92s don\x92t can\x92t won\x92t isn\x92t x" + "\x00" * 50) is None
+
+
+def test_ocr_layer_line_separators_and_nul():
+    from zotero_mcp.extract import _clean_ocr_layer
+
+    assert _clean_ocr_layer("short page\x85second line") == "short page\nsecond line"
+    assert _clean_ocr_layer("stamp line\x00" + "body " * 40) is not None
+    assert _clean_ocr_layer("\x00".join("letters between every glyph")) is None
+
+
+def test_the_text_output_is_read_only_for_layers_of_similar_size(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _partial_scan(tmp_path / "scan.pdf", pymupdf, cover=0.95)
+    with pymupdf.open(path) as pdf:
+        pdf[0].insert_text((60, 60), "DOWNLOAD STAMP", fontsize=10)
+        pdf.save(tmp_path / "stamped.pdf")
+    calls = []
+    original = pymupdf.Page.get_text
+    monkeypatch.setattr(pymupdf.Page, "get_text", lambda self, *a, **k: (calls.append(a), original(self, *a, **k))[1])
+    doc = extract_pdf(tmp_path / "stamped.pdf")
+    assert "closing remark" in doc.text and ("dict",) not in calls
