@@ -167,7 +167,7 @@ def test_zoteros_cache_standing_in_for_a_new_file_claims_no_parser(world):
     _run(world, reader)
     assert world.embedded
     assert _record(world)[0].get("extractor") is None
-    assert _failures(world)[ATT] == f"111:100|{F1}"
+    assert _failures(world)[ATT] == f"111:100|{F1}|cache"
 
     for automatic in (False, True):
         reader = _reader(F1)
@@ -342,3 +342,28 @@ def test_zoteros_cache_never_fills_a_gap_of_a_current_record(world):
     assert _record(world) == article
     assert _passage_ids(world)[1] == [], "the gap stays open"
     assert ATT not in _failures(world), "and the parser tries again next run"
+
+
+def test_a_cache_stand_in_whose_write_failed_is_indexed_on_the_next_run(world, monkeypatch):
+    from zotero_mcp.chroma_client import ChromaClient
+
+    real = ChromaClient.upsert_documents
+
+    def failing(self, *args, **kwargs):
+        raise RuntimeError("embedding service down")
+
+    monkeypatch.setattr(ChromaClient, "upsert_documents", failing)
+    world.search(_reader(F1))  # the fixture's client
+    try:
+        world.update(_reader(F1, text=("Zotero's own text of the file", "zotero-cache")))
+    except AssertionError:
+        pass  # the run reports the failed write
+    assert ATT not in world.stored(NAME)
+
+    monkeypatch.setattr(ChromaClient, "upsert_documents", real)
+    for automatic in (True, False):
+        reader = _reader(F1, text=("Zotero's own text of the file", "zotero-cache"))
+        _run(world, reader, automatic=automatic)
+        if ATT in world.stored(NAME):
+            break
+    assert ATT in world.stored(NAME), "the marker does not stop the retry"

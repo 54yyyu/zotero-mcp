@@ -567,12 +567,21 @@ def _reusable_for(unit: dict[str, Any], source: dict[str, Any]) -> bool:
     return source.get("extractor") == want
 
 
-def _failure_marker(unit: dict[str, Any]) -> str:
-    """The failure marker of a unit: its stamp, plus the fingerprint of the parser that failed."""
+#: Suffix of a failure marker written when Zotero's cache stood in for the file.
+_CACHE_STOOD_IN = "|cache"
+
+
+def _failure_marker(unit: dict[str, Any], *, cache_stood_in: bool = False) -> str:
+    """The failure marker of a unit: its stamp, plus the fingerprint of the parser that failed.
+
+    ``cache_stood_in`` marks a failure whose file was indexed from Zotero's
+    cache instead: that marker spares the file a parse only while the
+    record it was written for is there (a write that failed leaves none).
+    """
     want = unit.get("extractor")
     if not want or want == ZOTERO_TEXT:
         return unit["file_stamp"]
-    return f"{unit['file_stamp']}|{want}"
+    return f"{unit['file_stamp']}|{want}" + (_CACHE_STOOD_IN if cache_stood_in else "")
 
 
 def _api_file_stamp(row: Any) -> str:
@@ -2896,7 +2905,7 @@ class ZoteroSemanticSearch:
                 # changed, so an automatic run holds it; an explicit run reads
                 # it. A failure keeps the record, which still describes the
                 # file, and is not retried until the parser changes.
-                if failed_at == marker:
+                if failed_at in (marker, marker + _CACHE_STOOD_IN):
                     skipped_failed.append(label or target.key)
                     return
                 if self._automatic_run:
@@ -2947,7 +2956,7 @@ class ZoteroSemanticSearch:
                 return
             if (
                 failed_at and self._automatic_run and unit.get("extractor") not in (None, ZOTERO_TEXT)
-                and failed_at.split("|")[0] == target.file_stamp
+                and failed_at.split("|")[0] == target.file_stamp and failed_at != marker + _CACHE_STOOD_IN
             ):
                 # Failed at this stamp under another parser, or before failures
                 # named the parser: this one may read it, at an embedding's
@@ -3123,7 +3132,9 @@ class ZoteroSemanticSearch:
                         # Not the parser's text: the record claims none, and the
                         # marker keeps the file from being parsed again until
                         # the file or the parser changes.
-                        fulltext_cache.record_failure(att_key, _failure_marker(unit), config_path=self.config_path)
+                        fulltext_cache.record_failure(
+                            att_key, _failure_marker(unit, cache_stood_in=True), config_path=self.config_path
+                        )
                         unit["extractor"] = None
                     unit["text"] = text[:text_cap] if text_cap else text
                 elif att_key in current_keys:
