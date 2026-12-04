@@ -35,6 +35,7 @@ from .extract import (
     ExtractedDoc,
     categorize_attachment,
     extract_file,
+    extraction_fingerprint,
     normalize_attachment_priority,
     pick_by_priority,
     row_category,
@@ -1885,14 +1886,19 @@ class LocalZoteroReader:
             return None
         return target, keys.get(target, "")
 
-    def _cache_profile(self) -> str:
-        """Extraction settings that change the text produced for one file.
+    def extraction_fingerprint(self, path: str | Path) -> str:
+        """What decides the text this reader extracts from ``path`` (see :func:`extraction_fingerprint`)."""
+        return extraction_fingerprint(path, pdf_max_pages=self._resolve_pdf_max_pages())
 
-        Only the page cap qualifies. ``attachment_priority`` does not: the
-        cache is keyed by *attachment*, so changing the priority resolves to
-        a different attachment and misses on its own.
+    def _cache_profile(self, target: Path) -> str:
+        """What changes the text produced for one file: its extraction fingerprint.
+
+        The parser and its libraries, this module's revision and the page cap,
+        so text an older extractor cached is never served. ``attachment_priority``
+        is not part of it: the cache is keyed by *attachment*, so changing the
+        priority resolves to a different attachment and misses on its own.
         """
-        return f"maxpages={self._resolve_pdf_max_pages()}"
+        return self.extraction_fingerprint(target)
 
     def _cache_lookup(self, target: Path, attachment_key: str) -> tuple[str, str] | None:
         """Transient-cache hit for an unchanged attachment, or None."""
@@ -1906,7 +1912,7 @@ class LocalZoteroReader:
             attachment_key,
             st.st_mtime_ns,
             st.st_size,
-            profile=self._cache_profile(),
+            profile=self._cache_profile(target),
             config_path=self.config_path,
         )
 
@@ -1934,7 +1940,7 @@ class LocalZoteroReader:
                 item_key=item_key,
                 text=text,
                 path=str(target),
-                profile=self._cache_profile(),
+                profile=self._cache_profile(target),
                 config_path=self.config_path,
             )
         except Exception as e:  # never let caching break extraction

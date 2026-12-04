@@ -176,7 +176,7 @@ def test_unparseable_fallback_is_cached_too(files, tmp_path):
         "ATT1",
         empty.stat().st_mtime_ns,
         empty.stat().st_size,
-        profile=reader._cache_profile(),
+        profile=reader._cache_profile(empty),
         config_path=cfg,
     )
     assert hit == ("ocr text", "zotero-cache")
