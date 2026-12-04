@@ -367,3 +367,14 @@ def test_a_cache_stand_in_whose_write_failed_is_indexed_on_the_next_run(world, m
         if ATT in world.stored(NAME):
             break
     assert ATT in world.stored(NAME), "the marker does not stop the retry"
+
+
+def test_a_marker_left_by_an_older_parser_does_not_hold_a_current_record(world):
+    _run(world, _reader(F1, text=None))
+    _run(world, _reader(F2))
+    assert _record(world)[0]["extractor"] == F2
+    search, passages = _passage_ids(world)
+    search.chroma_client.delete_documents(passages)
+
+    stats = _run(world, _reader(F2), automatic=True)
+    assert "reread_files_held" not in stats, "the old parser's marker says nothing about this record"

@@ -2889,7 +2889,7 @@ class ZoteroSemanticSearch:
                 if not gap:
                     up_to_date += 1
                     return
-                if SEARCH_PASSAGES in gap and stored.get("extractor") not in (extractor, MIGRATED_TEXT):
+                if SEARCH_PASSAGES in gap and (stored or {}).get("extractor") not in (extractor, MIGRATED_TEXT):
                     # Passages from this parse under an article record made
                     # by Zotero's text would mix two texts: both are written.
                     gap = set(gap) | {SEARCH_ARTICLES}
@@ -2923,6 +2923,7 @@ class ZoteroSemanticSearch:
             if (
                 failed_at and self._automatic_run and unit.get("extractor") not in (None, ZOTERO_TEXT)
                 and failed_at.split("|")[0] == target.file_stamp and failed_at != marker + _CACHE_STOOD_IN
+                and not current and target.key not in current_keys
             ):
                 # Failed at this stamp under another parser, or before failures
                 # named the parser: this one may read it, at an embedding's
