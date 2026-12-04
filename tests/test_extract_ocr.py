@@ -379,3 +379,277 @@ def test_a_stamp_with_running_head_and_footer_does_not_hide_the_ocr_layer(tmp_pa
     text = extract_pdf(path).text
     assert "OCR_BODY" in text and "word299" in text
     assert "Journal of Historical Studies" in text
+
+
+# --- pdf-inspector 1.x blanks pages it flags; PyMuPDF reads what they hold ---
+
+_FILLER = " ".join(["the quiet market sold silver lamps and simple maps"] * 12) + " closing remark"
+
+
+def _image(page, pymupdf, rect):
+    image = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 10, 10), False)
+    image.clear_with(230)
+    page.insert_image(rect, stream=image.tobytes("png"), keep_proportion=False)
+
+
+def _partial_scan(path, pymupdf, cover, pages=1):
+    """Pages whose image covers only part of the page, under an OCR layer (as ocrmypdf writes some)."""
+    with pymupdf.open() as pdf:
+        for number in range(pages):
+            page = pdf.new_page()
+            _image(page, pymupdf, pymupdf.Rect(0, 0, page.rect.width, page.rect.height * cover))
+            page.insert_textbox(
+                pymupdf.Rect(60, 150, 520, 700), f"OCR_PAGE_{number} {_FILLER}", fontsize=9, render_mode=3
+            )
+        pdf.save(path)
+    return path
+
+
+def _parsed(path, page=0):
+    import pdf_inspector
+
+    return pdf_inspector.extract_pages_markdown(str(path)).pages[page]
+
+
+def test_invisible_text_layer_is_read_below_the_image_cover_rule(tmp_path):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _partial_scan(tmp_path / "ocrmypdf.pdf", pymupdf, cover=0.71)
+    parsed = _parsed(path)
+    assert (parsed.needs_ocr, parsed.ocr_reason, parsed.markdown.strip()) == (True, "invisible_text_layer", "")
+    doc = extract_pdf(path)
+    assert doc.pages[0].startswith("*[Plain text from the PDF's OCR layer")
+    assert "OCR_PAGE_0" in doc.text and "closing remark" in doc.text
+    assert doc.needs_ocr == ()
+
+
+def test_low_cover_hidden_text_on_a_blank_flagged_page_is_read_as_text_layer(tmp_path):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _partial_scan(tmp_path / "low-cover.pdf", pymupdf, cover=0.4)
+    parsed = _parsed(path)
+    assert (parsed.needs_ocr, parsed.ocr_reason, parsed.markdown.strip()) == (True, None, "")
+    doc = extract_pdf(path, pages=[0])
+    assert doc.pages[0].startswith("*[Plain text from the PDF's text layer")
+    assert "closing remark" in doc.text and doc.needs_ocr == ()
+
+
+def _blank_parse(monkeypatch, reason, whole_text=False):
+    """Make pdf-inspector flag and blank every page, as 1.x does for fonts it suspects.
+
+    Its whole-document text is empty too unless ``whole_text``, so the #611
+    fallback cannot answer for the routes under test.
+    """
+    import types
+
+    import pdf_inspector
+
+    real = pdf_inspector.extract_pages_markdown
+    if not whole_text:
+        monkeypatch.setattr(pdf_inspector, "extract_text", lambda path: "")
+
+    def blanked(path, **kwargs):
+        result = real(path, **kwargs)
+        pages = [types.SimpleNamespace(page=p.page, markdown="", needs_ocr=True, ocr_reason=reason) for p in result.pages]
+        return types.SimpleNamespace(pages=pages)
+
+    monkeypatch.setattr(pdf_inspector, "extract_pages_markdown", blanked)
+
+
+def _born_digital(path, pymupdf, pages=1, text=None):
+    with pymupdf.open() as pdf:
+        for number in range(pages):
+            pdf.new_page().insert_textbox(
+                pymupdf.Rect(60, 80, 540, 760), text or f"Born digital page {number}. {_FILLER}", fontsize=10
+            )
+        pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize("reason", ["suspected_garbled_text", "scanned", None])
+def test_flagged_born_digital_page_is_read_from_its_text_layer(tmp_path, monkeypatch, reason):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=3)
+    _blank_parse(monkeypatch, reason)
+    doc = extract_pdf(path)
+    assert doc.page_numbers == (0, 1, 2) and doc.needs_ocr == ()
+    for number, text in zip(doc.page_numbers, doc.pages):
+        assert text.startswith("*[Plain text from the PDF's text layer")
+        assert f"Born digital page {number}." in text
+    assert doc.text.count(PAGE_SEPARATOR) == 2
+
+
+def test_recovered_pages_keep_their_provenance_in_any_order(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=3)
+    _blank_parse(monkeypatch, "suspected_garbled_text")
+    doc = extract_pdf(path, pages=[2, 1, 1, 0, 99])
+    assert doc.page_numbers == (2, 1, 1, 0)
+    for number, text in zip(doc.page_numbers, doc.pages):
+        assert f"Born digital page {number}." in text
+    assert doc.pages[1] == doc.pages[2] and doc.needs_ocr == ()
+    whole = extract_pdf(path)
+    capped = extract_pdf(path, max_pages=2)
+    assert capped.pages == whole.pages[:2] and capped.truncated
+    assert extract_pdf(path, pages=[1], reuse=True).pages == (whole.pages[1],)
+
+
+def test_text_layer_that_reads_as_control_characters_stays_flagged(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf)
+    _blank_parse(monkeypatch, "suspected_garbled_text")
+    shifted = "\x03".join("WHPSWDWLRQ WR FRQWLQXH ZDVWLQJ KLV WLPH".split()) * 10  # Unicode - 29, 1990s TrueType
+    monkeypatch.setattr(pymupdf.Page, "get_text", lambda self, *a, **k: "\x0b\x03\x08\x19\x02" * 40)
+    doc = extract_pdf(path)
+    assert doc.needs_ocr == (0,) and "*[Plain text" not in doc.text
+    monkeypatch.setattr(pymupdf.Page, "get_text", lambda self, *a, **k: shifted.replace("\x03", "\x03\x03"))
+    assert extract_pdf(path).needs_ocr == (0,)
+
+
+def test_jstor_nul_between_stamp_lines_reads_as_a_space(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _partial_scan(tmp_path / "jstor.pdf", pymupdf, cover=0.95)
+    layer = (
+        "This content downloaded from\n\x00128.230.234.162 on Fri, 27 Nov 2026 12:18:02 UTC\x00All use subject to "
+        f"https://about.jstor.org/terms\nOCR_PAGE_0 {_FILLER}"
+    )
+    monkeypatch.setattr(pymupdf.Page, "get_text", lambda self, *a, **k: layer)
+    doc = extract_pdf(path)
+    assert doc.pages[0].startswith("*[Plain text from the PDF's OCR layer")
+    text = doc.text
+    assert "\x00" not in text
+    assert "\n 128.230.234.162 on Fri" in text and "UTC All use subject to" in text
+
+
+def test_ocr_layer_with_other_controls_is_not_taken_by_the_text_layer_route(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _partial_scan(tmp_path / "scan.pdf", pymupdf, cover=0.95)
+    layer = f"OCR_PAGE_0 {_FILLER} \x92quoted\x92 \x07"
+    import pdf_inspector
+
+    monkeypatch.setattr(pdf_inspector, "extract_text", lambda path: "")  # no #611 answer
+    monkeypatch.setattr(pymupdf.Page, "get_text", lambda self, *a, **k: layer)
+    doc = extract_pdf(path, pages=[0])
+    assert doc.needs_ocr == (0,) and "OCR_PAGE_0" not in doc.text
+
+
+@pytest.mark.parametrize("cover", [0.95, 0.0])
+def test_a_blank_page_with_a_visible_body_and_its_hidden_copy_is_not_doubled(tmp_path, monkeypatch, cover):
+    pymupdf = pytest.importorskip("pymupdf")
+    body = " ".join(["the quiet market sold silver lamps and simple maps"] * 6)
+    path = tmp_path / "two-layers.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        if cover:
+            _image(page, pymupdf, page.rect)
+        page.insert_textbox(pymupdf.Rect(60, 80, 540, 400), body, fontsize=11)
+        page.insert_textbox(pymupdf.Rect(60, 420, 540, 760), body, fontsize=11, render_mode=3)
+        pdf.save(path)
+    _blank_parse(monkeypatch, "invisible_text_layer" if cover else "suspected_garbled_text")
+    doc = extract_pdf(path, pages=[0])
+    assert doc.needs_ocr == (0,) and doc.pages == ("",)
+
+
+def test_a_heading_echoed_in_the_ocr_layer_is_not_a_duplicate(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = tmp_path / "echo.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        _image(page, pymupdf, page.rect)
+        page.insert_text((60, 60), "the quiet market sold silver lamps", fontsize=10)
+        page.insert_textbox(pymupdf.Rect(60, 150, 520, 760), f"OCR_PAGE_0 {_FILLER}", fontsize=9, render_mode=3)
+        pdf.save(path)
+    _blank_parse(monkeypatch, "invisible_text_layer")
+    doc = extract_pdf(path)
+    assert "closing remark" in doc.text and doc.needs_ocr == ()
+
+
+def test_repaired_file_recovers_on_the_right_page(tmp_path):
+    pymupdf = pytest.importorskip("pymupdf")
+    from zotero_mcp import extract
+
+    clean = _partial_scan(tmp_path / "clean.pdf", pymupdf, cover=0.71, pages=2)
+    path = tmp_path / "damaged.pdf"
+    path.write_bytes(b"\x00" * 2000 + clean.read_bytes())
+    extract._repair_memo.clear()
+    doc = extract_pdf(path, pages=[1])
+    assert doc.page_numbers == (1,) and "OCR_PAGE_1" in doc.text and "OCR_PAGE_0" not in doc.text
+
+
+def _few_pages_pass(monkeypatch, pymupdf, passing):
+    original = pymupdf.Page.get_text
+    monkeypatch.setattr(
+        pymupdf.Page, "get_text", lambda self, *a, **k: original(self, *a, **k) if self.number in passing else "\x01" * 50
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "fallback_wins"),
+    [({}, True), ({"max_pages": 3}, True), ({"pages": [0, 1, 2]}, False), ({"pages": [0]}, False)],
+)
+def test_whole_document_text_wins_when_few_flagged_pages_pass(tmp_path, monkeypatch, options, fallback_wins):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=3)
+    _blank_parse(monkeypatch, None, whole_text=True)
+    _few_pages_pass(monkeypatch, pymupdf, passing={0})
+    doc = extract_pdf(path, **options)
+    if fallback_wins:
+        assert len(doc.pages) == 1 and "Born digital page 2." in doc.text and "*[Plain text" not in doc.text
+    else:
+        assert doc.pages[0].startswith("*[Plain text from the PDF's text layer")
+        assert "Born digital page 2." not in doc.text
+
+
+def test_recovered_pages_win_when_most_flagged_pages_pass(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=3)
+    _blank_parse(monkeypatch, None, whole_text=True)
+    _few_pages_pass(monkeypatch, pymupdf, passing={0, 1})
+    doc = extract_pdf(path)
+    assert doc.page_numbers == (0, 1, 2) and doc.needs_ocr == (2,)
+    assert "Born digital page 1." in doc.pages[1] and doc.pages[2] == ""
+
+
+def test_without_pymupdf_a_blanked_page_stays_blank_and_flagged(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=2)
+    _blank_parse(monkeypatch, "suspected_garbled_text")
+    monkeypatch.setitem(sys.modules, "pymupdf", None)
+    monkeypatch.setitem(sys.modules, "fitz", None)
+    doc = extract_pdf(path, pages=[0, 1])
+    assert doc.needs_ocr == (0, 1) and "*[Plain text" not in doc.text
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("first\r\nsecond\rthird\ffourth " + "word " * 10, "first\nsecond\nthird\nfourth"),
+        ("a\x00b " + "word " * 10, "a b"),
+        ("it\x92s \x93quoted\x94 \x96 dash " + "word " * 30, "it’s “quoted” – dash"),
+        ("line one\x85line two " + "word " * 10, "line one\nline two"),
+        ("joined\x07words " + "word " * 10, "joined words"),
+        ("हिंदी भाषा का एक वाक्य है जो यहाँ लिखा गया है", "हिंदी"),
+        ("small  caps " + "word " * 10, ""),
+    ],
+)
+def test_text_layer_normalisation(raw, expected):
+    from zotero_mcp.extract import _clean_text_layer
+
+    assert expected in _clean_text_layer(raw)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["2026 1700 3.14159 42% 1,000,000 17 18 19", "letters � " + "word " * 10, "\x03".join(["WHPS"] * 12)],
+)
+def test_text_layer_rejects_numbers_replacement_characters_and_control_soup(raw):
+    from zotero_mcp.extract import _clean_text_layer
+
+    assert _clean_text_layer(raw) is None
+
+
+def test_ocr_layer_keeps_numeric_text_and_rejects_controls():
+    from zotero_mcp.extract import _clean_ocr_layer
+
+    assert _clean_ocr_layer("2026 1700 3.14159 42% 1,000,000") == "2026 1700 3.14159 42% 1,000,000"
+    assert _clean_ocr_layer("row\r\nnext\fpage") == "row\nnext\npage"
+    assert _clean_ocr_layer("ok \x92 text") is None
+    assert _clean_ocr_layer("ok � text") is None
