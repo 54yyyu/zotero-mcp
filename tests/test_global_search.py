@@ -413,3 +413,76 @@ def test_get_items_by_keys_with_no_keys_does_not_query(tmp_path):
         assert reader.get_items_by_keys([]) == {}
     finally:
         reader.close()
+
+
+# ---------------------------------------------------------------------------
+# zotero-cli search --all-libraries --json
+# ---------------------------------------------------------------------------
+
+def _cli_global_search(tmp_path, capsys, *, all_libraries):
+    """Run `cmd_search` in JSON mode over the fixture database.
+
+    The search tool is stubbed with the markdown a global search renders for
+    one personal and one group hit; the active library is the personal one.
+    What is under test is how the JSON path fetches those keys afterwards.
+    """
+    import argparse
+    import json
+    from unittest.mock import MagicMock, patch
+
+    from zotero_mcp.cli_standalone import cmd_search
+    from zotero_mcp.library import SqliteBackend
+
+    args = argparse.Namespace(
+        verbose=False, json_out=True, mode="items", query="quantum",
+        qmode="titleCreatorYear", limit=10, collection=None, detail="summary",
+        all_libraries=all_libraries,
+    )
+    search_mod = MagicMock()
+    search_mod.search_items.return_value = (
+        "# Search Results for 'quantum'\n"
+        "## 1. Personal\n**Item Key:** PERS0001\n"
+        "## 2. Group\n**Item Key:** GRP00001\n"
+    )
+    from _full_db import FullDb
+
+    from zotero_mcp.local_db import LocalZoteroReader
+
+    # FullDb has the tables the full-record reader joins; the search fixture
+    # above does not. Its items start in the personal library (libraryID 1).
+    db = FullDb(tmp_path / "zotero.sqlite")
+    db.item("PERS0001", fields={"title": "Personal paper about quantum"})
+    group_item = db.item("GRP00001", fields={"title": "Group paper about quantum"})
+    db.conn.execute("INSERT INTO libraries VALUES (5, 'group', 1, 1)")
+    db.conn.execute(f"INSERT INTO groups VALUES ({GROUP_ID}, 5, 'Test Group', '', 1)")
+    db.conn.execute("UPDATE items SET libraryID = 5 WHERE itemID = ?", (group_item,))
+    reader = LocalZoteroReader(db_path=db.done())
+    try:
+        with patch("zotero_mcp.cli_standalone.setup_zotero_environment"), \
+             patch("zotero_mcp.cli_standalone._read_backend",
+                   return_value=SqliteBackend(reader, 0)), \
+             patch("zotero_mcp.library._sqlite_reader", return_value=reader), \
+             patch("zotero_mcp.cli_standalone._import_tools",
+                   return_value=(search_mod, MagicMock(), MagicMock(), MagicMock(), MagicMock())):
+            cmd_search(args)
+    finally:
+        reader.close()
+    return json.loads(capsys.readouterr().out)
+
+
+def test_cli_json_global_search_keeps_hits_from_other_libraries(tmp_path, capsys):
+    payload = _cli_global_search(tmp_path, capsys, all_libraries=True)
+
+    items = payload["data"]["items"]
+    assert [item["key"] for item in items] == ["PERS0001", "GRP00001"]
+    assert payload["data"]["count"] == 2
+    assert items[0]["library"] == {"id": 0, "type": "user", "name": "My Library"}
+    assert items[1]["library"] == {"id": GROUP_ID, "type": "group", "name": "Test Group"}
+
+
+def test_cli_json_single_library_search_is_unchanged(tmp_path, capsys):
+    payload = _cli_global_search(tmp_path, capsys, all_libraries=False)
+
+    items = payload["data"]["items"]
+    assert [item["key"] for item in items] == ["PERS0001"]
+    assert "library" not in items[0]

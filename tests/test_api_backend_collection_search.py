@@ -36,3 +36,25 @@ def test_child_notes_do_not_spend_the_limit():
     zot = RecordingZotero({0: notes, 100: [_item("PAPER001")]})
     found = ApiBackend(zot).search_items("attention", limit=5, collection_keys=["COLL0001"])
     assert [i["key"] for i in found] == ["PAPER001"]
+
+
+class SearchingZotero:
+    """Answers a full-text match with the attachment, as Zotero does."""
+
+    def __init__(self):
+        self.params = {}
+
+    def add_parameters(self, **params):
+        self.params = params
+
+    def items(self):
+        if "itemKey" in self.params:
+            return [_item("BOOK0001", "book")]
+        if self.params.get("itemType") == "attachment":
+            return [{"key": "ATTA0001", "data": {"itemType": "attachment", "parentItem": "BOOK0001"}}]
+        return []
+
+
+def test_everything_search_returns_the_parent_of_a_fulltext_hit():
+    found = ApiBackend(SearchingZotero()).search_items("backpropagation", qmode="everything")
+    assert [i["key"] for i in found] == ["BOOK0001"]

@@ -351,9 +351,15 @@ def _warmup_reranker_in_background() -> None:
     try:
         # Imported here, not at module scope: cli.py keeps its import graph
         # small so `--version` stays fast (#445). config_light is stdlib-only.
-        from zotero_mcp.config_light import reranker_enabled
+        from zotero_mcp.config_light import idle_unload_enabled, reranker_enabled
 
         if not reranker_enabled(str(_semantic_config_path(None))):
+            return
+        # With idle unload on, the reranker is freed when search goes idle, but
+        # the idle timer only starts with the first search. A startup warmup
+        # would keep it loaded indefinitely in a client that never searches,
+        # so load it on first use instead.
+        if idle_unload_enabled(str(_semantic_config_path(None))):
             return
     except Exception:
         return  # an unreadable config cannot ask for a warmup

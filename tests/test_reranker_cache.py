@@ -97,3 +97,117 @@ def test_warmup_reranker_populates_cache(monkeypatch):
     # The warmed instance is what a later search would get.
     assert semantic_search.get_cached_reranker("warm-model") is not None
     assert _FakeReranker.load_count == 1  # already warm -> no extra load
+
+
+# --- unloading on idle ---------------------------------------------------------
+
+
+def test_unload_cached_rerankers_empties_the_cache_and_the_next_search_reloads():
+    semantic_search.get_cached_reranker("model-a")
+    semantic_search.get_cached_reranker("model-b")
+    assert _FakeReranker.load_count == 2
+
+    assert semantic_search.unload_cached_rerankers() == 2
+    assert semantic_search._RERANKER_CACHE == {}
+
+    semantic_search.get_cached_reranker("model-a")
+    assert _FakeReranker.load_count == 3  # loaded again on next use
+
+
+def test_unload_cached_rerankers_with_nothing_loaded_is_a_no_op():
+    assert semantic_search.unload_cached_rerankers() == 0
+
+
+def test_unload_cached_rerankers_empties_the_torch_cache(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    emptied = []
+    fake_torch = SimpleNamespace(
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: True)),
+        mps=SimpleNamespace(empty_cache=lambda: emptied.append("mps")),
+        cuda=SimpleNamespace(is_available=lambda: False, empty_cache=lambda: emptied.append("cuda")),
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    semantic_search.get_cached_reranker("model-a")
+
+    assert semantic_search.unload_cached_rerankers() == 1
+    assert emptied == ["mps"]
+
+
+def test_unload_cached_rerankers_survives_a_failing_torch(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    def boom():
+        raise RuntimeError("driver gone")
+
+    fake_torch = SimpleNamespace(
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=boom)),
+        cuda=SimpleNamespace(is_available=lambda: False),
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    semantic_search.get_cached_reranker("model-a")
+
+    assert semantic_search.unload_cached_rerankers() == 1
+    assert semantic_search._RERANKER_CACHE == {}
+
+
+# --- no startup warmup when idle unload is on -----------------------------------
+#
+# The idle timer only starts with the first search, so a warmed reranker would
+# stay loaded indefinitely in a client that never searches.
+
+
+def _write_config(tmp_path, semantic):
+    import json
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"semantic_search": semantic}))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("semantic", "expected"),
+    [
+        ({"idle_unload_minutes": 10}, True),
+        ({"idle_unload_minutes": 0.5}, True),
+        ({"idle_unload_minutes": 0}, False),
+        ({}, False),
+        ({"idle_unload_minutes": "soon"}, False),
+    ],
+)
+def test_idle_unload_enabled(tmp_path, semantic, expected):
+    from zotero_mcp.config_light import idle_unload_enabled
+
+    assert idle_unload_enabled(str(_write_config(tmp_path, semantic))) is expected
+
+
+def test_idle_unload_enabled_without_a_config():
+    from zotero_mcp.config_light import idle_unload_enabled
+
+    assert idle_unload_enabled(None) is False
+    assert idle_unload_enabled("/nonexistent/config.json") is False
+
+
+@pytest.mark.parametrize(("idle_minutes", "warms_up"), [(10, False), (0, True)])
+def test_startup_warmup_is_skipped_when_idle_unload_is_on(tmp_path, monkeypatch, idle_minutes, warms_up):
+    import threading
+
+    from zotero_mcp import cli
+
+    config = _write_config(tmp_path, {"reranker": {"enabled": True}, "idle_unload_minutes": idle_minutes})
+    monkeypatch.setattr(cli, "_semantic_config_path", lambda path_arg: config)
+    started = []
+
+    class _Thread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            started.append(1)
+
+    monkeypatch.setattr(threading, "Thread", _Thread)
+    cli._warmup_reranker_in_background()
+
+    assert bool(started) is warms_up
