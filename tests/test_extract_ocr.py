@@ -1122,3 +1122,64 @@ def test_one_string_drawn_twice_in_place_reads_once():
 
     items = [_positional("Introduction", 50, 700, 80, mode=0), _positional("Introduction", 50, 700, 80, mode=0)]
     assert _InspectorPage(items).plain() == "Introduction"
+
+
+@pytest.mark.parametrize("hidden_first", [False, True])
+def test_a_hidden_copy_drawn_where_the_visible_text_is_stays_in_the_hidden_layer(hidden_first):
+    from zotero_mcp.extract import _InspectorPage
+
+    items = [_positional("Introduction", 50, 700, 80, mode=0), _positional("Introduction", 50, 700, 80, mode=3)]
+    layers = _InspectorPage(items[::-1] if hidden_first else items).layers()
+    assert (layers.visible_text, layers.hidden_text) == ("Introduction", "Introduction")
+
+
+def _stamped_scan(path, pymupdf):
+    """A scan with no OCR layer and a download stamp in visible text."""
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        _image(page, pymupdf, page.rect)
+        page.insert_text((60, 60), "This content downloaded from a library for personal use only", fontsize=9)
+        pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize("with_pymupdf", [True, False])
+def test_a_stamp_on_a_scan_keeps_the_page_flagged_for_ocr(tmp_path, monkeypatch, with_pymupdf):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _stamped_scan(tmp_path / "stamped.pdf", pymupdf)
+    _blank_parse(monkeypatch, "scanned")
+    if not with_pymupdf:
+        _without_pymupdf(monkeypatch)
+    doc = extract_pdf(path)
+    assert doc.needs_ocr == (0,)
+
+
+@pytest.mark.parametrize("with_pymupdf", [True, False])
+def test_a_born_digital_page_taken_for_a_scan_is_still_read(tmp_path, monkeypatch, with_pymupdf):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf)
+    _blank_parse(monkeypatch, "scanned")
+    if not with_pymupdf:
+        _without_pymupdf(monkeypatch)
+    doc = extract_pdf(path)
+    assert doc.needs_ocr == () and "closing remark" in doc.text
+
+
+def test_without_the_layer_split_positioned_hidden_words_do_not_double_the_page(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    from zotero_mcp import extract
+
+    path = _two_layer_page(tmp_path / "two-layers.pdf", pymupdf, _LONG_BODY, cover=0.95, positioned=True)
+    _blank_parse(monkeypatch, "invisible_text_layer")
+    monkeypatch.setattr(extract, "_page_layers", lambda page: extract._traced_layers(page)[0])  # before char_flags
+    doc = extract_pdf(path, pages=[0])
+    assert doc.text.count("quiet") <= _LONG_BODY.count("quiet")  # one copy, or none
+
+
+def test_a_footer_across_both_columns_comes_after_them():
+    from zotero_mcp.extract import _InspectorPage
+
+    rows = [("left one", 50, 700), ("right one", 320, 700), ("left two", 50, 686), ("right two", 320, 686)]
+    items = [_positional(text, x, y, 235) for text, x, y in rows]
+    items.append(_positional("Page footer across the page", 50, 60, 500))
+    assert _InspectorPage(items).plain() == "left one\nleft two\nright one\nright two\nPage footer across the page"

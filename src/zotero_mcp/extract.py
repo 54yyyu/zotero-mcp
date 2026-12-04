@@ -303,6 +303,15 @@ _OCR_RECOVERY_MAX_WORDS = 150
 _DUPLICATE_LAYER_MIN_WORDS = 5
 _DUPLICATE_LAYER_MIN_SHARE = 0.8
 
+#: On a scan with no OCR layer, visible text of fewer words than this may be
+#: only a download stamp (some 10-25 words): it is kept, and the page stays
+#: flagged ``needs_ocr``.
+_SCAN_STAMP_MAX_WORDS = 40
+
+
+class _StillScanned(str):
+    """Text recovered from a scan's visible layer that may not be the page: it keeps its ``needs_ocr`` flag."""
+
 #: The plain text PyMuPDF reads from a page pdf-inspector flagged is used only
 #: when it passes three tests, which reject the corrupt text layers measured on
 #: an 860-PDF library sample (fonts whose codes come out as control characters:
@@ -433,12 +442,33 @@ def _traced_layers(page) -> tuple[_Layers, tuple[int, int]]:
     text output; it is rare, and either way it is not a second transcription.
     """
     trace = page.get_texttrace()
-    visible = "".join(chr(char[0]) for span in trace if span["type"] != 3 for char in span["chars"])
-    hidden = "".join(chr(char[0]) for span in trace if span["type"] == 3 for char in span["chars"])
+    visible = _trace_text(span for span in trace if span["type"] != 3)
+    hidden = _trace_text(span for span in trace if span["type"] == 3)
     return _Layers(visible=_words(visible), hidden=_words(hidden)), (
         sum(map(str.isalpha, visible)),
         sum(map(str.isalpha, hidden)),
     )
+
+
+def _trace_text(spans) -> str:
+    """The glyphs of ``spans`` in order, with a space where two glyphs are placed apart.
+
+    A layer that places each word alone carries no space glyphs; without the
+    gap its words would fuse into one, and a duplicate layer would go unseen.
+    """
+    parts: list[str] = []
+    previous = None
+    for span in spans:
+        size = max(span.get("size") or 0, 1)
+        for char in span["chars"]:
+            bbox = char[3]
+            if previous is not None and (
+                bbox[0] - previous[2] > 0.15 * size or abs(bbox[3] - previous[3]) > 0.5 * size
+            ):
+                parts.append(" ")
+            parts.append(chr(char[0]))
+            previous = bbox
+    return "".join(parts)
 
 
 def _duplicate_layers(layers: _Layers) -> bool:
@@ -617,8 +647,10 @@ class _InspectorPage:
         previous = None
         for item in _in_column_order([item for item in items if item.item_type == "text" and item.text]):
             visible = item.render_mode != 3
-            if previous and (item.text, item.x, item.y) == (previous[1].text, previous[1].x, previous[1].y):
-                continue  # one string drawn twice in place (fill and stroke for a bold look)
+            if previous and previous[0] is visible and (item.text, item.x, item.y) == (
+                previous[1].text, previous[1].x, previous[1].y
+            ):
+                continue  # one string drawn twice in place in one layer (fill and stroke for a bold look)
             lines = self._lines[visible]
             size = max(item.font_size, previous[1].font_size, 1) if previous else 1
             new_line = (
@@ -654,8 +686,8 @@ def _in_column_order(items: list) -> list:
     Some producers (ABBYY) write each line across both columns; in their
     order the columns would interleave line by line. A page is taken for two
     columns when at least a third of its items end left of its middle and a
-    third start right of it; an item across the middle (a title) stays with
-    the left column. Columns need a gutter between them, narrower than a
+    third start right of it; an item across the middle (a title, a heading,
+    a footer) ends the columns above it. Columns need a gutter between them, narrower than a
     column, and lines that fill them (half the column's width, as a rule), so
     a form or a table, whose cells are short and far apart, keeps its rows.
     """
@@ -673,7 +705,18 @@ def _in_column_order(items: list) -> list:
     widths = sorted(item.width for item in left)
     if not 0.5 * size <= gutter <= left_end - start or widths[len(widths) // 2] < 0.5 * (left_end - start):
         return items
-    return sorted(items, key=lambda item: item.x >= middle)  # stable: each column keeps its order
+    # An item across the middle (a title, a heading, a footer) closes the
+    # columns above it: they come out first, left before right.
+    ordered: list = []
+    band: list = []
+    for item in items:
+        if item.x < middle < item.x + item.width:
+            ordered += sorted(band, key=lambda i: i.x >= middle)  # stable: each column keeps its order
+            ordered.append(item)
+            band = []
+        else:
+            band.append(item)
+    return ordered + sorted(band, key=lambda i: i.x >= middle)
 
 
 def _recover_page(page, parsed, markdown: str) -> str | None:
@@ -707,7 +750,13 @@ def _recover_page(page, parsed, markdown: str) -> str | None:
     if _duplicate_layers(layers):
         return _one_layer(layers)
     text = _clean_text_layer(page.plain())
-    return _TEXT_LAYER_NOTE + text if text else None
+    if not text:
+        return None
+    if page.is_scan(parsed) and len(text.split()) < _SCAN_STAMP_MAX_WORDS:
+        # A scan with no OCR layer: a few visible words may be only a
+        # download stamp. Keep them, but the page stays flagged for OCR.
+        return _StillScanned(_TEXT_LAYER_NOTE + text)
+    return _TEXT_LAYER_NOTE + text
 
 
 def _recover_ocr_layer(page, parsed, primary: Counter, layers: _Layers):
@@ -811,7 +860,7 @@ def _recover_pages(
                     out[index] = decided[number]
     except Exception as exc:
         logger.debug("Text-layer recovery unavailable for %s: %s", path, exc)
-    return out, {number for number, text in decided.items() if text is not None}
+    return out, {number for number, text in decided.items() if text is not None and not isinstance(text, _StillScanned)}
 
 
 def _recover_pages_without_pymupdf(path, parsed_pages, markdown_pages, candidates):
@@ -843,7 +892,7 @@ def _recover_pages_without_pymupdf(path, parsed_pages, markdown_pages, candidate
                 logger.warning("Text-layer recovery failed on page %s of %s: %s", number, path, exc)
         if decided[number] is not None:
             out[index] = decided[number]
-    return out, {number for number, text in decided.items() if text is not None}
+    return out, {number for number, text in decided.items() if text is not None and not isinstance(text, _StillScanned)}
 
 
 def extract_pdf(
