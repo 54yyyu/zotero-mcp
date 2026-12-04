@@ -686,14 +686,62 @@ def test_recovered_pages_win_when_most_flagged_pages_pass(tmp_path, monkeypatch)
     assert "Born digital page 1." in doc.pages[1] and doc.pages[2] == ""
 
 
-def test_without_pymupdf_a_blanked_page_stays_blank_and_flagged(tmp_path, monkeypatch):
+def _without_pymupdf(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pymupdf", None)
+    monkeypatch.setitem(sys.modules, "fitz", None)
+
+
+def test_without_pymupdf_a_blanked_born_digital_page_is_read_by_pdf_inspector(tmp_path, monkeypatch):
     pymupdf = pytest.importorskip("pymupdf")
     path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=2)
     _blank_parse(monkeypatch, "suspected_garbled_text")
-    monkeypatch.setitem(sys.modules, "pymupdf", None)
-    monkeypatch.setitem(sys.modules, "fitz", None)
-    doc = extract_pdf(path, pages=[0, 1])
+    _without_pymupdf(monkeypatch)
+    doc = extract_pdf(path, pages=[1, 0])
+    assert doc.page_numbers == (1, 0) and doc.needs_ocr == ()
+    for number, text in zip(doc.page_numbers, doc.pages):
+        assert text.startswith("*[Plain text from the PDF's text layer") and f"Born digital page {number}." in text
+
+
+def _abbyy_style_scan(path, pymupdf):
+    """A scan whose OCR layer sets render mode 3 before each text object, as ABBYY FineReader writes it.
+
+    pdf-inspector's positional pass reads such a layer; one that sets the mode
+    inside the text object (PyMuPDF, ocrmypdf) it skips.
+    """
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        _image(page, pymupdf, page.rect)
+        page.insert_textbox(pymupdf.Rect(60, 150, 520, 700), f"OCR_PAGE_0 {_FILLER}", fontsize=9)
+        for xref in page.get_contents():
+            pdf.update_stream(xref, pdf.xref_stream(xref).replace(b"BT", b"3 Tr BT"))
+        pdf.save(path)
+    return path
+
+
+def test_without_pymupdf_an_ocr_layer_pdf_inspector_reads_is_recovered(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _abbyy_style_scan(tmp_path / "scan.pdf", pymupdf)
+    assert [s["type"] for s in pymupdf.open(path)[0].get_texttrace()] == [3]  # the premise: one hidden layer
+    _blank_parse(monkeypatch, "invisible_text_layer")
+    _without_pymupdf(monkeypatch)
+    doc = extract_pdf(path)
+    assert doc.pages[0].startswith("*[Plain text from the PDF's OCR layer") and "closing remark" in doc.text
+
+
+def test_without_pymupdf_a_page_left_blank_is_named_once_in_a_warning(tmp_path, monkeypatch, caplog):
+    import pdf_inspector
+
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=2)
+    _blank_parse(monkeypatch, "scanned")
+    monkeypatch.setattr(pdf_inspector, "extract_text_with_positions", lambda path, pages=None: [])
+    _without_pymupdf(monkeypatch)
+    with caplog.at_level("WARNING", logger="zotero_mcp.extract"):
+        doc = extract_pdf(path)
+        extract_pdf(path)
     assert doc.needs_ocr == (0, 1) and "*[Plain text" not in doc.text
+    warnings = [r.getMessage() for r in caplog.records if "stay blank" in r.getMessage()]
+    assert len(warnings) == 1 and "2 page(s)" in warnings[0] and "PyMuPDF" in warnings[0]
 
 
 @pytest.mark.parametrize(
@@ -716,7 +764,7 @@ def test_text_layer_normalisation(raw, expected):
 
 @pytest.mark.parametrize(
     "raw",
-    ["2026 1700 3.14159 42% 1,000,000 17 18 19", "letters � " + "word " * 10, "\x03".join(["WHPS"] * 12)],
+    ["2026 1700 3.14159 42% 1,000,000 17 18 19", "letters � " * 10, "\x03".join(["WHPS"] * 12)],
 )
 def test_text_layer_rejects_numbers_replacement_characters_and_control_soup(raw):
     from zotero_mcp.extract import _clean_text_layer
@@ -731,6 +779,7 @@ def test_ocr_layer_keeps_numeric_text_and_rejects_controls():
     assert _clean_ocr_layer("row\r\nnext\fpage") == "row\nnext\npage"
     assert _clean_ocr_layer("ok \x92 text") is None
     assert _clean_ocr_layer("ok � text") is None
+    assert _clean_ocr_layer("one stray glyph � in a long page " + "of plain text " * 200) is not None
 
 
 def test_a_capped_read_is_the_same_with_and_without_the_memo(tmp_path, monkeypatch):
@@ -762,15 +811,21 @@ def test_a_one_page_read_is_the_same_with_and_without_the_memo(tmp_path, monkeyp
     assert direct == reused and direct.pages[0].startswith("*[Plain text from the PDF's text layer")
 
 
-def test_an_ocr_route_page_keeps_the_document_paginated(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("passing", "whole_wins"), [({0}, True), ({0, 1}, False)])
+def test_ocr_route_pages_give_way_to_the_whole_document_only_when_most_stay_blank(
+    tmp_path, monkeypatch, passing, whole_wins
+):
     pymupdf = pytest.importorskip("pymupdf")
     path = _partial_scan(tmp_path / "scan.pdf", pymupdf, cover=0.71, pages=3)
     _blank_parse(monkeypatch, "invisible_text_layer", whole_text=True)
     original = pymupdf.Page.get_text
-    _plain_text(monkeypatch, pymupdf, lambda page: original(page) if page.number == 0 else "\x01" * 50)
+    _plain_text(monkeypatch, pymupdf, lambda page: original(page) if page.number in passing else "\x01" * 50)
     doc = extract_pdf(path)
-    assert doc.page_numbers == (0, 1, 2) and doc.needs_ocr == (1, 2)
-    assert doc.pages[0].startswith("*[Plain text from the PDF's OCR layer")
+    if whole_wins:
+        assert len(doc.pages) == 1 and "OCR_PAGE_2" in doc.text and "*[Plain text" not in doc.text
+    else:
+        assert doc.page_numbers == (0, 1, 2) and doc.needs_ocr == (2,)
+        assert doc.pages[0].startswith("*[Plain text from the PDF's OCR layer")
 
 
 def test_whole_document_text_that_fails_the_gate_does_not_replace_recovered_pages(tmp_path, monkeypatch):
@@ -886,3 +941,34 @@ def test_digit_noise_in_the_ocr_layer_does_not_skip_the_layer_split(tmp_path, mo
     _blank_parse(monkeypatch, "invisible_text_layer")
     doc = extract_pdf(path, pages=[0])
     assert doc.text.count("closing remark") == 1 and doc.needs_ocr == ()
+
+
+@pytest.mark.parametrize("gate", ["text", "ocr"])
+def test_text_shifted_by_a_broken_font_map_is_rejected(gate):
+    from zotero_mcp.extract import _clean_ocr_layer, _clean_text_layer
+
+    clean = _clean_text_layer if gate == "text" else _clean_ocr_layer
+    run_together = "\n".join(["6HFRQGWKHIRUPXODWLRQRIOLEHUW", "PLQLPDOLPSOLFDWLRQVRIUHVSHFWLQJ"] * 10)
+    assert clean(run_together) is None
+    shifted = "This content downloaded from JSTOR\n" + "KH ZKL DQGRWKHQGFXKHDWZH KHDUDQVDQ DQNIRUKLF RQWQWKDW " * 4
+    assert clean(shifted) is None
+    assert clean("GM NMBEBMR GM GMA:OHK A> HGL HMHMA>HK GMA:M HK AHEA>HKAB HK GL A>GMGM GMGM\n" * 3) is None
+    assert clean("A SHORT HEADING IN CAPITALS " + "and its body in plain prose " * 2) is not None
+    sql = "Each part has a master row in the INVENTORY table and one row in INVENTORY_HISTORY for SUPPLIER ORDERS. "
+    assert clean(sql * 4) is not None
+    assert clean("an ordinary line of prose with a Donaudampfschifffahrtsgesellschaft in it " * 3) is not None
+
+
+def test_a_two_column_page_from_the_positional_pass_reads_column_by_column():
+    import types
+
+    from zotero_mcp.extract import _InspectorPage
+
+    def item(text, x, y):
+        return types.SimpleNamespace(item_type="text", text=text, x=x, y=y, width=200, font_size=10, render_mode=0)
+
+    # ABBYY writes each line across both columns.
+    items = [item("left one", 50, 700), item("right one", 320, 700), item("left two", 50, 686), item("right two", 320, 686)]
+    assert _InspectorPage(items).plain() == "left one\nleft two\nright one\nright two"
+    one_column = [item("a line across the page", 50, 700), item("the next line", 50, 686)]
+    assert _InspectorPage(one_column).plain() == "a line across the page\nthe next line"
