@@ -261,10 +261,8 @@ def test_a_failed_metadata_update_embeds_nothing_and_is_tried_again(world, monke
     _run(world, _reader(F1))
     real = ChromaClient.update_metadatas
 
-    def failing(self, ids, metadatas, *, strict=False):
-        if strict:
-            raise RuntimeError("disk full")
-        return real(self, ids, metadatas)
+    def failing(self, ids, metadatas):
+        raise RuntimeError("disk full")
 
     monkeypatch.setattr(ChromaClient, "update_metadatas", failing)
     stats = _run(world, _reader(F2))
@@ -276,3 +274,71 @@ def test_a_failed_metadata_update_embeds_nothing_and_is_tried_again(world, monke
     _run(world, reader)
     assert reader.extracted == [ATT] and world.embedded == []
     assert _record(world)[0]["extractor"] == F2
+
+
+def test_a_touched_file_whose_re_read_failed_keeps_its_record_on_later_runs(world):
+    first = _real(world.tmp, ATT)
+    _run(world, _reader(F1, found=first))
+    before = world.stored(NAME)
+    touched = dataclasses.replace(first, file_stamp=f"999:{first.size}")
+
+    reader = _reader(F2, found=touched, text=None)
+    _run(world, reader)
+    assert reader.extracted == [ATT]
+    assert world.stored(NAME) == before
+
+    for automatic in (False, True):
+        reader = _reader(F2, found=touched, text=None)
+        stats = _run(world, reader, automatic=automatic)
+        assert reader.extracted == [] and world.embedded == []
+        assert "reread_files_held" not in stats
+        assert world.stored(NAME) == before, "the record (and its passages) still describe the file"
+
+
+def test_a_touched_file_with_zoteros_text_on_record_only_moves_the_stamp(world):
+    first = _real(world.tmp, ATT)
+    _run(world, _reader(F1, found=first))
+    search = world.search(_reader(F1, found=first))
+    search.chroma_client.update_metadatas([ATT], [dict(_record(world)[0], extractor=semantic_search.ZOTERO_TEXT)])
+    touched = dataclasses.replace(first, file_stamp=f"999:{first.size}")
+
+    for automatic in (True, False):
+        reader = _reader(F2, found=touched)
+        stats = _run(world, reader, automatic=automatic)
+        assert reader.extracted == [] and world.embedded == [] and "reread_files_held" not in stats
+    assert _record(world)[0]["file_stamp"] == touched.file_stamp
+    assert _record(world)[0]["extractor"] == semantic_search.ZOTERO_TEXT
+
+
+def test_a_file_that_failed_under_one_parser_waits_for_an_explicit_run_under_another(world):
+    _run(world, _reader(F1, text=None))
+    assert _failures(world)[ATT] == f"111:100|{F1}"
+
+    reader = _reader(F2)
+    stats = _run(world, reader, automatic=True)
+    assert reader.extracted == [] and stats["reread_files_held"] == {"changed": 1, "unknown": 0}
+
+    reader = _reader(F2)
+    _run(world, reader)
+    assert reader.extracted == [ATT] and _record(world)[0]["extractor"] == F2
+
+
+def _passage_ids(world):
+    search = world.search(_reader(F1))
+    found = search.chroma_client.read_copy_sources([ATT], passages=True, vectors=False, documents=False)
+    return search, sorted(p["id"] for p in found.get(ATT, {}).get("passages") or [])
+
+
+def test_zoteros_cache_never_fills_a_gap_of_a_current_record(world):
+    _run(world, _reader(F1))
+    search, passages = _passage_ids(world)
+    assert passages
+    search.chroma_client.delete_documents(passages)
+    article = _record(world)
+
+    reader = _reader(F1, text=("Zotero's own text of the file", "zotero-cache"))
+    _run(world, reader)
+    assert reader.extracted == [ATT]
+    assert _record(world) == article
+    assert _passage_ids(world)[1] == [], "the gap stays open"
+    assert ATT not in _failures(world), "and the parser tries again next run"

@@ -861,8 +861,12 @@ def _pymupdf_version() -> str:
     except ImportError:
         try:
             import fitz as pymupdf  # PyMuPDF 1.24.2
-        except ImportError:
+        except Exception:
             return "none"
+    except Exception:
+        # A broken install (a native library that fails to load) is no
+        # PyMuPDF to the PDF path either; planning must not fail on it.
+        return "none"
     return str(getattr(pymupdf, "VersionBind", None) or _dist_version("pymupdf"))
 
 
