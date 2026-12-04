@@ -335,12 +335,13 @@ _MAX_MEAN_TOKEN_CHARS = 15
 #: whose cased letters are mostly capitals is taken for that cipher when those
 #: five are frequent among the capitals and A E I O U rare. Measured: 0.38 to
 #: 0.41 against 0.09 to 0.15 on the cipher pages; capitals that are text (SQL
-#: tables, logic formulas) have 0.05 to 0.25 against 0.37 to 0.53. Other
-#: shifts (29 + 10: ``MA>`` for ``the``) leave no lowercase letter at all,
-#: where text in capitals keeps a fifth or more; a flagged page that is all
-#: capitals is not taken either.
+#: tables, logic formulas) have 0.05 to 0.25 against 0.37 to 0.53. The shift
+#: by 39 (``MA>`` for ``the``) puts a to f on ``: ; < = > ?``, so a tenth of its
+#: words have one of those inside. The tests read only ASCII words, the
+#: cipher's alphabet: other scripts, and text without spaces, are not judged.
+#: Short cipher (under 50 letters) and lowercase substitutions still pass.
 _MAX_CAPITAL_SHARE = 0.7
-_ALL_CAPITALS_SHARE = 0.98
+_MIN_INNER_PUNCTUATION_SHARE = 0.1
 _MIN_CASED_LETTERS = 50
 _MIN_SHIFTED_VOWEL_SHARE = 0.3
 _MAX_VOWEL_SHARE = 0.2
@@ -488,15 +489,17 @@ def _replace_controls(text: str) -> str:
 
 
 def _reads_as_cipher(text: str) -> bool:
-    """Words run together (a space glyph the parser dropped), or capitals where prose has lowercase."""
-    tokens = text.split()
-    if tokens and sum(map(len, tokens)) > len(tokens) * _MAX_MEAN_TOKEN_CHARS:
+    """Text from a font whose codes are shifted: its ASCII words run together, or their capitals are shifted letters."""
+    tokens = [token for token in text.split() if token.isascii() and not _is_number(token)]
+    if len(tokens) >= _TEXT_LAYER_MIN_WORDS and sum(map(len, tokens)) > len(tokens) * _MAX_MEAN_TOKEN_CHARS:
         return True
-    capitals = [char for char in text if char.isupper()]
-    cased = len(capitals) + sum(map(str.islower, text))
+    letters = "".join(tokens)
+    capitals = [char for char in letters if char.isupper()]
+    cased = len(capitals) + sum(map(str.islower, letters))
     if cased < _MIN_CASED_LETTERS or len(capitals) <= cased * _MAX_CAPITAL_SHARE:
         return False
-    if len(capitals) >= cased * _ALL_CAPITALS_SHARE:
+    inner = sum(any(char in ":;<=>?" for char in token[1:-1]) for token in tokens)
+    if inner >= len(tokens) * _MIN_INNER_PUNCTUATION_SHARE:
         return True
     shifted = sum(char in "DHLRX" for char in capitals)
     vowels = sum(char in "AEIOU" for char in capitals)
@@ -612,12 +615,15 @@ class _InspectorPage:
         self._lines = {True: [], False: []}
         previous = None
         for item in _in_column_order([item for item in items if item.item_type == "text" and item.text]):
-            visible = item.render_mode not in (3, 7)
+            visible = item.render_mode != 3
             lines = self._lines[visible]
+            size = max(item.font_size, previous[1].font_size, 1) if previous else 1
             new_line = (
                 previous is None
                 or previous[0] is not visible
-                or abs(item.y - previous[1].y) > 0.5 * max(item.font_size, previous[1].font_size, 1)
+                or abs(item.y - previous[1].y) > 0.5 * size
+                or item.x < previous[1].x + previous[1].width - size  # reading order runs back: another line
+                or item.x > previous[1].x + previous[1].width + 3 * size  # a gutter or a table cell apart
             )
             if new_line:
                 lines.append(item.text)
@@ -646,14 +652,23 @@ def _in_column_order(items: list) -> list:
     order the columns would interleave line by line. A page is taken for two
     columns when at least a third of its items end left of its middle and a
     third start right of it; an item across the middle (a title) stays with
-    the left column.
+    the left column. Columns need a gutter between them, narrower than a
+    column, and lines that fill them (half the column's width, as a rule), so
+    a form or a table, whose cells are short and far apart, keeps its rows.
     """
     if not items:
         return items
-    middle = (min(item.x for item in items) + max(item.x + item.width for item in items)) / 2
-    left = sum(item.x + item.width <= middle for item in items)
-    right = sum(item.x >= middle for item in items)
-    if min(left, right) * 3 < len(items):
+    start, end = min(item.x for item in items), max(item.x + item.width for item in items)
+    middle = (start + end) / 2
+    left = [item for item in items if item.x + item.width <= middle]
+    right = [item for item in items if item.x >= middle]
+    if min(len(left), len(right)) * 3 < len(items):
+        return items
+    size = max(1, sorted(item.font_size for item in items)[len(items) // 2])
+    left_end = max(item.x + item.width for item in left)
+    gutter = min(item.x for item in right) - left_end
+    widths = sorted(item.width for item in left)
+    if not 0.5 * size <= gutter <= left_end - start or widths[len(widths) // 2] < 0.5 * (left_end - start):
         return items
     return sorted(items, key=lambda item: item.x >= middle)  # stable: each column keeps its order
 
@@ -682,6 +697,10 @@ def _recover_page(page, parsed, markdown: str) -> str | None:
             return result
     if not (blank and getattr(parsed, "needs_ocr", False)):
         return None
+    if not layers.hidden and getattr(parsed, "ocr_reason", None) == "invisible_text_layer":
+        # pdf-inspector saw a hidden layer this backend cannot read: what is
+        # left is the visible stamp, which would pass for the page.
+        return None
     if _duplicate_layers(layers):
         return _one_layer(layers)
     text = _clean_text_layer(page.plain())
@@ -709,8 +728,37 @@ def _recover_ocr_layer(page, parsed, primary: Counter, layers: _Layers):
     return text
 
 
-#: Files already warned about pages left blank for want of PyMuPDF (bounded).
+#: Files already warned about pages left blank without PyMuPDF (bounded).
 _warned_without_pymupdf: set[str] = set()
+
+
+def _warn_pages_left_blank(path: str, needs_ocr: tuple[int, ...]) -> None:
+    """Name, once per file, the pages a read without PyMuPDF leaves blank."""
+    if not needs_ocr:
+        return
+    try:
+        import pymupdf  # noqa: F401
+        return
+    except ImportError:
+        try:
+            import fitz  # noqa: F401
+            return
+        except ImportError:
+            pass
+    with _memo_lock:
+        if path in _warned_without_pymupdf:
+            return
+        if len(_warned_without_pymupdf) > 1000:
+            _warned_without_pymupdf.clear()
+        _warned_without_pymupdf.add(path)
+    from .utils import install_hint
+
+    shown = ", ".join(str(number + 1) for number in needs_ocr[:10]) + (" …" if len(needs_ocr) > 10 else "")
+    logger.warning(
+        "%d page(s) of %s stay blank (pages %s): pdf-inspector flagged them for OCR and could not "
+        "read them itself. PyMuPDF may read their text layer. %s",
+        len(needs_ocr), path, shown, install_hint("pdf"),
+    )
 
 
 def _recover_pages(
@@ -792,18 +840,6 @@ def _recover_pages_without_pymupdf(path, parsed_pages, markdown_pages, candidate
                 logger.warning("Text-layer recovery failed on page %s of %s: %s", number, path, exc)
         if decided[number] is not None:
             out[index] = decided[number]
-    blank = [number for number in numbers if decided.get(number) is None]
-    if blank and path not in _warned_without_pymupdf:
-        from .utils import install_hint
-
-        if len(_warned_without_pymupdf) > 1000:
-            _warned_without_pymupdf.clear()
-        _warned_without_pymupdf.add(path)
-        logger.warning(
-            "%d page(s) of %s stay blank: pdf-inspector flagged them for OCR, and reading their "
-            "text layer needs PyMuPDF. %s",
-            len(blank), path, install_hint("pdf"),
-        )
     return out, {number for number, text in decided.items() if text is not None}
 
 
@@ -899,7 +935,8 @@ def extract_pdf(
         fallback = _text_layer_fallback(
             pdf_inspector, path, wanted=wanted, total=total, truncated=truncated,
         )
-        if fallback is not None:
+        # A cipher the page gates rejected must not come back this way.
+        if fallback is not None and not _reads_as_cipher(_replace_controls(fallback.text)):
             return fallback
     elif (
         pages is None
@@ -911,30 +948,36 @@ def extract_pdf(
         # still blank (without PyMuPDF, pdf-inspector's positional pass reads
         # only some OCR layers). The whole-document text may read far more
         # (a Ghostscript book: 14 of 920 pages, 6 500 words against 91 000):
-        # it wins when it reads more than twice the words and passes the same
-        # test. Only for a read of the whole document with no page list, so a
+        # it wins when it reads more than twice the words, passes the same
+        # test and holds four fifths of the words the pages recovered. Only for a read of the whole document with no page list, so a
         # capped or memoized read gives the same pages and a read of named
         # pages keeps them apart.
-        recovered_words = sum(
-            len(markdown.removeprefix(_TEXT_LAYER_NOTE).removeprefix(_OCR_LAYER_NOTE).split())
-            for markdown in markdown_pages
+        recovered_text = _words(
+            "\n".join(markdown.removeprefix(_TEXT_LAYER_NOTE).removeprefix(_OCR_LAYER_NOTE) for markdown in markdown_pages)
         )
+        recovered_words = sum(recovered_text.values())
         fallback = _text_layer_fallback(
             pdf_inspector, path, wanted=wanted, total=total, truncated=truncated,
         )
         text = fallback and _clean_text_layer(fallback.text)
-        if text and len(text.split()) > 2 * recovered_words:
+        if (
+            text
+            and len(text.split()) > 2 * recovered_words
+            and sum((recovered_text & _words(text)).values()) >= 0.8 * recovered_words
+        ):
             return _doc_from_pages([text], page_count=total, source="pdf", page_numbers=fallback.page_numbers)
 
+    # Read page indices off the page objects rather than
+    # ``pages_needing_ocr``: these stay absolute when a subset was
+    # requested, so they remain comparable to ``page_numbers``.
+    needs_ocr = tuple(page.page for page in result.pages if page.needs_ocr and page.page not in recovered)
+    _warn_pages_left_blank(path, tuple(sorted(set(needs_ocr))))
     return _doc_from_pages(
         markdown_pages,
         page_count=total,
         source="pdf",
-        # Read page indices off the page objects rather than
-        # ``pages_needing_ocr``: these stay absolute when a subset was
-        # requested, so they remain comparable to ``page_numbers``.
         page_numbers=page_numbers,
-        needs_ocr=tuple(page.page for page in result.pages if page.needs_ocr and page.page not in recovered),
+        needs_ocr=needs_ocr,
         truncated=truncated,
     )
 

@@ -741,7 +741,8 @@ def test_without_pymupdf_a_page_left_blank_is_named_once_in_a_warning(tmp_path, 
         extract_pdf(path)
     assert doc.needs_ocr == (0, 1) and "*[Plain text" not in doc.text
     warnings = [r.getMessage() for r in caplog.records if "stay blank" in r.getMessage()]
-    assert len(warnings) == 1 and "2 page(s)" in warnings[0] and "PyMuPDF" in warnings[0]
+    assert len(warnings) == 1 and "2 page(s)" in warnings[0] and "pages 1, 2" in warnings[0]
+    assert "PyMuPDF may read" in warnings[0]
 
 
 @pytest.mark.parametrize(
@@ -972,3 +973,100 @@ def test_a_two_column_page_from_the_positional_pass_reads_column_by_column():
     assert _InspectorPage(items).plain() == "left one\nleft two\nright one\nright two"
     one_column = [item("a line across the page", 50, 700), item("the next line", 50, 686)]
     assert _InspectorPage(one_column).plain() == "a line across the page\nthe next line"
+
+
+def _positional(text, x, y, width=200, size=10, mode=0):
+    import types
+
+    return types.SimpleNamespace(item_type="text", text=text, x=x, y=y, width=width, font_size=size, render_mode=mode)
+
+
+@pytest.mark.parametrize(
+    ("items", "expected"),
+    [
+        # one row of two columns: two lines, not one
+        ([("left", 50, 700), ("right", 320, 700)], "left\nright"),
+        # two spans side by side in one column, no gutter: kept in order on one line
+        ([("first half", 50, 700, 235), ("second half", 285, 700, 235), ("next", 50, 686, 235), ("line", 285, 686, 235)],
+         "first halfsecond half\nnextline"),
+        # a form: short cells in two columns keep their rows
+        ([("Name:", 50, 700, 30), ("Alice", 320, 700, 30), ("Date:", 50, 686, 30), ("1 Jan", 320, 686, 30)],
+         "Name:\nAlice\nDate:\n1 Jan"),
+    ],
+)
+def test_positional_lines_and_columns(items, expected):
+    from zotero_mcp.extract import _InspectorPage
+
+    assert _InspectorPage([_positional(*item) for item in items]).plain() == expected
+
+
+def test_a_line_drawn_right_to_left_never_fuses_its_words():
+    from zotero_mcp.extract import _InspectorPage
+
+    text = _InspectorPage([_positional("world", 300, 700, 40), _positional("Hello", 50, 700, 40)]).plain()
+    assert "worldHello" not in text and "Helloworld" not in text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "漢字かな交じり文の一行がここに続きます" * 10,
+        "THIS IS AN OFFICIAL NOTICE AND ALL PARTIES MUST APPEAR BEFORE THE COURT ON MONDAY " * 2,
+        "See https://example.org/a/very/long/path/to/a/resource/with/an/identifier for details and more. " * 3,
+        "ΑΥΤΗ ΕΙΝΑΙ ΜΙΑ ΕΠΙΣΗΜΗ ΑΝΑΚΟΙΝΩΣΗ ΓΙΑ ΟΛΟΥΣ ΤΟΥΣ ΠΟΛΙΤΕΣ ΤΗΣ ΠΟΛΗΣ " * 2,
+    ],
+)
+def test_real_text_is_not_taken_for_cipher(text):
+    from zotero_mcp.extract import _reads_as_cipher
+
+    assert not _reads_as_cipher(text)
+
+
+def test_without_pymupdf_a_stamp_does_not_pass_for_an_ocr_page_the_parser_cannot_see(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _partial_scan(tmp_path / "scan.pdf", pymupdf, cover=0.95)  # hidden layer set inside BT: dropped
+    with pymupdf.open(path) as pdf:
+        pdf[0].insert_text((60, 60), "This content downloaded from a library for personal use only", fontsize=9)
+        pdf.save(tmp_path / "stamped.pdf")
+    _blank_parse(monkeypatch, "invisible_text_layer")
+    _without_pymupdf(monkeypatch)
+    doc = extract_pdf(tmp_path / "stamped.pdf")
+    assert doc.needs_ocr == (0,) and "*[Plain text" not in doc.text
+
+
+def test_without_pymupdf_no_warning_when_the_whole_document_text_answers(tmp_path, monkeypatch, caplog):
+    import pdf_inspector
+
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=2)
+    _blank_parse(monkeypatch, "scanned", whole_text=True)
+    monkeypatch.setattr(pdf_inspector, "extract_text_with_positions", lambda path, pages=None: [])
+    _without_pymupdf(monkeypatch)
+    with caplog.at_level("WARNING", logger="zotero_mcp.extract"):
+        doc = extract_pdf(path)
+    assert "Born digital page 1." in doc.text and "stay blank" not in caplog.text
+
+
+def test_the_whole_document_text_must_hold_what_the_pages_recovered(tmp_path, monkeypatch):
+    import pdf_inspector
+
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=3)
+    _blank_parse(monkeypatch, None)
+    monkeypatch.setattr(pdf_inspector, "extract_text", lambda path: "unrelated boilerplate words repeated " * 400)
+    _few_pages_pass(monkeypatch, pymupdf, passing={0})
+    doc = extract_pdf(path)
+    assert doc.page_numbers == (0, 1, 2) and "boilerplate" not in doc.text
+
+
+def test_cipher_the_pages_rejected_does_not_return_through_the_whole_document_text(tmp_path, monkeypatch):
+    import pdf_inspector
+
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=2)
+    _blank_parse(monkeypatch, "suspected_garbled_text")
+    cipher = "\n".join(["6HFRQGWKHIRUPXODWLRQRIOLEHUW", "PLQLPDOLPSOLFDWLRQVRIUHVSHFWLQJ"] * 20)
+    monkeypatch.setattr(pdf_inspector, "extract_text", lambda path: cipher)
+    _plain_text(monkeypatch, pymupdf, lambda page: cipher)
+    doc = extract_pdf(path)
+    assert "6HFRQ" not in doc.text and doc.needs_ocr == (0, 1)
