@@ -364,7 +364,8 @@ class _Layers:
 def _page_layers(page) -> _Layers:
     traced, sizes = _traced_layers(page)
     # The text output costs far more than the glyph trace: read it only where
-    # the layers could be duplicates, two of similar size (letters do not fuse).
+    # the layers could be duplicates, two with similar numbers of letters
+    # (letters do not fuse, and OCR noise is mostly digits and punctuation).
     if not min(sizes) or min(sizes) < max(sizes) * _DUPLICATE_LAYER_MIN_SHARE * 0.75:
         return traced
     lines = {True: [], False: []}
@@ -374,27 +375,47 @@ def _page_layers(page) -> _Layers:
             for span in line["spans"]:
                 if "char_flags" not in span:
                     return traced
-                parts[bool(span["char_flags"] & 48)].append(span["text"])  # filled or stroked
+                parts[bool(span["char_flags"] & 48)].append(span)  # filled or stroked
             for visible, spans in parts.items():
                 if spans:
-                    lines[visible].append(spans)
-    # Spans join with a space for the words, so two spans never fuse into one word.
+                    lines[visible].append(_join_spans(spans))
     return _Layers(
-        visible=_words("\n".join(" ".join(spans) for spans in lines[True])),
-        hidden=_words("\n".join(" ".join(spans) for spans in lines[False])),
-        visible_text="\n".join("".join(spans) for spans in lines[True]),
-        hidden_text="\n".join("".join(spans) for spans in lines[False]),
+        visible=_words("\n".join(lines[True])),
+        hidden=_words("\n".join(lines[False])),
+        visible_text="\n".join(lines[True]),
+        hidden_text="\n".join(lines[False]),
     )
 
 
+def _join_spans(spans) -> str:
+    """One line's spans as text, with a space where a gap separates two spans that carry none.
+
+    A font change inside a word leaves no gap and joins; two words placed
+    apart are kept apart, so neither the count nor the text fuses them.
+    """
+    text = spans[0]["text"]
+    for before, after in zip(spans, spans[1:]):
+        gap = after["bbox"][0] - before["bbox"][2]
+        if gap > 0.15 * max(before["size"], after["size"], 1) and not (
+            text[-1:].isspace() or after["text"][:1].isspace()
+        ):
+            text += " "
+        text += after["text"]
+    return text
+
+
 def _traced_layers(page) -> tuple[_Layers, tuple[int, int]]:
-    """The layers' words from the glyph trace, and how many letters and digits each layer has."""
+    """The layers' words from the glyph trace, and how many letters each layer has.
+
+    Clipping text (render mode 7) counts as visible here and as hidden in the
+    text output; it is rare, and either way it is not a second transcription.
+    """
     trace = page.get_texttrace()
     visible = "".join(chr(char[0]) for span in trace if span["type"] != 3 for char in span["chars"])
     hidden = "".join(chr(char[0]) for span in trace if span["type"] == 3 for char in span["chars"])
     return _Layers(visible=_words(visible), hidden=_words(hidden)), (
-        sum(map(str.isalnum, visible)),
-        sum(map(str.isalnum, hidden)),
+        sum(map(str.isalpha, visible)),
+        sum(map(str.isalpha, hidden)),
     )
 
 
@@ -561,7 +582,8 @@ def _recover_ocr_layer(page, parsed, primary: Counter, layers: _Layers, pymupdf)
     if not (hidden - primary):
         return None
     # A second multiword transcription would duplicate a short body.
-    # Preserve Markdown; single unspaced/fragmented layers are exempt.
+    # Preserve Markdown; a hidden layer of one word (in the glyph trace, an
+    # unspaced or fragmented layer reads as one) is exempt.
     if 1 < sum(hidden.values()) <= sum(primary.values()):
         return None
     if _duplicate_layers(layers):
@@ -715,8 +737,8 @@ def extract_pdf(
         if fallback is not None:
             return fallback
     elif (
-        not truncated
-        and (wanted is None or wanted == list(range(total)))
+        pages is None
+        and not truncated
         and not any(page.markdown and page.markdown.strip() for page in result.pages)
         and all(markdown.startswith(_TEXT_LAYER_NOTE) for markdown in markdown_pages if markdown.strip())
         and sum(not markdown.strip() for markdown in markdown_pages) * 2 > len(markdown_pages)
@@ -725,18 +747,16 @@ def extract_pdf(
         # and most are still blank. The whole-document text may read far more
         # (a Ghostscript book: 14 of 920 pages, 6 500 words against 91 000):
         # it wins when it reads more than twice the words and passes the same
-        # test. Only for a read of the whole document in order, so a capped or
-        # memoized read gives the same pages.
+        # test. Only for a read of the whole document with no page list, so a
+        # capped or memoized read gives the same pages and a read of named
+        # pages keeps them apart.
         recovered_words = sum(len(markdown.removeprefix(_TEXT_LAYER_NOTE).split()) for markdown in markdown_pages)
         fallback = _text_layer_fallback(
             pdf_inspector, path, wanted=wanted, total=total, truncated=truncated,
         )
-        if (
-            fallback is not None
-            and len(fallback.text.split()) > 2 * recovered_words
-            and _clean_text_layer(fallback.text) is not None
-        ):
-            return fallback
+        text = fallback and _clean_text_layer(fallback.text)
+        if text and len(text.split()) > 2 * recovered_words:
+            return _doc_from_pages([text], page_count=total, source="pdf", page_numbers=fallback.page_numbers)
 
     return _doc_from_pages(
         markdown_pages,

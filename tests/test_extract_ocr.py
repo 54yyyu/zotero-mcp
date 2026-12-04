@@ -659,7 +659,7 @@ def _few_pages_pass(monkeypatch, pymupdf, passing):
 
 @pytest.mark.parametrize(
     ("options", "fallback_wins"),
-    [({}, True), ({"max_pages": 3}, True), ({"pages": [0, 1, 2]}, True), ({"pages": [0]}, False),
+    [({}, True), ({"max_pages": 3}, True), ({"pages": [0, 1, 2]}, False), ({"pages": [0]}, False),
      ({"pages": [2, 1, 0]}, False), ({"max_pages": 2}, False)],
 )
 def test_whole_document_text_wins_when_few_flagged_pages_pass(tmp_path, monkeypatch, options, fallback_wins):
@@ -845,4 +845,44 @@ def test_the_text_output_is_read_only_for_layers_of_similar_size(tmp_path, monke
     original = pymupdf.Page.get_text
     monkeypatch.setattr(pymupdf.Page, "get_text", lambda self, *a, **k: (calls.append(a), original(self, *a, **k))[1])
     doc = extract_pdf(tmp_path / "stamped.pdf")
+    assert doc.pages[0].startswith("*[Plain text from the PDF's OCR layer")
     assert "closing remark" in doc.text and ("dict",) not in calls
+
+
+@pytest.mark.parametrize(("shared", "duplicate"), [(79, False), (81, True), (4, False)])
+def test_duplicate_layer_threshold(shared, duplicate):
+    from collections import Counter
+
+    from zotero_mcp.extract import _duplicate_layers, _Layers
+
+    common = Counter({f"w{n}": 1 for n in range(shared)})
+    visible = common + Counter({f"v{n}": 1 for n in range(100 - shared)})
+    hidden = common + Counter({f"h{n}": 1 for n in range(100 - shared)}) if shared > 4 else common
+    assert _duplicate_layers(_Layers(visible=visible, hidden=hidden)) is duplicate
+
+
+def test_spans_apart_are_joined_with_a_space_and_spans_inside_a_word_are_not():
+    from zotero_mcp.extract import _join_spans
+
+    def span(text, x0, x1):
+        return {"text": text, "bbox": (x0, 0, x1, 10), "size": 10}
+
+    assert _join_spans([span("Ital", 0, 20), span("ic", 20, 30)]) == "Italic"
+    assert _join_spans([span("small", 0, 25), span("CAPS", 30, 50)]) == "small CAPS"
+    assert _join_spans([span("word ", 0, 25), span("next", 30, 50)]) == "word next"
+
+
+def test_digit_noise_in_the_ocr_layer_does_not_skip_the_layer_split(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    body = " ".join(["a tie of an ox to us"] * 8) + " closing remark"
+    noise = " ".join(["123456789012"] * 10)
+    path = tmp_path / "noise.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        _image(page, pymupdf, page.rect)
+        page.insert_textbox(pymupdf.Rect(60, 80, 540, 400), body, fontsize=11)
+        page.insert_textbox(pymupdf.Rect(60, 420, 540, 760), body + " " + noise, fontsize=11, render_mode=3)
+        pdf.save(path)
+    _blank_parse(monkeypatch, "invisible_text_layer")
+    doc = extract_pdf(path, pages=[0])
+    assert doc.text.count("closing remark") == 1 and doc.needs_ocr == ()
