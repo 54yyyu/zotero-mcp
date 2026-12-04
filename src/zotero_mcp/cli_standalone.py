@@ -586,7 +586,8 @@ def cmd_annotations(args):
     elif args.subcommand == "update":
         _out(args, "annotations update", text=annotations.change_annotation(
             annotation_key=args.annotation_key, text=getattr(args, "text", None),
-            comment=getattr(args, "comment", None), color=getattr(args, "color", None),
+            comment=getattr(args, "comment", None),
+            color=_resolve_color(getattr(args, "color", None)),
             add_tags=_split_tags(getattr(args, "add_tags", None)),
             remove_tags=_split_tags(getattr(args, "remove_tags", None)),
             rect=_parse_rect(getattr(args, "rect", None)),
@@ -1893,7 +1894,7 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("annotation_key")
     au.add_argument("--text")
     au.add_argument("--comment")
-    au.add_argument("--color")
+    au.add_argument("--color", help=f"Hex, or a Zotero color name: {', '.join(ZOTERO_COLORS)}")
     au.add_argument("--rect", help="Move or resize an area box: x,y,width,height, normalized 0-1")
     au.add_argument("--page", type=int, help="Move an area box to this page")
     au.add_argument("--add-tags", help=f"Tags to add ({TAG_LIST_HELP})")

@@ -178,7 +178,7 @@ class TestArgumentHelpers:
 
 
 # ---------------------------------------------------------------------------
-# annotations create / batch / layout handlers
+# annotations create / update / batch / layout handlers
 # ---------------------------------------------------------------------------
 
 class TestCreateForwarding:
@@ -195,6 +195,31 @@ class TestCreateForwarding:
         assert kwargs["text"] is None
         assert kwargs["color"] == "#a28ae5"
         assert kwargs["tags"] == ["a", "b"]
+
+
+class TestUpdateForwarding:
+    """`annotations update --color` takes the names `create` takes: the skill
+    says colors take Zotero's names, and Zotero refuses a name stored as
+    annotationColor ("Invalid annotation color")."""
+
+    def _color_sent(self, color):
+        annotations = MagicMock()
+        annotations.change_annotation.return_value = "Successfully updated annotation"
+        args = _args(subcommand="update", annotation_key="K1", text=None, comment=None,
+                     color=color, add_tags=None, remove_tags=None, rect=None, page=None)
+        env, tools = _with_tools(annotations)
+        with env, tools:
+            cli_standalone.cmd_annotations(args)
+        return annotations.change_annotation.call_args.kwargs["color"]
+
+    def test_color_name_reaches_the_tool_as_hex(self, capsys):
+        assert self._color_sent("Blue") == "#2ea8e5"
+
+    def test_hex_passes_through(self, capsys):
+        assert self._color_sent("#123456") == "#123456"
+
+    def test_absent_color_stays_absent(self, capsys):
+        assert self._color_sent(None) is None
 
 
 class TestUnderlineForwarding:
