@@ -1014,6 +1014,8 @@ def test_a_line_drawn_right_to_left_never_fuses_its_words():
         "THIS IS AN OFFICIAL NOTICE AND ALL PARTIES MUST APPEAR BEFORE THE COURT ON MONDAY " * 2,
         "See https://example.org/a/very/long/path/to/a/resource/with/an/identifier for details and more. " * 3,
         "ΑΥΤΗ ΕΙΝΑΙ ΜΙΑ ΕΠΙΣΗΜΗ ΑΝΑΚΟΙΝΩΣΗ ΓΙΑ ΟΛΟΥΣ ΤΟΥΣ ΠΟΛΙΤΕΣ ΤΗΣ ΠΟΛΗΣ " * 2,
+        "FOR MORE INFORMATION SEE HTTPS://EXAMPLE.ORG/CONSORTIUM OR WRITE TO HTTPS://EXAMPLE.ORG/CONTACT "
+        "BEFORE MONDAY THE FIRST OF THE MONTH",
     ],
 )
 def test_real_text_is_not_taken_for_cipher(text):
@@ -1070,3 +1072,53 @@ def test_cipher_the_pages_rejected_does_not_return_through_the_whole_document_te
     _plain_text(monkeypatch, pymupdf, lambda page: cipher)
     doc = extract_pdf(path)
     assert "6HFRQ" not in doc.text and doc.needs_ocr == (0, 1)
+
+
+def test_cipher_does_not_return_when_the_markdown_pass_fails(tmp_path, monkeypatch):
+    import pdf_inspector
+
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf)
+    cipher = "WKH TXLFN EURZQ IRA MXPSV RYHU WKH ODCB GRJ DQG UXQV DZDB IURP WKH IDUP " * 4
+
+    def broken(path, **kwargs):
+        raise RuntimeError("content stream rejected")
+
+    monkeypatch.setattr(pdf_inspector, "extract_pages_markdown", broken)
+    monkeypatch.setattr(pdf_inspector, "extract_text", lambda path: cipher)
+    with pytest.raises(RuntimeError, match="content stream rejected"):
+        extract_pdf(path)
+
+
+def test_without_pymupdf_the_warning_leaves_out_a_flagged_page_that_shows_a_stamp(tmp_path, monkeypatch, caplog):
+    import types
+
+    import pdf_inspector
+
+    pymupdf = pytest.importorskip("pymupdf")
+    path = _born_digital(tmp_path / "digital.pdf", pymupdf, pages=2)
+    real = pdf_inspector.extract_pages_markdown
+
+    def stamped(path, **kwargs):
+        pages = real(path, **kwargs).pages
+        return types.SimpleNamespace(pages=[
+            types.SimpleNamespace(page=p.page, markdown="Downloaded by a library" if p.page == 0 else "",
+                                  needs_ocr=True, ocr_reason="scanned")
+            for p in pages
+        ])
+
+    monkeypatch.setattr(pdf_inspector, "extract_pages_markdown", stamped)
+    monkeypatch.setattr(pdf_inspector, "extract_text", lambda path: "")
+    monkeypatch.setattr(pdf_inspector, "extract_text_with_positions", lambda path, pages=None: [])
+    _without_pymupdf(monkeypatch)
+    with caplog.at_level("WARNING", logger="zotero_mcp.extract"):
+        extract_pdf(path)
+    warnings = [r.getMessage() for r in caplog.records if "stay blank" in r.getMessage()]
+    assert len(warnings) == 1 and "1 page(s)" in warnings[0] and "(pages 2)" in warnings[0]
+
+
+def test_one_string_drawn_twice_in_place_reads_once():
+    from zotero_mcp.extract import _InspectorPage
+
+    items = [_positional("Introduction", 50, 700, 80, mode=0), _positional("Introduction", 50, 700, 80, mode=0)]
+    assert _InspectorPage(items).plain() == "Introduction"

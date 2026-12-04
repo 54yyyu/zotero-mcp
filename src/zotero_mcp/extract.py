@@ -498,7 +498,8 @@ def _reads_as_cipher(text: str) -> bool:
     cased = len(capitals) + sum(map(str.islower, letters))
     if cased < _MIN_CASED_LETTERS or len(capitals) <= cased * _MAX_CAPITAL_SHARE:
         return False
-    inner = sum(any(char in ":;<=>?" for char in token[1:-1]) for token in tokens)
+    # A URL or path has a colon inside too; a cipher's "/" would be a shifted "V", rare.
+    inner = sum(any(char in ":;<=>?" for char in token[1:-1]) for token in tokens if "/" not in token)
     if inner >= len(tokens) * _MIN_INNER_PUNCTUATION_SHARE:
         return True
     shifted = sum(char in "DHLRX" for char in capitals)
@@ -616,6 +617,8 @@ class _InspectorPage:
         previous = None
         for item in _in_column_order([item for item in items if item.item_type == "text" and item.text]):
             visible = item.render_mode != 3
+            if previous and (item.text, item.x, item.y) == (previous[1].text, previous[1].x, previous[1].y):
+                continue  # one string drawn twice in place (fill and stroke for a bold look)
             lines = self._lines[visible]
             size = max(item.font_size, previous[1].font_size, 1) if previous else 1
             new_line = (
@@ -910,7 +913,7 @@ def extract_pdf(
         fallback = can_fall_back and _text_layer_fallback(
             pdf_inspector, path, wanted=wanted, total=total, truncated=truncated,
         )
-        if not fallback:
+        if not fallback or _reads_as_cipher(_replace_controls(fallback.text)):
             raise
         logger.info(
             "pdf-inspector markdown failed for %s (%s); used the text layer",
@@ -949,7 +952,8 @@ def extract_pdf(
         # only some OCR layers). The whole-document text may read far more
         # (a Ghostscript book: 14 of 920 pages, 6 500 words against 91 000):
         # it wins when it reads more than twice the words, passes the same
-        # test and holds four fifths of the words the pages recovered. Only for a read of the whole document with no page list, so a
+        # test and holds four fifths of the distinct words the pages recovered (distinct,
+        # so words the positional pass ran together cost once, not per use). Only for a read of the whole document with no page list, so a
         # capped or memoized read gives the same pages and a read of named
         # pages keeps them apart.
         recovered_text = _words(
@@ -963,7 +967,7 @@ def extract_pdf(
         if (
             text
             and len(text.split()) > 2 * recovered_words
-            and sum((recovered_text & _words(text)).values()) >= 0.8 * recovered_words
+            and len(recovered_text.keys() & _words(text).keys()) >= 0.8 * len(recovered_text)
         ):
             return _doc_from_pages([text], page_count=total, source="pdf", page_numbers=fallback.page_numbers)
 
@@ -971,7 +975,8 @@ def extract_pdf(
     # ``pages_needing_ocr``: these stay absolute when a subset was
     # requested, so they remain comparable to ``page_numbers``.
     needs_ocr = tuple(page.page for page in result.pages if page.needs_ocr and page.page not in recovered)
-    _warn_pages_left_blank(path, tuple(sorted(set(needs_ocr))))
+    blank = {page.page for page, markdown in zip(result.pages, markdown_pages) if not markdown.strip()}
+    _warn_pages_left_blank(path, tuple(sorted(set(needs_ocr) & blank)))
     return _doc_from_pages(
         markdown_pages,
         page_count=total,
