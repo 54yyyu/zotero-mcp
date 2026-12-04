@@ -1342,6 +1342,35 @@ def _create_collection_path(write_zot, paths, spec, ctx=None) -> str:
     return parent_key
 
 
+def fulltext_hit_parents(zot, query: str, item_type: str, tag, limit: int, exclude: set[str]) -> list[dict]:
+    """The parent items of the attachments whose indexed full text matches ``query``.
+
+    Zotero answers an ``everything`` search with the attachment whose text
+    matched, not with its parent item (the Web API and the local API alike),
+    so a search that excludes attachments -- the default ``-attachment`` --
+    drops every full-text hit. This asks for the matching attachments and
+    returns their parents, filtered by the caller's ``item_type`` and ``tag``,
+    in the order of the hits. Parents whose key is in ``exclude`` (already
+    found by the caller) are skipped.
+    """
+    zot.add_parameters(q=query, qmode="everything", itemType="attachment", limit=limit)
+    hits = zot.items() or []
+    parent_keys = list(dict.fromkeys(
+        parent for hit in hits
+        if (parent := hit.get("data", {}).get("parentItem")) and parent not in exclude
+    ))[:50]  # the APIs' itemKey cap
+    if not parent_keys:
+        return []
+    params: dict = {"itemKey": ",".join(parent_keys), "limit": len(parent_keys)}
+    if item_type:
+        params["itemType"] = item_type
+    if tag:
+        params["tag"] = tag
+    zot.add_parameters(**params)
+    by_key = {item.get("key"): item for item in zot.items() or []}
+    return [by_key[key] for key in parent_keys if key in by_key]
+
+
 def _title_search_query(title):
     """Reduce a freshly-fetched title to something quick search can match.
 

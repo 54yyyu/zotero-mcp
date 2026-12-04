@@ -405,3 +405,40 @@ def test_a_failed_first_passage_search_leaves_the_report_to_the_next(worker, mon
         _passage_search(worker)
 
     assert "passage_load" in _passage_search(worker)
+
+
+# --- the reranker is freed on the same idle timer ------------------------------
+#
+# A local cross-encoder lives in the server process, not the worker, so stopping
+# the worker left it loaded for the life of the server.
+
+
+def test_an_idle_stop_also_unloads_the_reranker(worker, monkeypatch):
+    from zotero_mcp import semantic_search
+
+    calls = []
+    monkeypatch.setattr(semantic_search, "unload_cached_rerankers", lambda: calls.append(1) or 1)
+    _article_search(worker)
+    worker.clock.now += IDLE - 1
+
+    assert not _idle_check(worker)
+    assert calls == []  # still in use: nothing unloaded
+    worker.clock.now += 2
+    assert _idle_check(worker)
+    assert calls == [1]
+
+
+def test_a_failed_reranker_unload_still_stops_the_worker(worker, monkeypatch, caplog):
+    from zotero_mcp import semantic_search
+
+    def boom():
+        raise RuntimeError("no torch")
+
+    monkeypatch.setattr(semantic_search, "unload_cached_rerankers", boom)
+    _article_search(worker)
+    worker.clock.now += IDLE + 1
+
+    with caplog.at_level(logging.WARNING, logger=chroma_worker.logger.name):
+        assert _idle_check(worker)
+    assert worker.worker_pid is None
+    assert "Could not unload the reranker" in caplog.text

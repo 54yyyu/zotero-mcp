@@ -26,7 +26,7 @@ export class ZoteroAgentPageChild extends JSWindowActorChild {
     const links = [];
     for (const link of doc.querySelectorAll("a[href]")) {
       const target = webURL(link.href);
-      if (!target || target.href.length > 4096 || !link.getClientRects().length) continue;
+      if (!target || target.href.length > 4096 || !link.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
       const label = link.innerText?.trim() || link.getAttribute("aria-label") || "";
       links.push({ href: target.href, url: (target.origin + target.pathname).slice(0, URL_LABEL_LIMIT), label: label.slice(0, 200) });
       if (links.length === LINK_LIMIT) break;

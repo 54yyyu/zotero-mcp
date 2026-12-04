@@ -1701,11 +1701,25 @@ def _crossref_to_item_data(cr: dict, normalized: str, template_fn,
         "pages": cr.get("page", ""),
         "publisher": cr.get("publisher", ""),
         "ISSN": (cr.get("ISSN") or [""])[0],
+        # Zotero keeps several ISBNs (print, electronic) in one field.
+        "ISBN": " ".join(cr.get("ISBN") or []),
+        "place": cr.get("publisher-location", ""),
     }
 
     # A chapter's container is bookTitle and a conference paper's is
     # proceedingsTitle; neither template has publicationTitle.
-    container = (cr.get("container-title") or [""])[0]
+    titles = [t for t in (cr.get("container-title") or []) if t]
+    container = titles[0] if titles else ""
+    # A chapter or proceedings paper in a book series: CrossRef lists the
+    # series first and the book last (Springer: ["Lecture Notes in Computer
+    # Science", "Medical Image Computing and Computer-Assisted Intervention -
+    # MICCAI 2015"] for U-Net, 10.1007/978-3-319-24574-4_28),
+    # and the ISSN is the series'. Taking the first title filed the series
+    # as the book. Without an ISSN two titles are read as variants of one
+    # name, and the first stays.
+    if zot_type in ("bookSection", "conferencePaper") and len(titles) > 1 and cr.get("ISSN"):
+        container = titles[-1]
+        field_map["series"] = titles[0]
     container_field = _citation_import._pick_container_field(zot_type, item_data)
     if container and container_field:
         field_map[container_field] = container

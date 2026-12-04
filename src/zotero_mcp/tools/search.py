@@ -358,6 +358,27 @@ def _search_with_variants(zot, query: str, qmode: str, limit: int,
             f"[SEARCH] variant='{variant}' qmode={qmode}: {pages} page(s), {kept} kept, in {elapsed:.2f}s"
         )
 
+    # A word inside a PDF comes back as the matching attachment, which the
+    # default itemType '-attachment' filters out: fetch those hits separately
+    # and keep their parents, while the limit has room for them.
+    if qmode == "everything" and item_type != "attachment":
+        for variant in variants:
+            room = limit - len(all_items)  # notes count here: 'everything' keeps them
+            if room <= 0:
+                break
+            if cascade_start is not None and cascade_timeout is not None:
+                if _time.monotonic() - cascade_start > cascade_timeout:
+                    break
+            try:
+                parents = _helpers.fulltext_hit_parents(zot, variant, item_type, tag, room, seen_keys)
+            except Exception as e:
+                _search_logger.debug(f"[SEARCH] full-text hits for variant='{variant}' failed: {e}")
+                failure = e
+                continue
+            for item in parents:
+                seen_keys.add(item["key"])
+                all_items.append(item)
+
     results = _exclude_note_content_matches(all_items, qmode)
     if failure is not None and not results:
         # A failed request is not an empty result: reporting "no items" here

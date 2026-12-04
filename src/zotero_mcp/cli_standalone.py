@@ -242,7 +242,8 @@ def _keys_from_markdown(markdown: str) -> list[str]:
     return keys
 
 
-def _fetch_projected(backend, keys: list[str], detail: str = "summary") -> list[dict]:
+def _fetch_projected(backend, keys: list[str], detail: str = "summary",
+                     *, with_library: bool = False) -> list[dict]:
     """Fetch *keys* and project them, preserving the order they were given in.
 
     Order carries meaning -- relevance for a search, recency for `get recent`
@@ -250,6 +251,10 @@ def _fetch_projected(backend, keys: list[str], detail: str = "summary") -> list[
     returns. Keys the fetch does not return (deleted between the two calls,
     or not visible here) are dropped rather than faked. Batching is the
     backend's business now, so there is no chunk loop left here.
+
+    ``with_library`` adds each record's source library as ``library``
+    (``id``, ``type``, ``name``), for results that span libraries; the
+    markdown output names it on a ``**Library:**`` line in the same case.
     """
     if not keys:
         return []
@@ -257,7 +262,18 @@ def _fetch_projected(backend, keys: list[str], detail: str = "summary") -> list[
         found = backend.get_items(keys)
     except Exception:
         found = {}
-    return [_cli_json.project_item(found[k], detail) for k in keys if k in found]
+    projected = []
+    for key in keys:
+        if key not in found:
+            continue
+        entry = _cli_json.project_item(found[key], detail)
+        library = found[key].get("library")
+        if with_library and isinstance(library, dict):
+            entry["library"] = {
+                field: library[field] for field in ("id", "type", "name") if field in library
+            }
+        projected.append(entry)
+    return projected
 
 
 def _read_backend():
@@ -272,6 +288,28 @@ def _read_backend():
     from zotero_mcp import library as _library
 
     return _library.get_library_backend()
+
+
+def _all_libraries_backend():
+    """A read backend over every library, for `search --all-libraries`.
+
+    The search itself runs across libraries, but `_read_backend` is scoped
+    to the active one, so fetching the matched keys through it dropped every
+    hit from another library and JSON reported fewer items than markdown.
+    Global search needs the SQLite backend, so without a readable database
+    this falls back to `_read_backend`, whose scope matches the error or
+    empty result the search will already have returned.
+
+    Item keys are unique only within a library, so two libraries holding the
+    same key would collapse to one record here; `_keys_from_markdown` already
+    collapses them the same way.
+    """
+    from zotero_mcp import library as _library
+
+    reader = _library._sqlite_reader()
+    if reader is None:
+        return _read_backend()
+    return _library.SqliteBackend(reader, None)
 
 
 # ---------------------------------------------------------------------------
@@ -355,8 +393,11 @@ def cmd_search(args):
 
     if _json_mode(args):
         keys = _keys_from_markdown(result)
-        items = _fetch_projected(_read_backend(), keys,
-                                 getattr(args, "detail", "summary"))
+        all_libraries = getattr(args, "all_libraries", False)
+        backend = _all_libraries_backend() if all_libraries else _read_backend()
+        items = _fetch_projected(backend, keys,
+                                 getattr(args, "detail", "summary"),
+                                 with_library=all_libraries)
         _out(args, "search", data={
             "query": args.query, "mode": args.mode,
             "count": len(items), "items": items,
@@ -2089,7 +2130,7 @@ def build_parser() -> argparse.ArgumentParser:
     out_p.add_argument("item_key")
 
     # read -- page ranges out of an item's PDF
-    rd_p = sub.add_parser("read", help="Read a page range from an item's PDF")
+    rd_p = sub.add_parser("read", help="Read a page range from an item's PDF, or a Markdown or text attachment by its key (pages = blocks of 50 lines)")
     rd_p.add_argument("item_key")
     rd_p.add_argument("--start-page", type=int, default=None,
                       help="First page (required unless --find is given)")

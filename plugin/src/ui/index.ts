@@ -96,7 +96,7 @@ class Panel {
 
     this.handle = {
       dispose: () => this.dispose(),
-      focusComposer: () => { this.show("chat"); this.composer.focus(); },
+      focusComposer: () => { if (this.view !== "welcome") this.show("chat"); if (this.view === "chat") this.composer.focus(); },
       runPrompt: (slot) => this.runPinned(slot),
     };
   }
@@ -215,7 +215,7 @@ class Panel {
     this.activeView = screen;
     this.viewEl.append(screen.el);
     this.activeView.refresh?.();
-    (this.viewEl.querySelector(".vw__head button, .wcard--on") as HTMLElement | null)?.focus();
+    (this.viewEl.querySelector(".vw__head button, .wcard--on") as HTMLElement | null)?.focus({ preventScroll: true });
     if (at) this.viewEl.querySelector(at)?.scrollIntoView({ block: "start" });
   }
 

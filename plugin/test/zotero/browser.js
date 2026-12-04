@@ -7,7 +7,12 @@ async function main({ plugin, win, Services, waitFor, log }) {
     res.setHeader("Content-Type", "text/html; charset=utf-8", false);
     res.write("<!doctype html>" + body);
   };
-  site.registerPathHandler("/", html('<title>Publisher fixture</title><p>Guest article &#26085;&#26412;&#35486;</p><a href="/login?state=remove-me#secret">Sign in</a>'));
+  site.registerPathHandler("/", html(
+    '<title>Publisher fixture</title><p>Guest article &#26085;&#26412;&#35486;</p>' +
+    '<nav style="visibility:hidden"><a href="/collapsed">Collapsed menu</a></nav>' +
+    '<a href="/login?state=remove-me#secret">Sign in</a>' +
+    '<a style="opacity:0" href="/transparent">Transparent link</a>'
+  ));
   site.registerPathHandler("/login", html('<a style="display:block;padding:20px" href="/signed-in">Sign in to fixture</a><input type="password" value="fixture-password">'));
   site.registerPathHandler("/signed-in", (_req, res) => {
     res.setStatusLine("1.1", 302, "Found");
@@ -77,7 +82,9 @@ async function main({ plugin, win, Services, waitFor, log }) {
     expect(connection.init.result?.protocolVersion === "2025-11-25" && connection.initialized === 202 && connection.tools?.length === 4, "MCP handshake failed");
     expect(connection.untrusted === 403 && connection.anonymous === 403, "Loopback endpoint accepted an untrusted request");
     expect(blocked.error?.includes("HTTP") && opened.status === "navigating", "URL validation or navigation failed: " + JSON.stringify([blocked, opened]));
-    expect(page.text?.includes("Guest article 日本語") && page.links[0].url === base + "/login", "Rendered page or redacted link missing: " + JSON.stringify(page));
+    expect(page.text?.includes("Guest article 日本語"), "Rendered text missing: " + JSON.stringify(page));
+    expect(page.links?.length === 1 && page.links[0].index === 1 && page.links[0].url === base + "/login",
+      "Expected only the visible sign-in link at index 1: " + JSON.stringify(page.links));
     const browserWindow = window();
     const browser = browserWindow.document.querySelector("browser");
     const contextId = browser.browsingContext.originAttributes.userContextId;
