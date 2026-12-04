@@ -55,9 +55,13 @@ async function main(ctx) {
   modelBtn.click();
   await ctx.waitFor(() => $(".mdd .eff__track"), "the dropdown rendered its effort slider (not stuck on Loading)");
   // The four built-in agents plus the user-configured one (#813).
-  // One Agent row names the current agent; it opens the list of all of them (those not set up folded, still listed).
+  // One Agent row at the bottom names the current agent; it opens the list of all of them above itself (those not set
+  // up folded, still listed) and does not move.
   check($(".mdd__cur .mdd__an")?.textContent === "Claude Code" && $(".mdd__cur").getAttribute("aria-expanded") === "false", "the Agent row names Claude Code: " + $(".mdd__cur")?.textContent);
+  const rowTop = $(".mdd__cur").getBoundingClientRect().top;
+  check($(".mdd").getBoundingClientRect().bottom - $(".mdd__cur").getBoundingClientRect().bottom < 2, "the Agent row is the dropdown's last part");
   $(".mdd__cur").click();
+  check(Math.abs($(".mdd__cur").getBoundingClientRect().top - rowTop) < 1, "opening the list leaves the row in place");
   check($$(".mdd__agent").length === 5 && $$(".mdd__agent").some((a) => a.dataset.id === "custom") && $('.mdd__agent[aria-checked="true"]')?.dataset.id === "claude-code", "the five agents, Claude Code chosen: " + $$(".mdd__agent").map((a) => a.dataset.id).join(","));
   $(".mdd__cur").click();
   check(!$(".mdd__alist") && !$(".mdd__body").hidden, "the row closes the list again, the models back");

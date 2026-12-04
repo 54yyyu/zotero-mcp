@@ -56,8 +56,6 @@ export class Pickers {
   /** The agent list is open (the models hide meanwhile); its fold of agents not set up is open. */
   private listing = false;
   private offOpen = false;
-  /** The dropdown's height when the agent list opened: it keeps it, so the Agent row stays under the pointer. */
-  private tall = 0;
 
   constructor(host: HTMLElement, opts: PickerOpts) {
     this.host = host;
@@ -121,7 +119,7 @@ export class Pickers {
     const max = `${Math.max(120, Math.min(440, anchor.getBoundingClientRect().top - 12))}px`;
     menu.style.maxHeight = max;
     // A searchable list takes the full height, so the field never moves while the matches change under it.
-    menu.style.height = this.query ? max : this.listing ? `${Math.max(240, this.tall)}px` : "";
+    menu.style.height = this.query ? max : "";
     if (anchor === this.buttons.model) menu.style.left = `${Math.max(0, Math.min(anchor.offsetLeft, this.host.clientWidth - menu.offsetWidth))}px`;
   }
 
@@ -135,7 +133,8 @@ export class Pickers {
     this.agentsEl = h("div.mdd__ag");
     this.noteEl = h("div.mdd__note", { hidden: true, role: "status" });
     this.bodyEl = h("div.mdd__body");
-    menu.append(this.agentsEl, this.noteEl, this.bodyEl);
+    // The Agent row goes last, next to the button: the dropdown grows upward, so opening the list never moves the row.
+    menu.append(this.bodyEl, this.agentsEl);
     menu.addEventListener("keydown", (e) => this.keyModel(e as KeyboardEvent));
     this.paintAgents();
     await this.fill(true);
@@ -156,6 +155,8 @@ export class Pickers {
     const st = (a?: AgentChoice) => (a?.available === undefined ? "" : a.available ? "ok" : "bad");
     const status = (a?: AgentChoice) => (a?.available === undefined ? "" : t(a.available ? "welcome.ready" : "welcome.notSetUp"));
     const tip = (a: AgentChoice) => (a.available === false ? t("health.notReady", { agent: a.label, reason: a.reason ?? t("health.notFound") }) : a.label);
+    // A status in words where it matters (not set up); "Ready" is there for screen readers only.
+    const stat = (a?: AgentChoice) => h(a?.available === false ? "span.mdd__st" : "span.sr", null, status(a));
     const dot = () => h("span.mdd__dot", { "aria-hidden": "true" });
     const item = (a: AgentChoice) => {
       const on = a.id === c.backend;
@@ -163,26 +164,27 @@ export class Pickers {
         type: "button", role: "radio", "aria-checked": String(on), tabindex: on ? "0" : "-1", title: tip(a),
         dataset: { id: a.id, state: st(a), stop: "" },
         onclick: () => this.chooseAgent(a),
-      }, h("span.menu__check", null, on ? icon("check") : null), dot(), h("span.mdd__an", null, a.label), h("span.mdd__st", null, status(a)));
+      }, h("span.menu__check", null, on ? icon("check") : null), dot(), h("span.mdd__an", null, a.label), stat(a));
     };
     const open = this.listing;
     if (this.bodyEl) this.bodyEl.hidden = open;
     el.classList.toggle("mdd__ag--open", open);
+    // Top to bottom: the open list, a question or a reason, the row.
     setKids(el,
-      h("button.mdd__cur", { type: "button", "aria-expanded": String(open), "aria-controls": "zmc-agents", title: cur && tip(cur), dataset: { id: ":row", state: st(cur), stop: "" }, onclick: () => this.expand(!this.listing) },
-        h("span.mdd__el", null, t("common.agent")), dot(), h("span.mdd__an", null, cur?.label ?? c.backend), h("span.sr", null, status(cur)), h("span.mdd__chev", null, icon("chevDown"))),
       open ? h("div.mdd__alist", { id: "zmc-agents" },
         h("div", { role: "radiogroup", "aria-label": t("common.agent") }, g.builtin.map(item), g.heading ? h("div.mdd__h", null, t("pick.customAgents")) : null, g.custom.map(item)),
         g.off.length ? [
           more(t("welcome.notSetUp"), g.off.length, () => { this.offOpen = !this.offOpen; this.paintAgents(); this.place(); if (this.offOpen) el.querySelector("#zmc-off")?.scrollIntoView?.({ block: "nearest" }); }, { role: "button", "aria-expanded": String(this.offOpen), "aria-controls": "zmc-off", "data-id": ":off" }),
           h("div", { id: "zmc-off", role: "radiogroup", "aria-label": t("welcome.notSetUp"), hidden: !this.offOpen }, g.off.map(item)),
-        ] : null) : null);
+        ] : null) : null,
+      this.noteEl,
+      h("button.mdd__cur", { type: "button", "aria-expanded": String(open), "aria-controls": "zmc-agents", title: cur && tip(cur), dataset: { id: ":row", state: st(cur), stop: "" }, onclick: () => this.expand(!this.listing) },
+        h("span.mdd__el", null, t("common.agent")), dot(), h("span.mdd__an", null, cur?.label ?? c.backend), stat(cur), h("span.mdd__chev", null, icon("chevDown"))));
     if (had) (el.querySelector(`[data-id="${had}"]`) as HTMLElement | null)?.focus();
   }
 
   /** Open or close the agent list; the focus goes to the current agent, or back to the row. */
   private expand(open: boolean): void {
-    if (open && !this.listing) this.tall = this.menu?.offsetHeight ?? 0;
     this.listing = open;
     this.offOpen &&= open;
     this.paintAgents();
@@ -202,7 +204,7 @@ export class Pickers {
   }
 
   /** The agent's row in the open list, else the Agent row. */
-  private focusAgent(id: string): void { ((this.agentsEl?.querySelector(`[data-id="${id}"]`) ?? this.agentsEl?.firstChild) as HTMLElement | null)?.focus(); }
+  private focusAgent(id: string): void { ((this.agentsEl?.querySelector(`[data-id="${id}"]`) ?? this.agentsEl?.lastChild) as HTMLElement | null)?.focus(); }
 
   /** Another agent: at once on an empty chat; a chat with messages is never cut without asking. */
   private chooseAgent(a: AgentChoice): void {

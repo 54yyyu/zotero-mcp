@@ -244,9 +244,9 @@ const BASE = `
 .zmc :is(.mdd__body, .mdd__mods) { display: flex; flex-direction: column; min-height: 0; flex: 0 1 auto; }
 .zmc :is(.mdd__body:has(.mdd__mods--long), .mdd__mods--long) { flex: 1 1 auto; }
 /* the agent: one row (Agent, the current one's dot and name, a chevron) that opens the list of agents in place of the models */
-.zmc .mdd__ag { flex: none; display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid var(--rule); }
-.zmc .mdd__ag--open { flex: 1 1 auto; border: 0; }
-.zmc .mdd__cur { flex: none; display: flex; align-items: center; gap: var(--s2); height: 36px; padding: 0 var(--s3); border: 0; background: none; color: var(--ink); transition: background var(--ease); }
+.zmc .mdd__ag { flex: none; display: flex; flex-direction: column; min-height: 0; }
+.zmc .mdd__ag--open { flex: 0 1 auto; }
+.zmc .mdd__cur { flex: none; display: flex; align-items: center; gap: var(--s2); height: 36px; padding: 0 var(--s3); border: 0; border-top: 1px solid var(--rule); background: none; color: var(--ink); transition: background var(--ease); }
 .zmc .mdd__cur > .mdd__dot { margin-left: auto; }
 .zmc .mdd__alist { min-height: 0; padding: var(--s1); overflow-y: auto; overscroll-behavior: contain; }
 .zmc .menu__item.mdd__agent { align-items: center; }
@@ -255,7 +255,7 @@ const BASE = `
 .zmc .mdd__dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-faint); opacity: 0.6; }
 .zmc [data-state="ok"] > .mdd__dot { background: var(--ok); opacity: 1; }
 .zmc [data-state="bad"] > .mdd__dot { background: var(--danger); opacity: 0.8; }
-.zmc .mdd__note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin: var(--s1) var(--s2) 0; padding: var(--s2) var(--s2) var(--s2) var(--s3); border-radius: var(--r1); background: var(--tint-hover); font-size: var(--fs-2); line-height: 1.4; }
+.zmc .mdd__note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin: var(--s1) var(--s2); padding: var(--s2) var(--s2) var(--s2) var(--s3); border-radius: var(--r1); background: var(--tint-hover); font-size: var(--fs-2); line-height: 1.4; }
 .zmc .mdd__q { flex: 1 1 10rem; }
 .zmc .mdd__acts { display: flex; gap: var(--s1); margin-left: auto; }
 .zmc .mdd__body > .menu__note { padding: var(--s3); }
@@ -277,7 +277,7 @@ const BASE = `
 .zmc .mdd__tag { flex: none; align-self: center; margin-left: auto; padding: 0 6px; border: 1px solid var(--rule); border-radius: var(--pill); font-size: var(--fs-1); line-height: 16px; color: var(--ink-muted); }
 .zmc .menu__item.mdd__more { align-items: center; color: var(--ink-muted); }
 .zmc .mdd__chev { flex: none; display: grid; width: 14px; color: var(--ink-faint); transition: transform var(--ease); } .zmc .mdd__chev svg { width: 14px; height: 14px; }
-.zmc :is(.mdd__more, .mdd__cur)[aria-expanded="true"] .mdd__chev { transform: rotate(180deg); }
+.zmc :is(.mdd__more[aria-expanded="true"], .mdd__cur:not([aria-expanded="true"])) .mdd__chev { transform: rotate(180deg); }
 .zmc .mdd__more .menu__tx { flex: 1; }
 .zmc .mdd__n { font-size: var(--fs-1); color: var(--ink-faint); font-variant-numeric: tabular-nums; }
 /* the effort row: Effort, a stepped track (the stops spread edge to edge), the level; Recommended and the level's line below */
