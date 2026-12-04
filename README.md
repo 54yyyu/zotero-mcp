@@ -140,7 +140,7 @@ The base install covers search, reading, annotations, and writes. Heavier featur
 
 | Extra | What it adds | Install command |
 |-------|-------------|-----------------|
-| `semantic` | Semantic search via ChromaDB, sentence-transformers, OpenAI/Gemini embeddings | `pip install "zotero-mcp-server[semantic]"` |
+| `semantic` | Semantic search via ChromaDB, sentence-transformers, OpenAI/Gemini embeddings; PyMuPDF, to read scanned PDFs' OCR layers | `pip install "zotero-mcp-server[semantic]"` |
 | `pdf` | PDF outlines, page layout and page images (PyMuPDF), EPUB annotations | `pip install "zotero-mcp-server[pdf]"` |
 | `scite` | [Scite](https://scite.ai) citation tallies and retraction alerts (no account needed) | `pip install "zotero-mcp-server[scite]"` |
 | `all` | Everything above | `pip install "zotero-mcp-server[all]"` |
