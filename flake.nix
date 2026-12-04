@@ -46,16 +46,16 @@
           # Not in nixpkgs: Rust extension, built from the sdist with maturin.
           pdf-inspector = py.buildPythonPackage rec {
             pname = "pdf-inspector";
-            version = "0.2.6";
+            version = "1.27.1";
             pyproject = true;
             src = py.fetchPypi {
               pname = "pdf_inspector";
               inherit version;
-              hash = "sha256-W7OH85v3qTsCtJGItnC5eY+MzH5Y9o7uWIOlEqoFzrI=";
+              hash = "sha256-oCnvN5GcNFewWFmgkChmjFVWIn7vjeydA9rsV7zotCQ=";
             };
             cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
               inherit pname version src;
-              hash = "sha256-/PTqpmL2JdnK/Ejo3IAK/DqTSVrA9zTmFnmRPoc4tLc=";
+              hash = "sha256-XXXCEYUCw8UxJRwQ+I7zHY4ODWcXVMWBdmYEqwS02ds=";
             };
             nativeBuildInputs = with pkgs.rustPlatform; [
               cargoSetupHook
