@@ -20,7 +20,7 @@ def test_a_pdf_fingerprint_names_the_parser_its_backends_the_revision_and_the_ca
     monkeypatch.setattr(extract, "_dist_version", lambda name: {"pdf-inspector": "9.9.9"}.get(name, "none"))
     monkeypatch.setattr(extract, "_pymupdf_version", lambda: "1.26.0")
     assert extract.extraction_fingerprint("a/b.PDF", pdf_max_pages=25) == (
-        f"pdf;pdf-inspector=9.9.9;pymupdf=1.26.0;extract={extract.EXTRACT_REVISION};maxpages=25"
+        f"pdf;pdf-inspector=9.9.9;pymupdf=1.26.0;extract={extract.EXTRACT_REVISION['pdf']};maxpages=25"
     )
 
 
@@ -62,3 +62,10 @@ def test_the_kind_is_the_one_extract_file_dispatches_on(tmp_path, monkeypatch):
     for name in ("a.pdf", "b.XHTML", "c.md"):
         extract.extract_file(tmp_path / name)
         assert extract.extraction_fingerprint(name, pdf_max_pages=1).split(";")[0] == seen[-1]
+
+
+def test_a_revision_bump_for_one_kind_leaves_the_others_alone(monkeypatch):
+    before = [extract.extraction_fingerprint(p, pdf_max_pages=50) for p in ("x.pdf", "x.htm", "x.txt")]
+    monkeypatch.setitem(extract.EXTRACT_REVISION, "html", extract.EXTRACT_REVISION["html"] + 1)
+    after = [extract.extraction_fingerprint(p, pdf_max_pages=50) for p in ("x.pdf", "x.htm", "x.txt")]
+    assert [b == a for b, a in zip(before, after)] == [True, False, True]

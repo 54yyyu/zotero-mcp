@@ -1519,11 +1519,18 @@ def main():
             print(f"Should update: {status.get('should_update', False)}")
             for library, held in sorted((update_config.get("files_held") or {}).items()):
                 extra, standalone = int(held.get("extra", 0)), int(held.get("standalone", 0))
+                where = "" if library == "0" else f" (group library {library})"
                 if extra or standalone:
-                    where = "" if library == "0" else f" (group library {library})"
                     print(
                         f"Files waiting for an explicit `zotero-mcp update-db`{where}: "
                         f"{extra} more file(s) of items with several, {standalone} standalone"
+                    )
+                changed, unknown = int(held.get("reread_changed", 0)), int(held.get("reread_unknown", 0))
+                if changed or unknown:
+                    print(
+                        f"Files to read again with the current text extractor{where}: "
+                        f"{changed} read by another version, {unknown} by an unknown one; "
+                        "run `zotero-mcp update-db --fulltext`"
                     )
             print("\nConfiguration:")
             _print_semantic_config(status, config_path, "- ")
