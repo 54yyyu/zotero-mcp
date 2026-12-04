@@ -2939,14 +2939,20 @@ class ZoteroSemanticSearch:
             # A forced rebuild tries every file again.
             if failed_at == marker:
                 skipped_failed.append(label or target.key)
-                if not current and target.key not in current_keys:
-                    # A record of an older version of the file is stale.
+                if not current and target.key not in current_keys and not self._same_bytes(target, stored):
+                    # A record of an older version of the file is stale. One
+                    # with the file's bytes (a touched file whose re-read
+                    # failed) still describes it.
                     desired.discard(target.key)
                 return
-            if failed_at == target.file_stamp != marker and self._automatic_run:
-                # Failed before failures named the parser: a newer one may read
-                # it, at an embedding's cost, so an explicit run tries.
-                self._count_reread_held(False)
+            if (
+                failed_at and self._automatic_run and unit.get("extractor") not in (None, ZOTERO_TEXT)
+                and failed_at.split("|")[0] == target.file_stamp
+            ):
+                # Failed at this stamp under another parser, or before failures
+                # named the parser: this one may read it, at an embedding's
+                # cost, so an explicit run tries.
+                self._count_reread_held("|" in failed_at)
                 return
             planned.append((unit, target))
 
@@ -3108,7 +3114,11 @@ class ZoteroSemanticSearch:
                 text = (result[0] or "") if result else ""
                 # Zotero's cache standing in for a file the parser could not read.
                 fallback = bool(text.strip()) and result[1] == "zotero-cache" and not target.ft_cache
-                if text.strip() and not (fallback and unit.get("_reread")):
+                # Zotero's cache is a fallback for a new or changed file only:
+                # a record that still describes the file keeps its text (a
+                # re-read) or its paid-for levels (a gap fill), and the gap
+                # stays open for the parser.
+                if text.strip() and not (fallback and (unit.get("_reread") or att_key in current_keys)):
                     if fallback:
                         # Not the parser's text: the record claims none, and the
                         # marker keeps the file from being parsed again until
@@ -5339,21 +5349,24 @@ class ZoteroSemanticSearch:
             for unit in part:
                 unit["_reuse_checked"] = True
                 key, value = unit["key"], unit["file_hash"]
+                # Its own record with these bytes, complete or not: the file is
+                # unchanged (a touch, a restored backup).
+                own = source_meta.get(key)
+                own_same = own is not None and own.get("file_hash") == value
+                if own_same and not _provenance_current(unit, own):
+                    # Read by another parser: the re-read rules hold, as for an
+                    # unchanged stamp.
+                    if self._automatic_run:
+                        unit["_held"] = True
+                        self._count_reread_held(bool(own.get("extractor")))
+                        continue
+                    unit["_reread"] = True
                 # Only text the unit's extractor made from these bytes is the
-                # unit's text; its own record made by another parser is not.
+                # unit's text to copy from another file.
                 sources = [k for k in indexed.get(value, ()) if _reusable_for(unit, source_meta.get(k, {}))]
                 # Within a run, a copy needs the same extractor too.
                 run_key = f"{value}|{unit.get('extractor') or ''}"
-                if key in indexed.get(value, ()) and key not in sources:
-                    # Its own record has these bytes, read by another parser:
-                    # the file is unchanged (a touch, a restored backup), so
-                    # the re-read rules hold, as for an unchanged stamp.
-                    if self._automatic_run:
-                        unit["_held"] = True
-                        self._count_reread_held(bool(source_meta.get(key, {}).get("extractor")))
-                        continue
-                    unit["_reread"] = True
-                if key in sources:
+                if own_same and not unit.get("_reread") and key in indexed.get(value, ()):
                     # Its own record has these bytes (and, with passages
                     # wanted, all its passages): only the stamp moved, as when
                     # a backup is restored. Nothing to parse or embed.
@@ -5466,6 +5479,24 @@ class ZoteroSemanticSearch:
             existing |= had
         return copied, unresolved, written, existing
 
+    def _same_bytes(self, target: Any, stored: dict[str, Any] | None) -> bool:
+        """Whether ``stored`` (a record's metadata) has the hash of ``target``'s file as it is now.
+
+        Read from the hash cache, which holds the file's hash at its stamp once
+        a run has hashed it; a file not hashed yet is read. Any error is "no".
+        """
+        from . import file_hash
+
+        recorded = (stored or {}).get("file_hash")
+        if not recorded or target.ft_cache:
+            return False
+        try:
+            return recorded == file_hash.get_file_hash(
+                target.key, target.path, target.file_stamp, config_path=self.config_path
+            )
+        except Exception:
+            return False
+
     def _count_reread_held(self, named: bool) -> None:
         """Count one unchanged file an automatic run left for an explicit one to read again."""
         if self._reread_held is None:
@@ -5525,10 +5556,10 @@ class ZoteroSemanticSearch:
                 with self._chroma_call_lock:
                     if passages:
                         self.chroma_client.update_metadatas(
-                            [i for i, _m in passages], [m for _i, m in passages], strict=True
+                            [i for i, _m in passages], [m for _i, m in passages]
                         )
                     self.chroma_client.update_metadatas(
-                        [i for i, _m in articles], [m for _i, m in articles], strict=True
+                        [i for i, _m in articles], [m for _i, m in articles]
                     )
             except Exception as e:
                 logger.warning(f"Could not update the records of {len(part)} file(s) read again: {e}")
