@@ -38,7 +38,7 @@ dependencies = [
     # we support and no Python dependencies of its own. Pinned exactly while
     # it is pre-1.0 — the extraction output is user-visible. A bump also means
     # the version and hashes in flake.nix.
-    "pdf-inspector==0.2.6",
+    "pdf-inspector==1.27.1",
     # HTML snapshots only.
     "markdownify>=1.2",
     # Markdown note text to Zotero note HTML (note_html.py). Already installed
