@@ -99,10 +99,7 @@ export const LOOK_STYLES = `
 .zmc[data-glass="on"] .seg { background: color-mix(in srgb, var(--ink) 5%, transparent); border-color: var(--glass-line); }
 .zmc[data-glass="on"] .seg__opt--on { background: var(--glass-strong); box-shadow: var(--glass-sheen), 0 1px 3px rgb(0 0 0 / 0.12); }
 .zmc[data-glass="on"][data-theme="dark"] .seg__opt--on { background: rgb(255 255 255 / 0.12); }
-.zmc[data-glass="on"] .mdd__agents { background: color-mix(in srgb, var(--ink) 6%, transparent); }
-.zmc[data-glass="on"] .mdd__agent--on { background: var(--paper-raised); box-shadow: var(--glass-sheen), 0 1px 3px rgb(0 0 0 / 0.12); }
-.zmc[data-glass="on"][data-theme="dark"] .mdd__agent--on { background: rgb(255 255 255 / 0.13); }
-.zmc[data-glass="on"] .mdd__eff { border-top-color: var(--glass-line); }
+.zmc[data-glass="on"] .mdd__eff { border-top-color: var(--glass-line); } .zmc[data-glass="on"] .mdd__ag { border-bottom-color: var(--glass-line); }
 .zmc[data-glass="on"] .mdd__search { background: color-mix(in srgb, var(--ink) 6%, transparent); }
 .zmc[data-glass="on"] .mdd__tag { border-color: var(--glass-line); }
 .zmc[data-glass="on"] .steps { background: color-mix(in srgb, var(--ink) 4%, transparent); }
@@ -115,7 +112,7 @@ export const LOOK_STYLES = `
 .zmc[data-glass="on"] .composer:focus-within { border-color: color-mix(in srgb, var(--ink) 22%, var(--glass-edge)); }
 .zmc[data-glass="on"][data-theme="light"] .composer { border-color: color-mix(in srgb, #ffffff 70%, var(--glass-line)); }
 .zmc[data-glass="on"] :is(.menu, .pop, .jump, .ctip) { background: var(--glass-strong); backdrop-filter: blur(27px) saturate(180%); }
-.zmc[data-glass="on"] :is(.menu__item:hover, .menu__item:focus-visible, .pop__i--on) { background: color-mix(in srgb, var(--accent) 11%, transparent); }
+.zmc[data-glass="on"] :is(.menu__item:hover, .menu__item:focus-visible, .mdd__cur:hover, .mdd__cur:focus-visible, .pop__i--on) { background: color-mix(in srgb, var(--accent) 11%, transparent); }
 @supports not (backdrop-filter: blur(1px)) {
   .zmc[data-glass="on"] .composer::before { background: var(--glass-strong); }
   .zmc[data-glass="on"] :is(.menu, .pop, .jump, .ctip) { background: var(--paper-raised); }

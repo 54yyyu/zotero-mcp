@@ -459,6 +459,7 @@ const ptBR: Catalog = {
   "pick.modelLabel": "Modelo: {model}. Mudar o agente, o modelo ou o esforço",
   "pick.modeLabel": "Modo de permissão: {mode}",
   "pick.ready": "{agent} está pronto",
+  "pick.customAgents": "Agentes personalizados",
   "pick.switchAsk": "Trocar inicia um novo chat com {agent}.",
   "pick.startNew": "Iniciar novo chat",
   "pick.switchFailed": "Não foi possível trocar: {error}",

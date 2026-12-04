@@ -459,6 +459,7 @@ const zhHant: Catalog = {
   "pick.modelLabel": "模型：{model}。變更 AI 代理、模型或推理強度",
   "pick.modeLabel": "權限模式：{mode}",
   "pick.ready": "{agent} 已就緒",
+  "pick.customAgents": "自訂 AI 代理",
   "pick.switchAsk": "切換後會與 {agent} 開始新對話。",
   "pick.startNew": "開始新對話",
   "pick.switchFailed": "無法切換：{error}",

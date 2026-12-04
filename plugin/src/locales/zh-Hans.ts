@@ -459,6 +459,7 @@ const zhHans: Catalog = {
   "pick.modelLabel": "模型：{model}。更改智能体、模型或推理强度",
   "pick.modeLabel": "权限模式：{mode}",
   "pick.ready": "{agent} 已就绪",
+  "pick.customAgents": "自定义智能体",
   "pick.switchAsk": "切换后将与 {agent} 开始新对话。",
   "pick.startNew": "开始新对话",
   "pick.switchFailed": "无法切换：{error}",

@@ -682,40 +682,90 @@ await test("settings saved elsewhere (Zotero's Settings pane) apply to the open 
   assert.equal(await p.locator(".cin").inputValue(), "first\n", "Enter-to-send off reached the composer");
 });
 
-const agentTab = (p, name) => p.locator(".mdd__agent", { hasText: name });
+const agentTab = async (p, name) => {
+  if (await p.locator(".mdd__alist").count() === 0) await p.locator(".mdd__cur").click();
+  return p.locator(".mdd__agent", { hasText: name });
+};
+const choose = async (p, name) => (await agentTab(p, name)).click();
 await test("agent switch: an empty chat switches at once; a chat with messages asks first and is never cut silently", async (p) => {
   await p.locator(".pick--model").click();
   await p.waitForSelector(".mdd .menu__item");
-  assert.deepEqual(await p.locator(".mdd__agent").evaluateAll((els) => els.map((e) => [e.textContent, e.dataset.state, e.getAttribute("aria-checked")])),
-    [["Claude Code", "ok", "true"], ["Codex", "bad", "false"], ["pi", "ok", "false"], ["OpenCode", "ok", "false"], ["Custom", "bad", "false"]], "every agent, with the status detect() gave (Custom unconfigured, #813)");
+  assert.equal(await p.locator(".mdd__cur").innerText().then((t) => t.replace(/\s+/g, " ").trim()), "Agent Claude Code Ready", "one row: the current agent's full name, its status in words");
+  await p.locator(".mdd__cur").click();
+  await p.locator('[data-id=":off"]').click();
+  assert.deepEqual(await p.locator(".mdd__agent").evaluateAll((els) => els.map((e) => [e.querySelector(".mdd__an").textContent, e.dataset.state, e.getAttribute("aria-checked")])),
+    [["Claude Code", "ok", "true"], ["pi", "ok", "false"], ["OpenCode", "ok", "false"], ["Codex", "bad", "false"], ["Custom", "bad", "false"]], "every agent, with the status detect() gave (Custom unconfigured, #813); those not set up last");
   // an agent that is not ready says why and stays unchosen
-  await agentTab(p, "Codex").click();
+  await choose(p, "Codex");
   assert.match(await p.locator(".mdd__note").innerText(), /Codex isn't ready: codex is not installed/);
   assert.equal(await sim(p, () => window.__zmc.host.getSettings().backend), "claude-code");
-  // empty chat: at once, and the dropdown now lists pi's models
-  await agentTab(p, "pi").click();
+  // empty chat: at once, the list folds back to the row, and the dropdown now lists pi's models
+  await choose(p, "pi");
   await p.waitForFunction(() => window.__zmc.host.getSettings().backend === "pi");
   await p.waitForSelector('.mdd [role="menuitemradio"]:has-text("Small and fast")');
   assert.equal(await p.locator(".mdd__note").isVisible(), false);
+  assert.deepEqual([await p.locator(".mdd__alist").count(), await p.locator(".mdd__cur .mdd__an").innerText(), await p.locator(".mdd__cur").getAttribute("aria-expanded")], [0, "pi", "false"]);
   assert.match(await p.locator(".pick--model").innerText(), /Provider default/);
   await p.keyboard.press("Escape");
   // with messages: an inline question; Cancel keeps everything
   await send(p, "hello");
   await done(p);
   await p.locator(".pick--model").click();
-  await agentTab(p, "Claude Code").click();
+  await choose(p, "Claude Code");
   assert.equal(await p.locator(".mdd__note").innerText().then((t) => t.replace(/\s+/g, " ").trim()), "Switching starts a new chat with Claude Code. Start new chat Cancel");
   await p.getByRole("button", { name: "Cancel" }).click();
   assert.equal(await p.locator(".mdd__note").isVisible(), false);
   assert.deepEqual([await sim(p, () => window.__zmc.host.getSettings().backend), await p.locator(".msg").count() > 0], ["pi", true]);
   // Start new chat: the new agent, an empty chat, the dropdown stays open on the new agent's models
-  await agentTab(p, "Claude Code").click();
+  await choose(p, "Claude Code");
   await p.getByRole("button", { name: "Start new chat" }).click();
   await p.waitForFunction(() => window.__zmc.host.getSettings().backend === "claude-code");
   await p.waitForSelector('.mdd [role="menuitemradio"]:has-text("Claude Sonnet")');
   assert.equal(await p.locator(".msg").count(), 0, "a new chat");
-  assert.equal(await agentTab(p, "Claude Code").getAttribute("aria-checked"), "true");
+  assert.equal(await (await agentTab(p, "Claude Code")).getAttribute("aria-checked"), "true");
 });
+
+await test("agent row: the list opens in place of the models, closes again, and the current agent closes it", async (p) => {
+  await p.locator(".pick--model").click();
+  await p.waitForSelector(".mdd .menu__item");
+  const row = p.locator(".mdd__cur");
+  assert.equal(await row.getAttribute("aria-expanded"), "false");
+  assert.equal(await row.getAttribute("title"), "Claude Code", "the full name in the tooltip");
+  await row.click();
+  assert.deepEqual([await row.getAttribute("aria-expanded"), await row.getAttribute("aria-controls"), await p.locator("#zmc-agents").count(), await p.locator(".mdd__body").isVisible()], ["true", "zmc-agents", 1, false], "the models hide while the list is open");
+  assert.equal(await p.getByRole("radio", { name: /^pi Ready$/ }).count(), 1, "the status is part of each agent's name");
+  assert.equal(await p.locator(".mdd__h").count(), 0, "no custom agent ready: no heading");
+  assert.equal(await p.locator('#zmc-off').isVisible(), false, "the agents not set up stay folded");
+  await row.click();
+  assert.deepEqual([await row.getAttribute("aria-expanded"), await p.locator(".mdd__alist").count(), await p.locator(".mdd__body").isVisible()], ["false", 0, true]);
+  await row.click();
+  await p.locator(".mdd__agent", { hasText: "Claude Code" }).click();
+  assert.equal(await p.locator(".mdd__alist").count(), 0, "choosing the current agent just closes the list");
+  assert.equal(await sim(p, () => window.__zmc.host.getSettings().backend), "claude-code");
+});
+
+await test("agent list under load at 300px: 5 built-in and 6 custom agents, full names, a Custom heading, nothing overflows", async (p) => {
+  await p.locator(".pick--model").click();
+  await p.waitForSelector(".mdd .menu__item");
+  assert.deepEqual(await p.evaluate(OVERFLOW), [], "collapsed");
+  const cur = await p.evaluate(() => { const e = window.__zmc.shadow.querySelector(".mdd__cur .mdd__an"); return e.scrollWidth <= e.clientWidth; });
+  assert.equal(cur, true, "the current agent's name is not cut");
+  await p.locator(".mdd__cur").click();
+  await p.locator('[data-id=":off"]').click();
+  assert.deepEqual(await p.evaluate(OVERFLOW), [], "open, with the fold");
+  assert.equal(await p.locator(".mdd__h").innerText(), "Custom agents");
+  const order = await p.locator(".mdd__alist > [role=radiogroup]:first-child > *").evaluateAll((els) => els.map((e) => e.dataset.id ?? `# ${e.textContent}`));
+  assert.deepEqual(order, ["claude-code", "pi", "opencode", "# Custom agents", "custom", "custom-ollama", "custom-gemini", "custom-goose", "custom-qwen", "custom-mistral"]);
+  assert.deepEqual(await p.locator("#zmc-off .mdd__an").allInnerTexts(), ["Codex", "Aider with Sonnet, lab server over SSH"], "the agents not set up, built-in first");
+  assert.equal(await p.locator('[data-id=":off"] .mdd__n').innerText(), "2");
+  const long = await p.locator('[data-id="custom-ollama"] .mdd__an').evaluate((e) => [e.textContent, e.scrollWidth <= e.clientWidth]);
+  assert.deepEqual(long, ["Ollama llama3.3 70b (work GPU)", true], "a long name wraps, never cut");
+  const box = await p.evaluate(() => { const a = window.__zmc.shadow.querySelector(".mdd__alist"); return [a.scrollWidth <= a.clientWidth, a.scrollHeight > a.clientHeight]; });
+  assert.deepEqual(box, [true, true], "the list scrolls down, never sideways");
+  await p.keyboard.press("Escape");
+  await p.keyboard.press("Escape");
+  assert.equal(await p.locator(".mdd").count(), 0, "the second Esc closes the dropdown");
+}, { width: 300, params: { agents: "many" } });
 
 await test("models: the first four in the catalog's order, the rest under More models; the current one always shows", async (p) => {
   await p.locator(".pick--model").click();
@@ -861,10 +911,19 @@ await test("model dropdown: the keyboard opens it, moves through agents, models 
   await p.keyboard.press("ArrowDown");
   assert.equal(await focused(), "Claude Haiku");
   await p.keyboard.press("ArrowUp"); await p.keyboard.press("ArrowUp"); await p.keyboard.press("ArrowUp");
-  assert.equal(await focused(), "claude-code", "up from the first model is the agent row");
-  await p.keyboard.press("ArrowRight");
-  assert.equal(await focused(), "codex", "left and right move between agents without choosing one");
+  assert.equal(await focused(), ":row", "up from the first model is the Agent row");
+  await p.keyboard.press("Enter");
+  assert.equal(await focused(), "claude-code", "Enter opens the agent list on the current agent");
+  await p.keyboard.press("ArrowDown"); await p.keyboard.press("ArrowDown");
+  assert.equal(await focused(), "opencode", "up and down move between agents without choosing one");
   assert.equal(await sim(p, () => window.__zmc.host.getSettings().backend), "claude-code");
+  await p.keyboard.press("ArrowDown");
+  assert.equal(await focused(), "Not set up", "then the fold of agents not set up");
+  await p.keyboard.press(" ");
+  await p.keyboard.press("ArrowDown");
+  assert.equal(await focused(), "codex", "Space opens it; its agents join the walk");
+  await p.keyboard.press("Escape");
+  assert.deepEqual([await focused(), await p.locator(".mdd").count(), await p.locator(".mdd__alist").count()], [":row", 1, 0], "Esc closes the list first, back on the row");
   await p.keyboard.press("ArrowUp");
   assert.equal(await focused(), "slider", "up from the top wraps to the effort slider");
   await p.keyboard.press("ArrowRight");

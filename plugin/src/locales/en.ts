@@ -459,6 +459,7 @@ const en = {
   "pick.modelLabel": "Model: {model}. Change the agent, model or effort",
   "pick.modeLabel": "Permission mode: {mode}",
   "pick.ready": "{agent} is ready",
+  "pick.customAgents": "Custom agents",
   "pick.switchAsk": "Switching starts a new chat with {agent}.",
   "pick.startNew": "Start new chat",
   "pick.switchFailed": "Couldn't switch: {error}",
