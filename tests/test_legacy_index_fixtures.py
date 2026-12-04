@@ -559,9 +559,13 @@ def test_an_explicit_update_writes_only_the_missing_records_not_the_passages(fre
     assert len(StrictEmbedding.seen) == 7 + len(EXTRA_FILES) + len(extra_passages)  # never an old passage
     attachments = {k: after[ARTICLES][k][0] for k in [*fake_zotero.LARGEST.values(), *EXTRA_FILES]}
     assert all(
-        set(m) == {"item_key", "group_id", "date_modified", "file_stamp", "parent_hint", "file_hash"}
+        set(m) == {"item_key", "group_id", "date_modified", "file_stamp", "parent_hint", "file_hash", "extractor"}
         for m in attachments.values()
     )
+    # A file read whole names its parser; a record filled beside passages
+    # kept from the old index says so.
+    assert {k for k, m in attachments.items() if m["extractor"] != "migrated"} == set(EXTRA_FILES)
+    assert all(attachments[k]["extractor"].startswith("pdf;") for k in EXTRA_FILES)
     assert {m["parent_hint"] for m in attachments.values()} == set(fake_zotero.LARGEST)
     # Each file's content hash (#495): distinct files, so none was copied from another.
     assert len({m["file_hash"] for m in attachments.values()}) == len(attachments)

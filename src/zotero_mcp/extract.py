@@ -1404,11 +1404,11 @@ def select_attachment_rows(rows, priority=DEFAULT_ATTACHMENT_PRIORITY) -> list[s
     return select_by_priority(candidates, priority)
 
 
-#: Bump this whenever a change to this module changes the text any file gets.
-#: The semantic index stores it with each record (in
+#: Bump a kind's number whenever a change to this module changes the text files
+#: of that kind get. The semantic index stores it with each record (in
 #: :func:`extraction_fingerprint`) and reads a file again when it differs, so
 #: a fix reaches files that are already indexed.
-EXTRACT_REVISION = 1
+EXTRACT_REVISION = {"pdf": 1, "html": 1, "text": 1}
 
 
 def _extraction_kind(path: str | Path) -> str:
@@ -1448,7 +1448,7 @@ def extraction_fingerprint(path: str | Path, *, pdf_max_pages: int | None) -> st
     """What decides the text :func:`extract_file` gives for ``path``, as one string.
 
     The parser kind, the versions of the libraries that parser uses, this
-    module's :data:`EXTRACT_REVISION` and, for PDFs, the page cap. Two reads
+    module's :data:`EXTRACT_REVISION` for the kind and, for PDFs, the page cap. Two reads
     with the same fingerprint give the same text for the same bytes. Kept per
     kind, so a PDF library upgrade does not touch HTML or text files.
     """
@@ -1456,14 +1456,14 @@ def extraction_fingerprint(path: str | Path, *, pdf_max_pages: int | None) -> st
     if kind == "pdf":
         return (
             f"pdf;pdf-inspector={_dist_version('pdf-inspector')};pymupdf={_pymupdf_version()};"
-            f"extract={EXTRACT_REVISION};maxpages={pdf_max_pages}"
+            f"extract={EXTRACT_REVISION['pdf']};maxpages={pdf_max_pages}"
         )
     if kind == "html":
         return (
             f"html;markdownify={_dist_version('markdownify')};beautifulsoup4={_dist_version('beautifulsoup4')};"
-            f"extract={EXTRACT_REVISION}"
+            f"extract={EXTRACT_REVISION['html']}"
         )
-    return f"text;extract={EXTRACT_REVISION}"
+    return f"text;extract={EXTRACT_REVISION['text']}"
 
 
 def extract_file(

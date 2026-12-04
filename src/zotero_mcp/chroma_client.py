@@ -1052,14 +1052,14 @@ class ChromaClient:
                 metadatas = result.get("metadatas") or [{} for _ in ids]
                 yield ids, metadatas
 
-    def update_metadatas(self, ids: list[str], metadatas: list[dict[str, Any]]) -> None:
+    def update_metadatas(self, ids: list[str], metadatas: list[dict[str, Any]], *, strict: bool = False) -> None:
         """Metadata-only update for existing documents; never re-embeds.
 
         Callers must pass complete metadata dicts: chromadb 1.5.x merges
         the given keys into existing metadata, while other versions have
         replaced the whole dict — full dicts behave identically under both.
         Split under the backend's max batch size like ``upsert_documents``
-        (#369).
+        (#369). A failure is logged, or raised with ``strict``.
         """
         if not ids:
             return
@@ -1073,6 +1073,8 @@ class ChromaClient:
             logger.info(f"Updated metadata for {len(ids)} documents")
         except Exception as e:
             logger.error(f"Error updating document metadata: {e}")
+            if strict:
+                raise
             raise
 
 

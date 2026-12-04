@@ -133,16 +133,26 @@ def _truncated_record(world):
 def test_an_explicit_update_re_extracts_a_truncated_record_whose_file_is_back(world):
     _truncated_record(world)
 
-    assert _embeds(world, _reader(_file()), automatic=True) == 0, "an automatic run does nothing"
+    whole = {ATT: ("the whole text of the file, longer than the cut-short cache", "pdf")}
+    assert _embeds(world, _reader(_file(), texts=whole), automatic=True) == 0, "an automatic run does nothing"
     assert world.stored(NAME)[ATT][0]["text_truncated"] is True
 
-    assert _embeds(world, _reader(_file())) > 0
+    assert _embeds(world, _reader(_file(), texts=whole)) > 0
     stored = world.stored(NAME)[ATT][0]
     assert stored["file_stamp"] == "111:100"
     assert not stored.get("text_truncated")
     assert read_index_layout(world.directory, NAME)["truncated_text_records"] == 0
 
-    assert _embeds(world, _reader(_file())) == 0, "once only"
+    assert _embeds(world, _reader(_file(), texts=whole)) == 0, "once only"
+
+
+def test_a_truncated_record_whose_file_gives_the_same_text_is_not_embedded_again(world):
+    _truncated_record(world)
+
+    assert _embeds(world, _reader(_file())) == 0, "same text: metadata only"
+    stored = world.stored(NAME)[ATT][0]
+    assert stored["file_stamp"] == "111:100"
+    assert not stored.get("text_truncated")
 
 
 def test_a_truncated_record_whose_file_is_still_missing_is_left_alone(world):
