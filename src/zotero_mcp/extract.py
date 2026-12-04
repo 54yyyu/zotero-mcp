@@ -650,7 +650,10 @@ class _InspectorPage:
             if previous and previous[0] is visible and (item.text, item.x, item.y) == (
                 previous[1].text, previous[1].x, previous[1].y
             ):
-                continue  # one string drawn twice in place in one layer (fill and stroke for a bold look)
+                # One string drawn twice in place in one layer (fill and stroke
+                # for a bold look). Only the last item is compared, so a copy
+                # in the other layer drawn in between leaves both visible draws.
+                continue
             lines = self._lines[visible]
             size = max(item.font_size, previous[1].font_size, 1) if previous else 1
             new_line = (

@@ -1152,6 +1152,7 @@ def test_a_stamp_on_a_scan_keeps_the_page_flagged_for_ocr(tmp_path, monkeypatch,
         _without_pymupdf(monkeypatch)
     doc = extract_pdf(path)
     assert doc.needs_ocr == (0,)
+    assert "downloaded" in doc.text  # the words are kept; only the flag stays
 
 
 @pytest.mark.parametrize("with_pymupdf", [True, False])
