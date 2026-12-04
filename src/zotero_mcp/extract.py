@@ -20,6 +20,7 @@ assemble page-joined text anywhere else.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import re
@@ -1403,6 +1404,68 @@ def select_attachment_rows(rows, priority=DEFAULT_ATTACHMENT_PRIORITY) -> list[s
     return select_by_priority(candidates, priority)
 
 
+#: Bump this whenever a change to this module changes the text any file gets.
+#: The semantic index stores it with each record (in
+#: :func:`extraction_fingerprint`) and reads a file again when it differs, so
+#: a fix reaches files that are already indexed.
+EXTRACT_REVISION = 1
+
+
+def _extraction_kind(path: str | Path) -> str:
+    """``"pdf"``, ``"html"`` or ``"text"``: which parser :func:`extract_file` runs for ``path``."""
+    suffix = Path(path).suffix.lower()
+    if suffix == ".pdf":
+        return "pdf"
+    if suffix in _HTML_SUFFIXES:
+        return "html"
+    return "text"
+
+
+@functools.cache
+def _dist_version(name: str) -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version(name)
+    except PackageNotFoundError:
+        return "none"
+
+
+@functools.lru_cache(maxsize=1)
+def _pymupdf_version() -> str:
+    """PyMuPDF's version if it imports (as the PDF path imports it), else ``"none"``."""
+    try:
+        import pymupdf
+    except ImportError:
+        try:
+            import fitz as pymupdf  # PyMuPDF 1.24.2
+        except ImportError:
+            return "none"
+    return str(getattr(pymupdf, "VersionBind", None) or _dist_version("pymupdf"))
+
+
+def extraction_fingerprint(path: str | Path, *, pdf_max_pages: int | None) -> str:
+    """What decides the text :func:`extract_file` gives for ``path``, as one string.
+
+    The parser kind, the versions of the libraries that parser uses, this
+    module's :data:`EXTRACT_REVISION` and, for PDFs, the page cap. Two reads
+    with the same fingerprint give the same text for the same bytes. Kept per
+    kind, so a PDF library upgrade does not touch HTML or text files.
+    """
+    kind = _extraction_kind(path)
+    if kind == "pdf":
+        return (
+            f"pdf;pdf-inspector={_dist_version('pdf-inspector')};pymupdf={_pymupdf_version()};"
+            f"extract={EXTRACT_REVISION};maxpages={pdf_max_pages}"
+        )
+    if kind == "html":
+        return (
+            f"html;markdownify={_dist_version('markdownify')};beautifulsoup4={_dist_version('beautifulsoup4')};"
+            f"extract={EXTRACT_REVISION}"
+        )
+    return f"text;extract={EXTRACT_REVISION}"
+
+
 def extract_file(
     file_path: str | Path,
     ctype: str | None = None,
@@ -1418,11 +1481,11 @@ def extract_file(
     than abort the batch.
     """
     path = Path(file_path)
-    suffix = path.suffix.lower()
+    kind = _extraction_kind(path)
     try:
-        if suffix == ".pdf":
+        if kind == "pdf":
             return extract_pdf(path, max_pages=max_pages, reuse=reuse)
-        if suffix in _HTML_SUFFIXES:
+        if kind == "html":
             return extract_html(path)
         return extract_text_file(path)
     except Exception as exc:

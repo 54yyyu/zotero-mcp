@@ -221,7 +221,7 @@ def test_ft_cache_fallback_reads_the_chosen_attachments_own_cache(tmp_path, conf
         "CHOSENBB",
         st.st_mtime_ns,
         st.st_size,
-        profile=r._cache_profile(),
+        profile=r._cache_profile(chosen_file),
         config_path=config_path,
     )
     assert cached == ("text of CHOSEN", "zotero-cache")
