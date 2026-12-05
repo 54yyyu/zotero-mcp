@@ -2559,6 +2559,11 @@ class ZoteroSemanticSearch:
                             "title": item.title or "",
                             "abstractNote": item.abstract or "",
                             "extra": item.extra or "",
+                            "date": getattr(item, "date", None) or "",
+                            "publicationTitle": getattr(item, "publication_title", None) or "",
+                            "DOI": getattr(item, "doi", None) or "",
+                            "url": getattr(item, "url", None) or "",
+                            "tags": getattr(item, "tags", None) or [],
                             # Include fulltext only when extracted
                             "fulltext": getattr(item, "fulltext", None) or "" if extract_fulltext else "",
                             "fulltextSource": getattr(item, "fulltext_source", None) or "" if extract_fulltext else "",
@@ -2589,7 +2594,7 @@ class ZoteroSemanticSearch:
 
                     # Add notes if available
                     if item.notes:
-                        api_item["data"]["notes"] = item.notes
+                        api_item["data"]["note"] = item.notes
 
                     api_items.append(api_item)
 

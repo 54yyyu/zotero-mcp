@@ -243,8 +243,7 @@ def _build_multilib_db(db_path):
         CREATE TABLE itemTypes (itemTypeID INTEGER PRIMARY KEY, typeName TEXT);
         CREATE TABLE fields (fieldID INTEGER PRIMARY KEY, fieldName TEXT);
         CREATE TABLE itemData (itemID INT, fieldID INT, valueID INT);
-        -- get_items_with_text resolves title per item type through this
-        -- table (#570); empty, since no type here remaps anything.
+        -- get_items_with_text resolves base fields per item type.
         CREATE TABLE baseFieldMappingsCombined (
             itemTypeID INT, baseFieldID INT, fieldID INT,
             PRIMARY KEY (itemTypeID, baseFieldID, fieldID)
@@ -254,6 +253,8 @@ def _build_multilib_db(db_path):
         CREATE TABLE itemCreators (itemID INT, creatorID INT, orderIndex INT);
         CREATE TABLE creators (creatorID INTEGER PRIMARY KEY, firstName TEXT, lastName TEXT);
         CREATE TABLE deletedItems (itemID INTEGER PRIMARY KEY);
+        CREATE TABLE tags (tagID INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE itemTags (itemID INT, tagID INT, type INT);
         """
     )
     conn.execute("INSERT INTO libraries VALUES (1, 'user', 1, 1)")
@@ -292,6 +293,74 @@ def test_local_db_scan_tags_group_id_and_excludes_feeds(monkeypatch, tmp_path):
     assert set(by_key) == {"PERSONAL1", "GROUPITEM1"}, "feed item must be excluded"
     assert by_key["PERSONAL1"]["data"]["group_id"] == 0
     assert by_key["GROUPITEM1"]["data"]["group_id"] == GROUP_ID
+
+
+def test_local_scan_preserves_semantic_metadata_and_note_text(monkeypatch, tmp_path):
+    db_path = tmp_path / "zotero.sqlite"
+    _build_multilib_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            INSERT INTO fields VALUES
+                (1, 'title'), (2, 'date'), (3, 'publicationTitle'),
+                (4, 'proceedingsTitle'), (5, 'DOI'), (6, 'url');
+            INSERT INTO itemTypes VALUES (2, 'conferencePaper'), (3, 'note');
+            UPDATE items SET itemTypeID = 2 WHERE itemID = 1;
+            INSERT INTO baseFieldMappingsCombined VALUES (2, 3, 4);
+            INSERT INTO itemDataValues VALUES
+                (5, '2018-03-00 March 2018'), (6, 'Example Proceedings'),
+                (7, '10.1234/example'), (8, 'https://example.org/paper');
+            INSERT INTO itemData VALUES (1, 2, 5), (1, 4, 6), (1, 5, 7), (1, 6, 8);
+            INSERT INTO tags VALUES (1, 'research'), (2, 'methods');
+            INSERT INTO itemTags VALUES (1, 1, 0), (1, 2, 1);
+            INSERT INTO items (itemID, key, itemTypeID, libraryID) VALUES
+                (5, 'NOTE1', 3, 1), (6, 'TRASHEDNOTE1', 3, 1);
+            INSERT INTO itemNotes VALUES
+                (5, 1, '<p>distinctive note text</p>'),
+                (6, 1, '<p>distinctive trashed note</p>');
+            INSERT INTO deletedItems VALUES (6);
+            """
+        )
+
+    search = _build_search(monkeypatch, _FakeChromaClient(), is_local=True)
+    search.db_path = str(db_path)
+
+    def fail_api_fallback(*args, **kwargs):
+        pytest.fail("Expected items from the local SQLite scan")
+
+    monkeypatch.setattr(search, "_get_items_from_api", fail_api_fallback)
+    items = search._get_items_from_local_db(extract_fulltext=False)
+    by_key = {item["key"]: item for item in items}
+    assert len(items) == 2
+    assert set(by_key) == {"PERSONAL1", "GROUPITEM1"}
+
+    populated = by_key["PERSONAL1"]
+    metadata = search._create_metadata(populated)
+    expected_fields = {
+        "date": "March 2018",
+        "publication": "Example Proceedings",
+        "doi": "10.1234/example",
+        "url": "https://example.org/paper",
+    }
+    assert {field: metadata[field] for field in expected_fields} == expected_fields
+    tags = {"research", "methods"}
+    assert set(metadata["tags"].split()) == tags
+
+    document = search._create_document_text(populated)
+    assert expected_fields["publication"] in document
+    assert tags <= set(document.split())
+    assert document.count("distinctive note text") == 1
+    assert "<p>" not in document and "</p>" not in document
+    assert "distinctive trashed note" not in document
+
+    bare = by_key["GROUPITEM1"]
+    bare_metadata = search._create_metadata(bare)
+    for field in (*expected_fields, "tags"):
+        assert bare_metadata[field] == ""
+    bare_document = search._create_document_text(bare)
+    assert "distinctive note text" not in bare_document
+    assert "distinctive trashed note" not in bare_document
+    assert tags.isdisjoint(bare_document.split())
 
 
 # ---------------------------------------------------------------------------
