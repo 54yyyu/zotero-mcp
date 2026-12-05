@@ -56,6 +56,8 @@ def make_zotero_db(path, *, stored_path):
         (stored_path,),
     )
     conn.execute("CREATE TABLE deletedItems (itemID INTEGER PRIMARY KEY)")
+    conn.execute("CREATE TABLE tags (tagID INTEGER PRIMARY KEY, name TEXT)")
+    conn.execute("CREATE TABLE itemTags (itemID INT, tagID INT, type INT)")
     conn.execute("CREATE TABLE itemData (itemID INT, fieldID INT, valueID INT)")
     # Not needed by the paths this file exercises (an attachment's own title
     # resolves by name, with no mapping lookup), but every fixture that

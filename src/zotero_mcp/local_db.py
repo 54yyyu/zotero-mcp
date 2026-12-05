@@ -20,7 +20,7 @@ import weakref
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -199,6 +199,10 @@ class ZoteroItem:
     extra: str | None = None
     date_added: str | None = None
     date_modified: str | None = None
+    date: str = ""
+    publication_title: str | None = None
+    url: str | None = None
+    tags: list[dict] = field(default_factory=list)
 
     def get_searchable_text(self) -> str:
         """
@@ -2035,13 +2039,18 @@ class LocalZoteroReader:
             abstract_val.value as abstract,
             extra_val.value as extra,
             doi_val.value as doi,
+            date_val.value as date,
+            publication_val.value as publication_title,
+            url_val.value as url,
             -- Notes and creators are each gathered in their own subquery.
             -- Joined side by side they multiplied: an item with 3 notes and
             -- 2 creators listed every creator 3 times and every note twice,
             -- and that text is what the semantic index embeds.
             (SELECT GROUP_CONCAT(note, ' ') FROM (
                 SELECT n.note FROM itemNotes n
-                WHERE n.parentItemID = i.itemID ORDER BY n.itemID
+                WHERE n.parentItemID = i.itemID
+                    AND n.itemID NOT IN (SELECT itemID FROM deletedItems)
+                ORDER BY n.itemID
             )) as notes,
             (SELECT GROUP_CONCAT(name, '; ') FROM (
                 SELECT CASE
@@ -2062,6 +2071,9 @@ class LocalZoteroReader:
             + _plain_field_join("abstract", "abstractNote")
             + _plain_field_join("extra", "extra")
             + _plain_field_join("doi", "DOI")
+            + _base_field_resolved_join("date", "date")
+            + _base_field_resolved_join("publication", "publicationTitle")
+            + _plain_field_join("url", "url")
             + """
         WHERE it.typeName NOT IN ('attachment', 'note', 'annotation')
         AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
@@ -2124,9 +2136,18 @@ class LocalZoteroReader:
                 notes=row['notes'],
                 extra=row['extra'],
                 date_added=row['dateAdded'],
-                date_modified=row['dateModified']
+                date_modified=row['dateModified'],
+                date=_api_date_field(row['date']),
+                publication_title=row['publication_title'],
+                url=row['url'],
             )
             items.append(item)
+
+        for start in range(0, len(items), _ID_CHUNK):
+            batch = items[start:start + _ID_CHUNK]
+            tags_by_item = self._fetch_tags(conn, [item.item_id for item in batch])
+            for item in batch:
+                item.tags = tags_by_item.get(item.item_id, [])
 
         return items
 
