@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A highlight across a page break no longer picks up the end of the running header.** The part on the next page was placed by counting back the length of the rest of the quote from its end, so when the page printed a character fewer than the quote (a ligature lost in OCR, `I` read as `[`) it started that many characters early, inside the header above. It now starts where the rest of the quote lines up with the page.
+
 ## [0.17.5] - 2026-12-02
 
 ### Added
