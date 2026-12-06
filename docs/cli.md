@@ -149,6 +149,7 @@ zotero-cli duplicates find
 zotero-cli outline ABC123
 zotero-cli read ABC123 --find "robustness check"          # ranked pages with short snippets, not whole pages
 zotero-cli read MD_ATTACHMENT --find "robustness check"   # a Markdown or text attachment, by its own key: pages are blocks of 50 lines
+zotero-cli read BOOK --start-page 3                       # an EPUB, or an item with one and no PDF: pages are chapters
 zotero-cli read ABC123 --start-page 42 --end-page 55      # flags garbled math, figures, tables
 zotero-cli read ABC123 --start-page 44 --format image    # PNG page images (up to 10 pages)
 zotero-cli read ABC123 --start-page 44 --format image --rect 0.35,0.49,0.3,0.05   # zoom in

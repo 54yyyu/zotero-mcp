@@ -13,7 +13,8 @@ from zotero_mcp import utils as _utils
 from zotero_mcp._app import mcp
 from zotero_mcp._context import Context, ToolError
 from zotero_mcp.config import load_config
-from zotero_mcp.extract import _read_text, categorize_attachment, extract_pdf, pdf_page_count
+from zotero_mcp.epub_utils import EpubBook
+from zotero_mcp.extract import _read_text, categorize_attachment, extract_epub, extract_pdf, pdf_page_count
 from zotero_mcp.tools import _helpers
 
 _TMPDIR_PREFIX = "zotero_pdf_"
@@ -98,8 +99,9 @@ def _get_pdf_path(item_key: str, ctx: Context) -> tuple[str, str, bool] | None:
     storage, which must be left alone: those paths point into the real
     library, and deleting one takes the user's copy of the PDF with it.
 
-    Raises ``_TextAttachment`` when the key names a Markdown or plain-text
-    attachment, so the item is looked up once for either kind of file.
+    Raises ``_TextAttachment`` when the key names a Markdown, plain-text or
+    EPUB attachment, so the item is looked up once for either kind of file,
+    and when an item in local storage has an EPUB and no PDF.
     """
     item = _library.get_library_backend().get_item(item_key)
     text = _text_attachment(item_key, item)
@@ -107,6 +109,7 @@ def _get_pdf_path(item_key: str, ctx: Context) -> tuple[str, str, bool] | None:
         raise _TextAttachment(item_key, *text)
 
     # Try local storage first (persists on disk — no cleanup needed)
+    book = missing_epub = None
     try:
         from zotero_mcp.local_db import LocalZoteroReader
 
@@ -123,13 +126,29 @@ def _get_pdf_path(item_key: str, ctx: Context) -> tuple[str, str, bool] | None:
 
                 local_item = reader.get_item_by_key(item_key)
                 if local_item:
-                    for att_key, _path, ctype in reader._iter_parent_attachments(local_item.item_id):
+                    attachments = list(reader._iter_parent_attachments(local_item.item_id))
+                    for att_key, _path, ctype in attachments:
                         if ctype == "application/pdf":
                             resolved = reader.resolve_attachment_file(att_key)
                             if resolved:
                                 return str(resolved), local_item.title or item_key, False
+                    # A book often has only an EPUB. An item that also has a PDF, even
+                    # one with no content type or not on disk, still reads the PDF.
+                    if not any(ctype == "application/pdf" or (path or "").lower().endswith(".pdf")
+                               for _key, path, ctype in attachments):
+                        epubs = [key for key, path, ctype in attachments if _is_epub(path or "", ctype)]
+                        found = next(filter(None, map(reader.resolve_attachment_file, epubs)), None)
+                        if found:
+                            book = str(found), local_item.title or item_key
+                        elif epubs:
+                            missing_epub = epubs[0]
     except Exception:
         pass
+    if book:
+        raise _TextAttachment(item_key, *book, epub=True)
+    if missing_epub:
+        raise PdfReadError(f"EPUB attachment {missing_epub} of {item_key} could not be resolved to a file on disk.",
+                           code="attachment_file_missing")
 
     # Fallback: resolve via the multi-source downloader (local -> WebDAV ->
     # Zotero cloud) so WebDAV-backed attachments work, not just cloud storage.
@@ -204,42 +223,50 @@ _IMAGE_HINTS = {
 
 
 class _TextAttachment(PdfReadError):
-    """The key names a Markdown or plain-text attachment, not a PDF.
+    """The key names a Markdown, plain-text or EPUB file, not a PDF.
 
     Raised by ``_get_pdf_path``. Text reads and ``--find`` catch it and read
-    the file in blocks of lines; page images let it surface as ``not_a_pdf``.
+    the file in blocks of lines, or an EPUB by chapter; page images let it
+    surface as ``not_a_pdf``.
     """
 
-    def __init__(self, item_key: str, path: str, title: str):
+    def __init__(self, item_key: str, path: str, title: str, epub: bool = False):
         super().__init__(
+            f"{item_key} is an EPUB: it has no page images. Read it as text." if epub else
             f"{item_key} is a Markdown or text attachment: it has no page images. "
             "Read it as text, or render its parent item's PDF.", code="not_a_pdf")
-        self.path, self.title = path, title
+        self.path, self.title, self.epub = path, title, epub
 
 
-def _text_attachment(item_key: str, item: dict | None) -> tuple[str, str] | None:
-    """``(path, title)`` when ``item`` (from ``backend.get_item``) is a
-    Markdown or plain-text attachment in local mode, else None.
+def _is_epub(name: str, content_type: str | None) -> bool:
+    """Whether an attachment is an EPUB, by its content type or a .epub file name (a linked file may have no type)."""
+    return (content_type or "").lower() == "application/epub+zip" or name.lower().endswith(".epub")
+
+
+def _text_attachment(item_key: str, item: dict | None) -> tuple[str, str, bool] | None:
+    """``(path, title, is_epub)`` when ``item`` (from ``backend.get_item``) is a
+    Markdown, plain-text or EPUB attachment in local mode, else None.
 
     Decided from the item already loaded, so a PDF read opens no extra
-    reader. Only a key that names the attachment itself: a parent item still
-    means its PDF.
+    reader. Only a key that names the attachment itself: a parent item means
+    its PDF, or its EPUB when it has no PDF (``_get_pdf_path``).
     """
     data = (item or {}).get("data") or {}
     if not _utils.is_local_mode() or data.get("itemType") != "attachment":
         return None
     # The API gives a stored file's ``filename`` and a linked file's ``path``.
     name = data.get("filename") or data.get("path") or ""
-    if categorize_attachment(name, data.get("contentType")) not in ("markdown", "text"):
+    epub = _is_epub(name, data.get("contentType"))
+    if not epub and categorize_attachment(name, data.get("contentType")) not in ("markdown", "text"):
         return None
     from zotero_mcp.local_db import LocalZoteroReader
 
     with LocalZoteroReader(db_path=load_config().resolve_zotero_db_path()) as reader:
         resolved = reader.resolve_attachment_file(item_key)
     if resolved is None:
-        raise PdfReadError(f"Text attachment {item_key} could not be resolved to a file on disk.",
-                           code="attachment_file_missing")
-    return str(resolved), data.get("title") or item_key
+        raise PdfReadError(f"{'EPUB' if epub else 'Text'} attachment {item_key} could not be resolved "
+                           "to a file on disk.", code="attachment_file_missing")
+    return str(resolved), data.get("title") or item_key, epub
 
 
 def _line_blocks(path: str) -> tuple[list[str], int]:
@@ -282,6 +309,49 @@ def _read_text_attachment(item_key, path, title, start_page, end_page) -> str:
     return "\n".join(output)
 
 
+def _epub_chapters(item_key: str, path: str, start_page: int | None, end_page: int | None,
+                   max_chapters: int | None = None):
+    """``extract_epub`` of chapters start_page..end_page, 1-based; None reads from the first or to the last.
+
+    An end past the last chapter is clamped. Range errors name chapters, and a
+    file that is not a readable EPUB raises ``epub_unreadable``.
+    """
+    try:
+        total = len(EpubBook(path).spine)
+        first = 1 if start_page is None else start_page
+        if first < 1 or first > total:
+            raise PdfReadError(f"Start page {first} is out of range. This EPUB has {total} chapters "
+                               f"(1-{total}).", code="page_out_of_range")
+        last = total if end_page is None else min(end_page, total)
+        if last < first:
+            raise PdfReadError("Error: end_page must be greater than or equal to start_page.",
+                               code="invalid_page_range")
+        if max_chapters and last - first + 1 > max_chapters:
+            raise PdfReadError(f"Requested {last - first + 1} chapters (max {max_chapters}). "
+                               "Please narrow your range.", code="page_limit_exceeded")
+        return extract_epub(path, pages=list(range(first - 1, last)))
+    except PdfReadError:
+        raise
+    except Exception as exc:
+        raise PdfReadError(f"Could not read EPUB for item {item_key}: {exc}", code="epub_unreadable") from exc
+
+
+def _read_epub(item_key, path, title, start_page, end_page) -> str:
+    """``read_pdf_text`` for an EPUB: chapters start_page..end_page."""
+    doc = _epub_chapters(item_key, path, start_page, start_page if end_page is None else end_page, _TEXT_MAX_PAGES)
+    end = doc.page_numbers[-1] + 1
+    output = [f"# {title}, chapters {start_page}-{end} of {doc.page_count}",
+              f"**Item Key:** {item_key}",
+              f"**EPUB:** {doc.page_count} chapters, its spine documents in reading order; "
+              "page numbers count chapters", ""]
+    for number, markdown in zip(doc.page_numbers, doc.pages):
+        output += [f"## Chapter {number + 1}", "", markdown or "*[No text in this chapter]*", ""]
+    return _helpers._prepend_size_warning(
+        "\n".join(output),
+        "Consider using zotero_semantic_search to find specific content instead of reading full chapters.",
+    )
+
+
 @mcp.tool(
     name="zotero_read_pdf_pages",
     description=(
@@ -294,7 +364,8 @@ def _read_text_attachment(item_key, path, title, start_page, end_page) -> str:
         "y, width, height] (normalized 0-1, e.g. from zotero_get_page_layout) "
         "returns just that region of start_page, zoomed in. item_key may also "
         "name a Markdown or plain-text attachment: its text is read in blocks "
-        "of 50 lines that stand in for pages (text format only)."
+        "of 50 lines that stand in for pages (text format only). An EPUB, or "
+        "an item with one and no PDF, is read by chapter the same way."
     ),
     # Text or a list of text and images, so no single structured schema fits.
     output_schema=None,
@@ -412,7 +483,8 @@ def read_pdf_text(
 
     ``surface`` picks whether the closing advice names the MCP tool's image
     format or the zotero-cli flag. A key naming a Markdown or plain-text
-    attachment reads that file in blocks of ``_TEXT_BLOCK_LINES`` lines.
+    attachment reads that file in blocks of ``_TEXT_BLOCK_LINES`` lines, and
+    an EPUB is read by chapter.
     """
     try:
         with _page_range(item_key, start_page, end_page,
@@ -459,6 +531,8 @@ def read_pdf_text(
         )
 
     except _TextAttachment as text:
+        if text.epub:
+            return _read_epub(item_key, text.path, text.title, start_page, end_page)
         return _read_text_attachment(item_key, text.path, text.title, start_page, end_page)
     except PdfReadError:
         # Already carries the specific code; re-wrapping it here would bury
@@ -610,12 +684,15 @@ def format_find(result: dict) -> str:
     text_file = "block_lines" in result
     unit = f"blocks of {result['block_lines']} lines" if text_file else "pages"
     where = (lambda page: _block_lines(page, result["text_lines"])) if text_file else (lambda page: f"p.{page}")
+    if result.get("unit") == "chapters":
+        text_file, unit, where = True, "chapters", (lambda page: f"ch.{page}")
     scope = f"{total} {unit}" if searched == total else f"{searched} of {total} {unit}"
     if not result["matches"]:
         return f'No match for "{query}" in {title} ({scope}).'
     shown = result["matches"]
     pages_hit = len(shown) + len(result["more_pages"])
-    how = "" if result["mode"] == "phrase" else "no exact phrase; pages with all words: "
+    how = "" if result["mode"] == "phrase" else (
+        f"no exact phrase; {'chapters' if result.get('unit') == 'chapters' else 'pages'} with all words: ")
     lines = [f'# "{query}" in {title} ({key}): {how}{_hits(result["hits"])} on {pages_hit} of {scope}']
     for match in shown:
         lines.append(f'{where(match["page"])} ({_hits(match["hits"])}): ' + " | ".join(match["snippets"]))
@@ -650,6 +727,14 @@ def find_in_pdf(
     try:
         resolved = _get_pdf_path(item_key, ctx)
     except _TextAttachment as text:
+        if text.epub:
+            doc = _epub_chapters(item_key, text.path, start_page, end_page)
+            if not any(doc.pages):
+                raise PdfReadError("The selected EPUB chapters have no text to search.",
+                                   code="no_text_layer") from None
+            result = find_in_pages(doc.page_numbers, doc.pages, query, context=context)
+            return {"item_key": item_key, "title": text.title, "total_pages": doc.page_count,
+                    "unit": "chapters", **result}
         blocks, total_lines = _line_blocks(text.path)
         first = start_page or 1
         if first > len(blocks):
