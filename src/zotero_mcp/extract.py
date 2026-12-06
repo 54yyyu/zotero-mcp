@@ -26,9 +26,12 @@ import re
 import sys
 import threading
 import unicodedata
+import zipfile
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
+
+from zotero_mcp.epub_utils import EpubBook
 
 logger = logging.getLogger(__name__)
 
@@ -73,8 +76,9 @@ DEFAULT_ATTACHMENT_PRIORITY = ("pdf", "html", "other")
 class ExtractedDoc:
     """Text extracted from one attachment file.
 
-    ``pages`` is per-page for PDFs and a single entry for everything else,
-    so ``page_count`` is 1 for non-paginated sources rather than 0.
+    ``pages`` is per-page for PDFs, per chapter for EPUBs and a single entry
+    for everything else, so ``page_count`` is 1 for non-paginated sources
+    rather than 0.
     """
 
     #: Pages joined by :data:`PAGE_SEPARATOR`.
@@ -86,7 +90,7 @@ class ExtractedDoc:
     page_numbers: tuple[int, ...]
     #: Pages in the source document, before any limit was applied.
     page_count: int
-    #: Source kind: ``"pdf"``, ``"html"`` or ``"text"``.
+    #: Source kind: ``"pdf"``, ``"epub"``, ``"html"`` or ``"text"``.
     source: str
     #: 0-indexed pages with no usable text layer, per pdf-inspector's
     #: classifier. Always empty for non-PDF sources. An OCR backend routes
@@ -681,6 +685,35 @@ def extract_html(file_path: str | Path) -> ExtractedDoc:
 def extract_text_file(file_path: str | Path) -> ExtractedDoc:
     """Read an already-textual attachment (.txt, .md, .vtt, ...)."""
     return _doc_from_pages([_read_text(file_path)], page_count=1, source="text")
+
+
+#: A chapter is an XHTML document, whose XML declaration, DOCTYPE (with any
+#: internal subset) and <head> would otherwise reach the Markdown as text
+#: ("xml version=...", the <title>).
+_XHTML_HEAD = re.compile(
+    r"<\?xml[^>]*>|<!DOCTYPE(?:[^\[>]|\[.*?\])*>|<(?:\w+:)?head\b.*?</(?:\w+:)?head\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def extract_epub(file_path: str | Path, *, pages: list[int] | None = None) -> ExtractedDoc:
+    """Markdown for each chapter of an EPUB: its spine documents, in reading order.
+
+    ``pages`` picks spine positions (0-indexed) and drops those out of range;
+    ``page_count`` is the number of spine documents. Position i is chapter
+    i + 1, as ``zotero_create_annotation`` numbers an EPUB's chapters.
+    """
+    spine = EpubBook(str(file_path)).spine
+    wanted = [p for p in (range(len(spine)) if pages is None else pages) if 0 <= p < len(spine)]
+    chapters = []
+    with zipfile.ZipFile(file_path) as archive:
+        for p in wanted:
+            data = archive.read(spine[p])
+            # XML allows UTF-16, which always starts with a byte-order mark.
+            text = (data.decode("utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff")
+                    else data.decode("utf-8-sig", errors="replace"))
+            chapters.append(_collapse_table_scaffolding(_convert_html(_XHTML_HEAD.sub("", text))).strip())
+    return _doc_from_pages(chapters, page_count=len(spine), source="epub", page_numbers=tuple(wanted))
 
 
 def is_extractable(file_path: str | Path, ctype: str | None = None) -> bool:

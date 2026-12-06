@@ -14,10 +14,12 @@ is a position in that text node's raw characters.
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import zipfile
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
 # =============================================================================
@@ -452,11 +454,17 @@ def _read_spine(archive: zipfile.ZipFile) -> list[str]:
     opf_dir = opf_path.rsplit('/', 1)[0] + '/' if '/' in opf_path else ''
     opf_root = ET.fromstring(archive.read(opf_path))
 
-    manifest = {
-        item.get('id'): opf_dir + item.get('href')
-        for item in opf_root.findall('.//{*}item')
-        if item.get('id') and item.get('href')
-    }
+    # An href is a URL relative to the package document: "Text%20One.xhtml",
+    # "./c.xhtml" and "../Text/c.xhtml" all name files in the archive. A member
+    # named by the href as written still comes first, as it always has.
+    names = set(archive.namelist())
+    manifest = {}
+    for item in opf_root.findall('.//{*}item'):
+        href = item.get('href')
+        if item.get('id') and href:
+            literal = opf_dir + href
+            manifest[item.get('id')] = (literal if literal in names
+                                        else posixpath.normpath(opf_dir + unquote(href)))
     return [
         manifest[itemref.get('idref')]
         for itemref in opf_root.findall('.//{*}itemref')
