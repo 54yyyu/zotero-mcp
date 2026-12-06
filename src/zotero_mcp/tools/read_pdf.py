@@ -692,13 +692,16 @@ def _garbled_content_flags(pdf_path: str, doc) -> dict[int, str]:
 
     Display equations and dense inline math come from the page's fonts
     (``pdf_layout.scan_math``); figures and tables from their captions in the
-    extracted Markdown, which is already in hand. A page with none of these
-    gets no note. Best effort: without PyMuPDF, or on a file it cannot open,
-    the read simply carries no flags.
+    extracted Markdown, which is already in hand. A symbol font that yields
+    digits or ASCII punctuation (``pdf_layout.scan_symbol_substitutions``)
+    means ±, <, > and similar symbols read as wrong numbers, so that page
+    is flagged too. A page with none of these gets no note. Best effort:
+    without PyMuPDF, or on a file it cannot open, the read simply carries
+    no flags.
     """
     try:
         from zotero_mcp._pymupdf import fitz
-        from zotero_mcp.pdf_layout import _parse_caption_block, scan_math
+        from zotero_mcp.pdf_layout import _parse_caption_block, scan_math, scan_symbol_substitutions
 
         pdf = fitz.open(pdf_path)
     except Exception:
@@ -721,6 +724,8 @@ def _garbled_content_flags(pdf_path: str, doc) -> dict[int, str]:
                     items.append(caption["label"])
             if inline_math >= _INLINE_MATH_FLAG:
                 items.append("inline math")
+            if scan_symbol_substitutions(pdf[page_index]):
+                items.append("symbol-font substitutions")
             if items:
                 flags[page_index] = f"> **Garbled in this text:** {', '.join(items)}"
     except Exception:
