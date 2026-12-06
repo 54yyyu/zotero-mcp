@@ -766,6 +766,62 @@ class TestScanMath:
         assert scan_math(page) == ([], 1)
 
 
+class TestScanSymbolSubstitutions:
+    def test_advp_span_yielding_a_digit_counts(self):
+        """#915: the page prints "11 ± 7"; its text layer says "11 6 7"
+        because ± is set in AdvP80675 and maps to "6"."""
+        from zotero_mcp.pdf_layout import scan_symbol_substitutions
+
+        page = _FakeMathPage(["AdvP80675"], [
+            _block(((72, 100, 540, 112), [("11 ", "NimbusRomNo9L-Regu"),
+                                          ("6", "AdvP80675"),
+                                          (" 7 and 63 ", "NimbusRomNo9L-Regu")])),
+        ])
+        assert scan_symbol_substitutions(page) == 1
+
+    def test_symbol_font_span_yielding_punctuation_counts(self):
+        """#915: ">5 mg/day" reads as ".5 mg/day" from the same font."""
+        from zotero_mcp.pdf_layout import scan_symbol_substitutions
+
+        page = _FakeMathPage(["Symbol"], [
+            _block(((72, 100, 200, 112), [(".5 mg/day", "Symbol")])),
+        ])
+        assert scan_symbol_substitutions(page) == 3  # ".", "5", "/"
+
+    def test_symbol_font_greek_and_letters_do_not_count(self):
+        """Greek letters and the symbols themselves come out non-ASCII,
+        so a Symbol font used properly never trips the check."""
+        from zotero_mcp.pdf_layout import scan_symbol_substitutions
+
+        page = _FakeMathPage(["Symbol"], [
+            _block(((72, 100, 200, 112), [("α β", "Symbol"), ("mean", "Symbol")])),
+        ])
+        assert scan_symbol_substitutions(page) == 0
+
+    def test_ordinary_font_digits_do_not_count(self):
+        from zotero_mcp.pdf_layout import scan_symbol_substitutions
+
+        page = _FakeMathPage(["NimbusRomNo9L-Regu"], [
+            _block(((72, 100, 200, 112), [("11 6 7", "NimbusRomNo9L-Regu")])),
+        ])
+        assert scan_symbol_substitutions(page) == 0
+
+    def test_subsetted_symbol_font_counts(self):
+        from zotero_mcp.pdf_layout import scan_symbol_substitutions
+
+        page = _FakeMathPage(["ABCDEF+Symbol"], [
+            _block(((72, 100, 200, 112), [(">", "ABCDEF+Symbol")])),
+        ])
+        assert scan_symbol_substitutions(page) == 1
+
+    def test_pages_without_symbol_fonts_are_skipped_before_extracting_text(self):
+        from zotero_mcp.pdf_layout import scan_symbol_substitutions
+
+        page = _FakeMathPage(["NimbusRomNo9L-Regu"], [])
+        assert scan_symbol_substitutions(page) == 0
+        assert page.text_extractions == 0
+
+
 def test_fragments_nested_in_a_table_are_dropped():
     """EGNN's Table 1 has a rule under every row; each band detected as a
     table of its own inside the real one."""
@@ -828,6 +884,27 @@ class TestReadFlags:
         from zotero_mcp.tools import read_pdf
 
         assert read_pdf._garbled_content_flags("/nonexistent.pdf", self._extracted(["x"])) == {}
+
+    def test_symbol_font_span_flags_the_page(self, tmp_path, monkeypatch):
+        """#915: a real PDF whose ± reads as "6" from a Symbol font gets
+        the garbled note; the clean second page does not."""
+        from zotero_mcp import pdf_layout
+        from zotero_mcp.tools import read_pdf
+
+        doc = fitz.open()
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 100), "11 ", fontsize=11)
+        page.insert_text((100, 100), "6", fontsize=11, fontname="symbol")
+        page.insert_text((115, 100), " 7 and 63 ", fontsize=11)
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 100), "Page 2 prose.", fontsize=11)
+        path = str(tmp_path / "symbol.pdf")
+        doc.save(path)
+        doc.close()
+        monkeypatch.setattr(read_pdf, "_get_pdf_path", lambda _key, _ctx: (path, "Paper", False))
+        monkeypatch.setattr(pdf_layout, "scan_math", lambda _page: ([], 0))
+        flags = read_pdf._garbled_content_flags(path, self._extracted(["x", "y"]))
+        assert flags == {0: "> **Garbled in this text:** symbol-font substitutions"}
 
     @pytest.mark.parametrize("surface,advice", [
         ("mcp", "format='image'"),
