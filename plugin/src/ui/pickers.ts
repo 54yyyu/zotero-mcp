@@ -164,8 +164,16 @@ export class Pickers {
         type: "button", role: "radio", "aria-checked": String(on), tabindex: on ? "0" : "-1", title: tip(a),
         dataset: { id: a.id, state: st(a), stop: "" },
         onclick: () => this.chooseAgent(a),
-      }, h("span.menu__check", null, on ? icon("check") : null), dot(), h("span.mdd__an", null, a.label), stat(a));
+      }, h("span.menu__check", null, on ? icon("check") : null), dot(), h("span.mdd__an", null, a.label), g.off.includes(a) ? h("span.sr", null, status(a)) : stat(a));
     };
+    // The fold opens in place (no repaint, so the list keeps its scroll) and scrolls only as far as its first agent.
+    const off = h("div", { id: "zmc-off", role: "radiogroup", "aria-label": t("welcome.notSetUp"), hidden: !this.offOpen }, g.off.map(item));
+    const fold: HTMLElement = more(t("welcome.notSetUp"), g.off.length, () => {
+      off.hidden = !(this.offOpen = !this.offOpen);
+      fold.setAttribute("aria-expanded", String(this.offOpen));
+      this.place();
+      if (this.offOpen) off.firstElementChild?.scrollIntoView?.({ block: "nearest" });
+    }, { role: "button", "aria-expanded": String(this.offOpen), "aria-controls": "zmc-off", "data-id": ":off" });
     const open = this.listing;
     if (this.bodyEl) this.bodyEl.hidden = open;
     el.classList.toggle("mdd__ag--open", open);
@@ -173,10 +181,7 @@ export class Pickers {
     setKids(el,
       open ? h("div.mdd__alist", { id: "zmc-agents" },
         h("div", { role: "radiogroup", "aria-label": t("common.agent") }, g.builtin.map(item), g.heading ? h("div.mdd__h", null, t("pick.customAgents")) : null, g.custom.map(item)),
-        g.off.length ? [
-          more(t("welcome.notSetUp"), g.off.length, () => { this.offOpen = !this.offOpen; this.paintAgents(); this.place(); if (this.offOpen) el.querySelector("#zmc-off")?.scrollIntoView?.({ block: "nearest" }); }, { role: "button", "aria-expanded": String(this.offOpen), "aria-controls": "zmc-off", "data-id": ":off" }),
-          h("div", { id: "zmc-off", role: "radiogroup", "aria-label": t("welcome.notSetUp"), hidden: !this.offOpen }, g.off.map(item)),
-        ] : null) : null,
+        g.off.length ? [fold, off] : null) : null,
       this.noteEl,
       h("button.mdd__cur", { type: "button", "aria-expanded": String(open), "aria-controls": "zmc-agents", title: cur && tip(cur), dataset: { id: ":row", state: st(cur), stop: "" }, onclick: () => this.expand(!this.listing) },
         h("span.mdd__el", null, t("common.agent")), dot(), h("span.mdd__an", null, cur?.label ?? c.backend), stat(cur), h("span.mdd__chev", null, icon("chevDown"))));
@@ -190,6 +195,8 @@ export class Pickers {
     this.paintAgents();
     this.place();
     this.focusAgent(open ? this.choices.backend : ":row");
+    // A long list opens on the current agent, never scrolled away from it.
+    if (open) this.agentsEl?.querySelector('.mdd__agent[aria-checked="true"]')?.scrollIntoView?.({ block: "nearest" });
   }
 
   /** A question or a reason under the agents, with its buttons; null clears it. */

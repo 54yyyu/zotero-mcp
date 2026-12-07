@@ -745,7 +745,10 @@ await test("agent row: at the bottom; the list opens above it in place of the mo
   const list = await p.locator(".mdd__alist").boundingBox();
   assert.ok(list.y + list.height <= at.top + 1, "the list is above the row");
   assert.equal(await p.getByRole("radio", { name: /^pi Ready$/ }).count(), 1, "the status is part of each agent's name");
-  assert.deepEqual(await p.locator(".mdd__alist .mdd__st").allInnerTexts(), ["Not set up", "Not set up"], "only Not set up is written out; Ready is for screen readers");
+  assert.equal(await p.locator(".mdd__alist .mdd__st").count(), 0, "no status written out per row: Ready is for screen readers, Not set up is the fold's heading");
+  assert.equal(await p.locator('[data-id=":off"] .menu__t').innerText(), "Not set up");
+  assert.equal(await p.locator('.mdd__agent[data-id="codex"] .sr').textContent(), "Not set up", "a row not set up says so to screen readers");
+  assert.equal(await p.getByRole("radio", { name: /^Codex Not set up$/, includeHidden: true }).count(), 1);
   assert.equal(await p.locator('.mdd__agent[data-id="pi"] .sr').innerText(), "Ready");
   assert.equal(await p.locator(".mdd__h").count(), 0, "no custom agent ready: no heading");
   assert.equal(await p.locator('#zmc-off').isVisible(), false, "the agents not set up stay folded");
@@ -769,8 +772,25 @@ await test("agent list under load at 300px: 5 built-in and 6 custom agents, full
   const at = await rowAt(p);
   await p.locator(".mdd__cur").click();
   assert.deepEqual(await rowAt(p), at, "a list taller than the models leaves the row in place too");
+  const view = () => p.evaluate(() => {
+    const s = window.__zmc.shadow, a = s.querySelector(".mdd__alist"), box = a.getBoundingClientRect();
+    const seen = (sel) => { const r = s.querySelector(sel).getBoundingClientRect(); return r.top >= box.top - 1 && r.bottom <= box.bottom + 1; };
+    return { top: a.scrollTop, max: a.scrollHeight - a.clientHeight, current: seen('.mdd__agent[aria-checked="true"]'), fold: seen('[data-id=":off"]'), first: s.querySelector("#zmc-off > *") && !s.querySelector("#zmc-off").hidden ? seen("#zmc-off > *") : null };
+  });
+  const before = await view();
+  assert.deepEqual([before.top, before.current], [0, true], "the list opens at the top, on the current agent");
   await p.locator('[data-id=":off"]').click();
   assert.deepEqual(await rowAt(p), at, "and so does the fold");
+  const opened = await view();
+  assert.deepEqual([opened.fold, opened.first], [true, true], "the fold and its first agent show");
+  const first = await p.evaluate(() => { const s = window.__zmc.shadow; return s.querySelector(".mdd__alist").getBoundingClientRect().bottom - s.querySelector("#zmc-off > *").getBoundingClientRect().bottom; });
+  // the dropdown grows first (up to its cap); the list scrolls only if the first agent is still out of sight, and then just to it
+  assert.ok(opened.top === 0 || Math.abs(first) < 2, `scrolled no further than the first agent not set up (scrollTop ${opened.top}, ${first}px above the list's edge)`);
+  assert.ok(opened.top > 0 || opened.current, "the current agent stays in view unless the list had to scroll");
+  await p.locator('[data-id=":off"]').click();
+  const closed = await view();
+  assert.ok(closed.top <= closed.max && closed.fold, "closing the fold leaves a list in range with the fold in view");
+  await p.locator('[data-id=":off"]').click();
   assert.deepEqual(await p.evaluate(OVERFLOW), [], "open, with the fold");
   assert.equal(await p.locator(".mdd__h").innerText(), "Custom agents");
   const order = await p.locator(".mdd__alist > [role=radiogroup]:first-child > *").evaluateAll((els) => els.map((e) => e.dataset.id ?? `# ${e.textContent}`));
