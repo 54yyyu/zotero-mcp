@@ -98,3 +98,16 @@ export function defaultSettings(): PanelSettings {
     appearance: { ...DEFAULT_APPEARANCE },
   };
 }
+
+/**
+ * The preview's `&agents=many`: the agent picker under load, as with named custom agent profiles (#882). The plain Custom
+ * agent counts as set up; one profile is not.
+ */
+export const MANY_AGENTS: { id: string; label: string; available?: boolean; reason?: string }[] = [
+  { id: "custom-ollama", label: "Ollama llama3.3 70b (work GPU)", available: true },
+  { id: "custom-gemini", label: "Gemini CLI (personal account)", available: true },
+  { id: "custom-goose", label: "Goose", available: true },
+  { id: "custom-aider", label: "Aider with Sonnet, lab server over SSH", available: false, reason: "ssh: connect to host lab-gpu port 22: Connection refused" },
+  { id: "custom-qwen", label: "Qwen Code", available: true },
+  { id: "custom-mistral", label: "Mistral Vibe (local quantized)", available: true },
+];

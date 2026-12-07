@@ -459,6 +459,7 @@ const ja: Catalog = {
   "pick.modelLabel": "モデル：{model}。エージェント、モデル、推論レベルを変更",
   "pick.modeLabel": "権限モード：{mode}",
   "pick.ready": "{agent} の準備ができています",
+  "pick.customAgents": "カスタムエージェント",
   "pick.switchAsk": "切り替えると、{agent} との新しいチャットが始まります。",
   "pick.startNew": "新しいチャットを開始",
   "pick.switchFailed": "切り替えられませんでした：{error}",

@@ -459,6 +459,7 @@ const es: Catalog = {
   "pick.modelLabel": "Modelo: {model}. Cambiar el agente, el modelo o el esfuerzo",
   "pick.modeLabel": "Modo de permisos: {mode}",
   "pick.ready": "{agent} está listo",
+  "pick.customAgents": "Agentes personalizados",
   "pick.switchAsk": "Al cambiar se inicia un chat nuevo con {agent}.",
   "pick.startNew": "Iniciar chat nuevo",
   "pick.switchFailed": "No se pudo cambiar: {error}",

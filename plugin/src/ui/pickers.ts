@@ -1,10 +1,10 @@
 // The composer's two pickers. The model button shows the model and, softly, the effort level; it opens one dropdown
-// right above itself: the agent (Claude Code, Codex, pi, each with its status dot), that agent's models (model-list.ts:
+// right above itself: the agent (one row naming it; it opens the list of agents, each with its status), that agent's models (model-list.ts:
 // a short catalog folds under "More models", a long one has a search field), and an effort slider. The mode button opens
 // the permission modes. An empty list hides its part (pi has no modes, some backends no effort).
 import type { BackendId, ModeOption, ModelOption } from "../types.ts";
 import { env, errMessage, h, icon, setKids } from "./dom.ts";
-import { LIMIT, arrange, countLabel, search, shortName, withHeadings, type Row } from "./model-list.ts";
+import { LIMIT, agentGroups, arrange, countLabel, search, shortName, withHeadings, type Row } from "./model-list.ts";
 import { t } from "../i18n.ts";
 
 export interface AgentChoice { id: BackendId; label: string; available?: boolean | undefined; reason?: string | undefined }
@@ -32,6 +32,9 @@ interface PickerOpts {
   checkSetup(): void;
 }
 
+/** A row that folds a part open: chevron, label, count. */
+const more = (label: string, n: number, run: () => void, attrs: Record<string, string> = {}) => h("button.menu__item.mdd__more", { type: "button", role: "menuitem", dataset: { stop: "" }, onclick: run, ...attrs },
+  attrs["aria-expanded"] ? h("span.mdd__chev", null, icon("chevDown")) : null, h("span.menu__tx", null, h("span.menu__t", null, label)), h("span.mdd__n", null, String(n)));
 const nameOf = (list: { id: string; name: string }[], id: string | undefined, fallback: string) => list.find((x) => x.id === id)?.name ?? (id || fallback);
 
 export class Pickers {
@@ -41,7 +44,7 @@ export class Pickers {
   private choices: Choices = { backend: "claude-code", agents: [], models: [], efforts: [], modes: [] };
   private menu: HTMLElement | null = null;
   private anchor: HTMLElement | null = null;
-  /** The open dropdown's parts: the agent row, a line for a question or a reason, the models and effort. */
+  /** The open dropdown's parts: the agent row and its list, a line for a question or a reason, the models and effort. */
   private agentsEl: HTMLElement | null = null;
   private noteEl: HTMLElement | null = null;
   private bodyEl: HTMLElement | null = null;
@@ -50,6 +53,9 @@ export class Pickers {
   /** Lands an effort chosen with the keys when the dropdown closes before the pause. */
   private flush: (() => void) | null = null;
   private gen = 0;
+  /** The agent list is open (the models hide meanwhile); its fold of agents not set up is open. */
+  private listing = false;
+  private offOpen = false;
 
   constructor(host: HTMLElement, opts: PickerOpts) {
     this.host = host;
@@ -89,6 +95,7 @@ export class Pickers {
     this.flush = null;
     this.menu?.remove();
     this.menu = this.anchor = this.agentsEl = this.noteEl = this.bodyEl = this.query = null;
+    this.listing = this.offOpen = false;
     this.gen++;
     for (const b of Object.values(this.buttons)) b.setAttribute("aria-expanded", "false");
   }
@@ -123,30 +130,73 @@ export class Pickers {
   private async openModel(): Promise<void> {
     const menu = this.mount(this.buttons.model, "div.menu.mdd", { role: "dialog", "aria-label": t("pick.modelTitle") });
     if (!menu) return;
-    this.agentsEl = h("div.mdd__agents", { role: "radiogroup", "aria-label": t("common.agent") });
+    this.agentsEl = h("div.mdd__ag");
     this.noteEl = h("div.mdd__note", { hidden: true, role: "status" });
     this.bodyEl = h("div.mdd__body");
-    menu.append(this.agentsEl, this.noteEl, this.bodyEl);
+    // The Agent row goes last, next to the button: the dropdown grows upward, so opening the list never moves the row.
+    menu.append(this.bodyEl, this.agentsEl);
     menu.addEventListener("keydown", (e) => this.keyModel(e as KeyboardEvent));
     this.paintAgents();
     await this.fill(true);
   }
 
+  /**
+   * The Agent row (the current one, its status, a chevron) and, opened, every agent in place of the models: ready ones,
+   * custom ones, then a fold of those not set up (choosing one says why, with Check setup).
+   */
   private paintAgents(): void {
     const el = this.agentsEl;
     if (!el) return;
     const c = this.choices;
-    const had = el.contains(this.focused()) ? this.focused()?.dataset.id : undefined;
-    setKids(el, c.agents.map((a) => {
+    const f = this.focused();
+    const had = f && el.contains(f) ? f.dataset.id : undefined;
+    const g = agentGroups(c.agents, c.backend);
+    const cur = c.agents.find((a) => a.id === c.backend);
+    const st = (a?: AgentChoice) => (a?.available === undefined ? "" : a.available ? "ok" : "bad");
+    const status = (a?: AgentChoice) => (a?.available === undefined ? "" : t(a.available ? "welcome.ready" : "welcome.notSetUp"));
+    const tip = (a: AgentChoice) => (a.available === false ? t("health.notReady", { agent: a.label, reason: a.reason ?? t("health.notFound") }) : a.label);
+    // A status in words where it matters (not set up); "Ready" is there for screen readers only.
+    const stat = (a?: AgentChoice) => h(a?.available === false ? "span.mdd__st" : "span.sr", null, status(a));
+    const dot = () => h("span.mdd__dot", { "aria-hidden": "true" });
+    const item = (a: AgentChoice) => {
       const on = a.id === c.backend;
-      return h(`button.mdd__agent${on ? ".mdd__agent--on" : ""}`, {
-        type: "button", role: "radio", "aria-checked": String(on), tabindex: on ? "0" : "-1",
-        title: a.available === false ? t("health.notReady", { agent: a.label, reason: a.reason ?? t("health.notFound") }) : a.available ? t("pick.ready", { agent: a.label }) : a.label,
-        dataset: { id: a.id, state: a.available === undefined ? "" : a.available ? "ok" : "bad", stop: "" },
+      return h("button.menu__item.mdd__agent", {
+        type: "button", role: "radio", "aria-checked": String(on), tabindex: on ? "0" : "-1", title: tip(a),
+        dataset: { id: a.id, state: st(a), stop: "" },
         onclick: () => this.chooseAgent(a),
-      }, h("span.mdd__dot", { "aria-hidden": "true" }), h("span.mdd__an", null, a.label));
-    }));
+      }, h("span.menu__check", null, on ? icon("check") : null), dot(), h("span.mdd__an", null, a.label), g.off.includes(a) ? h("span.sr", null, status(a)) : stat(a));
+    };
+    // The fold opens in place (no repaint, so the list keeps its scroll) and scrolls only as far as its first agent.
+    const off = h("div", { id: "zmc-off", role: "radiogroup", "aria-label": t("welcome.notSetUp"), hidden: !this.offOpen }, g.off.map(item));
+    const fold: HTMLElement = more(t("welcome.notSetUp"), g.off.length, () => {
+      off.hidden = !(this.offOpen = !this.offOpen);
+      fold.setAttribute("aria-expanded", String(this.offOpen));
+      this.place();
+      if (this.offOpen) off.firstElementChild?.scrollIntoView?.({ block: "nearest" });
+    }, { role: "button", "aria-expanded": String(this.offOpen), "aria-controls": "zmc-off", "data-id": ":off" });
+    const open = this.listing;
+    if (this.bodyEl) this.bodyEl.hidden = open;
+    el.classList.toggle("mdd__ag--open", open);
+    // Top to bottom: the open list, a question or a reason, the row.
+    setKids(el,
+      open ? h("div.mdd__alist", { id: "zmc-agents" },
+        h("div", { role: "radiogroup", "aria-label": t("common.agent") }, g.builtin.map(item), g.heading ? h("div.mdd__h", null, t("pick.customAgents")) : null, g.custom.map(item)),
+        g.off.length ? [fold, off] : null) : null,
+      this.noteEl,
+      h("button.mdd__cur", { type: "button", "aria-expanded": String(open), "aria-controls": "zmc-agents", title: cur && tip(cur), dataset: { id: ":row", state: st(cur), stop: "" }, onclick: () => this.expand(!this.listing) },
+        h("span.mdd__el", null, t("common.agent")), dot(), h("span.mdd__an", null, cur?.label ?? c.backend), stat(cur), h("span.mdd__chev", null, icon("chevDown"))));
     if (had) (el.querySelector(`[data-id="${had}"]`) as HTMLElement | null)?.focus();
+  }
+
+  /** Open or close the agent list; the focus goes to the current agent, or back to the row. */
+  private expand(open: boolean): void {
+    this.listing = open;
+    this.offOpen &&= open;
+    this.paintAgents();
+    this.place();
+    this.focusAgent(open ? this.choices.backend : ":row");
+    // A long list opens on the current agent, never scrolled away from it.
+    if (open) this.agentsEl?.querySelector('.mdd__agent[aria-checked="true"]')?.scrollIntoView?.({ block: "nearest" });
   }
 
   /** A question or a reason under the agents, with its buttons; null clears it. */
@@ -160,11 +210,12 @@ export class Pickers {
     if (actions.length) (el.querySelector("button") as HTMLElement | null)?.focus();
   }
 
-  private focusAgent(id: BackendId): void { (this.agentsEl?.querySelector(`[data-id="${id}"]`) as HTMLElement | null)?.focus(); }
+  /** The agent's row in the open list, else the Agent row. */
+  private focusAgent(id: string): void { ((this.agentsEl?.querySelector(`[data-id="${id}"]`) ?? this.agentsEl?.lastChild) as HTMLElement | null)?.focus(); }
 
   /** Another agent: at once on an empty chat; a chat with messages is never cut without asking. */
   private chooseAgent(a: AgentChoice): void {
-    if (a.id === this.choices.backend) { this.note(null); return; }
+    if (a.id === this.choices.backend) { this.note(null); this.expand(false); return; }
     if (a.available === false) {
       this.note(t("settings.agent.notReady", { agent: a.label, reason: a.reason ?? t("health.notFound") }), [[t("common.checkSetup"), () => { this.close(); this.opts.checkSetup(); }]]);
       return;
@@ -179,6 +230,7 @@ export class Pickers {
   private async switchTo(id: BackendId): Promise<void> {
     const menu = this.menu;
     this.note(null);
+    this.listing = this.offOpen = false; // back to the one row; the new agent's models load below it
     this.set({ ...this.choices, backend: id });
     this.focusAgent(id);
     if (this.bodyEl) setKids(this.bodyEl, h("div.menu__note", null, t("common.loading")));
@@ -235,8 +287,6 @@ export class Pickers {
       h("span.menu__tx", null, h("span.menu__t", null, r.label), r.note ? h("span.menu__d", null, r.note) : null),
       r.m.id === c.defaultModel ? h("span.mdd__tag", null, t("common.default")) : null);
     const menu = h("div.mdd__models", { role: "menu", "aria-label": t("pick.models") });
-    const more = (label: string, n: number, run: () => void, attrs: Record<string, string> = {}) => h("button.menu__item.mdd__more", { type: "button", role: "menuitem", dataset: { stop: "" }, onclick: run, ...attrs },
-      attrs["aria-expanded"] ? h("span.mdd__chev", null, icon("chevDown")) : null, h("span.menu__tx", null, h("span.menu__t", null, label)), h("span.mdd__n", null, String(n)));
     if (!list.long) {
       setKids(menu, list.rows.filter((r) => r.top).map(item));
       const rest = list.rows.filter((r) => !r.top);
@@ -363,7 +413,8 @@ export class Pickers {
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      // Esc clears a search first, then closes.
+      // Esc closes the agent list first, then clears a search, then closes.
+      if (this.listing) { this.expand(false); return; }
       if (q?.input.value) { q.set(""); q.input.focus(); return; }
       this.close();
       this.buttons.model.focus();
@@ -376,18 +427,10 @@ export class Pickers {
       if (e.key !== "/") q.set(q.input.value + e.key);
       return;
     }
-    if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && active?.classList.contains("mdd__agent")) {
-      // The agents are one stop: Left and Right move between them, Enter or Space chooses.
-      e.preventDefault();
-      const tabs = [...(this.agentsEl?.querySelectorAll("button") ?? [])] as HTMLElement[];
-      const next = tabs[(tabs.indexOf(active) + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
-      for (const t of tabs) t.tabIndex = t === next ? 0 : -1;
-      next?.focus();
-      return;
-    }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
-    const stops = [...(this.menu?.querySelectorAll("[data-stop]") ?? [])].filter((x) => (x as HTMLElement).tabIndex >= 0 && x.getClientRects().length > 0) as HTMLElement[];
+    // Up and Down walk every stop, each agent of an open list included (one Tab stop: the current agent).
+    const stops = [...(this.menu?.querySelectorAll("[data-stop]") ?? [])].filter((x) => ((x as HTMLElement).tabIndex >= 0 || x.closest(".mdd__alist")) && x.getClientRects().length > 0) as HTMLElement[];
     const k = stops.indexOf(active as HTMLElement);
     stops[k < 0 ? 0 : (k + (e.key === "ArrowDown" ? 1 : stops.length - 1)) % stops.length]?.focus();
   }
