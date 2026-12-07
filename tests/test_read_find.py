@@ -33,11 +33,36 @@ class TestMatcher:
 
     def test_match_must_start_a_word(self):
         assert find(["we start here"], "art")["matches"] == []
-        # Mid-word after a line-break hyphen, with or without a newline.
+        # A line-break hyphen joins the word, so the tail is not its own hit.
         assert find(["robust-\nness"], "ness")["matches"] == []
-        assert find(["robust- ness"], "ness")["matches"] == []
         assert pages_of(find(["art at the start"], "art")) == [1]
         assert pages_of(find(["a well-known fact"], "known")) == [1]
+
+    def test_bullet_and_spaced_dash_are_word_starts(self):
+        # A hard hyphen is a line break only after a letter, and only when the
+        # whitespace after it contains a newline. A bullet or a spaced dash is not.
+        assert find(["Background\n- colchicine reduced flares"], "colchicine")["hits"] == 1
+        assert find(["Patients - colchicine helped"], "colchicine")["hits"] == 1
+        phrase = find(
+            ["Criteria\n- Imaging showing meningeal enhancement"],
+            "imaging showing meningeal",
+        )
+        assert phrase["mode"] == "phrase" and phrase["hits"] == 1
+        assert find(["robust- ness"], "ness")["hits"] == 1
+
+    def test_repeated_query_word_counts_once(self):
+        r = find(["renal injury"], "renal renal")
+        assert r["mode"] == "words"
+        assert r["hits"] == 1
+        assert [m["hits"] for m in r["matches"]] == [1]
+
+    def test_long_token_snippet_is_capped_and_marked(self):
+        snippet = find(["dose" + "X" * 50000], "dose")["matches"][0]["snippets"][0]
+        assert snippet.startswith("dose") and snippet.endswith("…")
+        assert len(snippet) <= 12 * 40 + 1
+        kept = find(["intro " + "dose" + "Y" * 50000 + " tail"], "dose")["matches"][0]["snippets"][0]
+        assert kept.startswith("intro dose") and kept.endswith("tail") and "…" in kept
+        assert len(kept) < 2000
 
     def test_prefix_match_shows_the_whole_word(self):
         r = find(["Statistical checks pass."], "check")
@@ -135,6 +160,19 @@ class TestCli:
     def test_find_needs_no_start_page(self):
         parsed = build_parser().parse_args(["read", "K1", "--find", "x"])
         assert parsed.find == "x" and parsed.start_page is None and parsed.context == 12
+
+    def test_find_help_states_the_folding_and_that_snippets_are_cleaned(self):
+        import argparse
+
+        read = next(
+            a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)
+        ).choices["read"]
+        help_text = next(a.help for a in read._actions if a.dest == "find")
+        assert "folds accents" in help_text
+        assert "drops symbols" in help_text
+        assert "word prefixes" in help_text
+        assert "joins the words of a phrase" in help_text
+        assert "not quotable" in help_text
 
     def test_plain_read_still_needs_a_start_page(self, capsys):
         with pytest.raises(SystemExit):
