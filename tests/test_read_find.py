@@ -56,6 +56,22 @@ class TestMatcher:
         assert r["hits"] == 1
         assert [m["hits"] for m in r["matches"]] == [1]
 
+    def test_other_line_breaks_after_a_hyphen_still_join_the_word(self):
+        # CR, VT, FF, NEL and the Unicode line/paragraph separators break a line too.
+        for sep in ["\r", "\r\n", "\v", "\f", "\x85", "\u2028", "\u2029"]:
+            assert find(["x robust-" + sep + "ness"], "ness")["matches"] == [], repr(sep)
+
+    def test_combining_spacing_mark_before_a_hyphen_keeps_the_word(self):
+        # Devanagari vowel sign U+093E is a spacing combining mark (Mc).
+        assert find(["\u0915\u093e-\n\u0932"], "\u0932")["matches"] == []
+
+    def test_distinct_prefix_query_words_keep_their_counts(self):
+        # "ren" is a prefix of "renal": both are distinct query words and count.
+        r = find(["renal failure", "renal disease and renovascular"], "renal ren")
+        assert r["mode"] == "words"
+        assert r["hits"] == 5
+        assert [(m["page"], m["hits"]) for m in r["matches"]] == [(2, 3), (1, 2)]
+
     def test_long_token_snippet_is_capped_and_marked(self):
         snippet = find(["dose" + "X" * 50000], "dose")["matches"][0]["snippets"][0]
         assert snippet.startswith("dose") and snippet.endswith("…")
@@ -63,6 +79,12 @@ class TestMatcher:
         kept = find(["intro " + "dose" + "Y" * 50000 + " tail"], "dose")["matches"][0]["snippets"][0]
         assert kept.startswith("intro dose") and kept.endswith("tail") and "…" in kept
         assert len(kept) < 2000
+        # The cut marker is not doubled when nothing follows it.
+        alone = find(["x" * 41 + " " + "y" * 50], "x", context=1)["matches"][0]["snippets"][0]
+        assert alone == "x" * 40 + "…"
+        # Whitespace inside a multi-word match does not use up the cap.
+        spaced = find(["dose" + " " * 40 + "rate tail"], "dose rate", context=1)
+        assert spaced["matches"][0]["snippets"] == ["dose rate tail"]
 
     def test_prefix_match_shows_the_whole_word(self):
         r = find(["Statistical checks pass."], "check")
