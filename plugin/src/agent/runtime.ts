@@ -5,9 +5,10 @@ import { readCustomAgent } from "../custom-agent.ts";
 import { AcpClient } from "./acp.ts";
 import { ResumeError } from "./jsonrpc.ts";
 import { BACKENDS, BACKEND_IDS, backendOf, findClaudeExecutable, findCli, isNative, probeLogin, type BackendSpec } from "./backends.ts";
-import { ensureBridge, locateBridge, locateBundledCodex, systemCodexForChats } from "./bridges.ts";
+import { ensureBridge, locateBridge, locateBundledCodex, selectCodex, systemCodexForChats } from "./bridges.ts";
 import { bridgeEnv, dirnameOf, findBinary, nodeEval, stripApiKeys, withPathFirst } from "./env.ts";
 import { AcpAgentSession } from "./session.ts";
+import { readCodexQuota } from "./quotas.ts";
 import { t } from "../i18n.ts";
 
 export interface RuntimeOpts {
@@ -171,6 +172,10 @@ export function createRuntime(opts: RuntimeOpts): AgentRuntime {
   }
 
   const runtime: AgentRuntime = {
+    codexQuota(): Promise<import("../types.ts").CodexQuota> {
+      return readCodexQuota(spawner, { bridgeDir, ...(opts.nodePath ? { nodePath: opts.nodePath } : {}) });
+    },
+
     catalog(id: BackendId): Promise<Catalog> {
       if (id === "custom") return probeCatalog(id);
       let p = catalogs.get(id);
@@ -223,11 +228,11 @@ export function createRuntime(opts: RuntimeOpts): AgentRuntime {
       ]);
       const extra: Record<string, string> = { ...start.env, ...(start.locked ? await lockedEnv(spawner, env, spec, start) : {}) };
       if (start.backend === "codex" && !(extra.CODEX_PATH ?? env.CODEX_PATH)) {
-        // Chats run the user's own Codex when it is at least as new as the bridge's (#811); see systemCodexForChats.
+        // Chats run the user's own Codex when it is at least as new as the bridge's (#811); see selectCodex.
         const nodeEnv = withPathFirst(env, dirnameOf(node));
         const found = await locateBundledCodex(spawner, nodeEnv, node, bridge);
-        const own = found ? await systemCodexForChats(spawner, nodeEnv, node, await findCli(spawner, env, spec), found) : null;
-        if (own) extra.CODEX_PATH = own;
+        const selected = found ? await selectCodex(spawner, nodeEnv, node, await findCli(spawner, env, spec), found) : null;
+        if (selected?.system) extra.CODEX_PATH = selected.command;
       }
       const childEnv = bridgeEnv(env, { claudeExecutable: claude, node, extra });
       const client = await AcpClient.spawn({

@@ -28,6 +28,7 @@ export interface ComposerOpts {
   onDrop(data: DataTransfer): Promise<number>;
   /** Pictures pasted into the message box. */
   onPasteImages(files: File[]): void;
+  quota: HTMLElement;
   onPick(kind: PickKind, id: string): void;
   /** The agent's models and modes. May start the agent, so it is asked only when a picker opens. */
   loadChoices(): Promise<Choices>;
@@ -99,7 +100,7 @@ export class Composer {
 
     const b = this.pickers.buttons;
     append(this.el, [this.pop.el, this.longNote, this.chipsEl, this.ta,
-      h("div.ctools", null, this.plusBtn, b.model, h("span.ctools__fill"), this.ring.el, b.mode, this.sendBtn)]);
+      h("div.ctools", null, this.plusBtn, b.model, h("span.ctools__fill"), opts.quota, h("span.ctools__fill"), this.ring.el, b.mode, this.sendBtn)]);
     this.wireDrop();
     env.doc.addEventListener("pointerdown", this.outside, true);
     this.syncSend();

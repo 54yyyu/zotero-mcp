@@ -199,6 +199,9 @@ const BASE = `
 .zmc .cin:focus-visible { outline: none; }
 .zmc .ctools { display: flex; align-items: center; gap: var(--s1); margin-left: calc(-1 * (var(--h-sm) - 16px) / 2); }
 .zmc .ctools__fill { flex: 1; min-width: var(--s1); }
+.zmc .quota { flex: 0 1 auto; min-width: 0; min-height: 24px; padding: 0 var(--s1); overflow: hidden; border: 0; border-radius: var(--r0); background: none; color: var(--ink-muted); font-size: var(--fs-2); white-space: nowrap; text-overflow: ellipsis; }
+.zmc .quota:not(:disabled):hover { background: var(--tint-hover); color: var(--ink); }
+.zmc .quota:disabled { opacity: 0.65; }
 .zmc .pick { display: inline-flex; align-items: center; gap: var(--s1); min-width: 0; height: var(--h-sm); padding: 0 var(--s2); border: 1px solid transparent; border-radius: var(--pill); background: none; color: var(--ink-muted); font-size: var(--fs-2); white-space: nowrap; transition: background var(--ease), color var(--ease), border-color var(--ease); }
 .zmc .pick:hover, .zmc .pick[aria-expanded="true"] { background: var(--tint-hover); color: var(--ink); }
 .zmc .pick__t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

@@ -50,6 +50,8 @@ interface Sim {
   catalogDelay: number;
   /** How often catalog() was asked: each one is an agent started only to read its options. */
   catalogReads: number;
+  /** How often Codex's official rate-limit endpoint was read. */
+  quotaReads: number;
   /** What chooseImage() answers next (null = the user cancelled), and the picture the host keeps. */
   pickImage: { name: string; dataUrl: string } | null;
   image: string | null;
@@ -306,7 +308,7 @@ export class FakeHost implements PanelHost {
     this._locale = o.locale ?? "en-US";
     this.settings.welcomed = !o.welcome;
     const sim: Sim = {
-      opened: [], prompts: [], doctorMode: o.doctor ?? "ok", searchFails: false, startFails: null, catalogFails: [], pickFolder: "/Users/you/Documents/Projects/hiring-audits/paper-notes", pickImage: { name: "kyoto-evening.jpg", dataUrl: SAMPLE_IMAGE }, image: null, preparedCwd: [], catalogDelay: o.catalogDelay ?? 120, catalogReads: 0, data: { cleared: 0, revealed: 0, resets: 0 }, nextAnswer: null, saved: [], saveTo: "/Users/you/Downloads", notes: [], noteFails: null, contextUsage: null, speed: o.speed ?? 18, writes: [], keys: {}, closed: 0,
+      opened: [], prompts: [], doctorMode: o.doctor ?? "ok", searchFails: false, startFails: null, catalogFails: [], pickFolder: "/Users/you/Documents/Projects/hiring-audits/paper-notes", pickImage: { name: "kyoto-evening.jpg", dataUrl: SAMPLE_IMAGE }, image: null, preparedCwd: [], catalogDelay: o.catalogDelay ?? 120, catalogReads: 0, quotaReads: 0, data: { cleared: 0, revealed: 0, resets: 0 }, nextAnswer: null, saved: [], saveTo: "/Users/you/Downloads", notes: [], noteFails: null, contextUsage: null, speed: o.speed ?? 18, writes: [], keys: {}, closed: 0,
       catalogs: { ...CATALOGS, ...(o.bigPi ? { pi: bigPiCatalog() } : {}) },
       statuses: [
         { id: "claude-code", label: "Claude Code", available: true, account: "Claude Max" },
@@ -323,6 +325,10 @@ export class FakeHost implements PanelHost {
     sim.setContext(o.context ?? "item");
     if (!o.noHistory) this.seedHistory(!!o.stress);
     this.runtime = {
+      codexQuota: async () => {
+        sim.quotaReads++;
+        return { windows: [{ window: "5h", remainingPercent: 77, resetAt: Date.now() + 2 * 60 * 60 * 1000 }, { window: "weekly", remainingPercent: 55, resetAt: Date.now() + 4 * 24 * 60 * 60 * 1000 }] };
+      },
       detect: async () => { await sleep(10); return this.statuses(); },
       catalog: async (b) => {
         sim.catalogReads++;

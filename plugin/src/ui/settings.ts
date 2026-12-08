@@ -233,6 +233,7 @@ export function settingsView(host: SettingsHost, o: SettingsDeps): { el: HTMLEle
         flag("showThinking", t("settings.chat.thinking"), t("settings.chat.thinkingHint")),
         flag("expandTools", t("settings.chat.tools"), t("settings.chat.toolsHint")),
         flag("showUsage", t("settings.chat.usage"), t("settings.chat.usageHint")),
+        flag("showCodexQuota", t("settings.chat.codexQuota"), t("settings.chat.codexQuotaHint")),
         flag("openAtStart", t("settings.chat.openAtStart"), ""),
         h("div.fields", null,
           selectField(t("settings.chat.titleSource"), [
