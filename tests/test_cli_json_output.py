@@ -13,14 +13,15 @@ import pytest
 from conftest import DummyContext, FakeZotero
 
 from zotero_mcp import cli_json
-from zotero_mcp.library import ApiBackend
 from zotero_mcp.cli_standalone import (
     _fetch_projected,
     _keys_from_markdown,
     build_parser,
     cmd_get,
     cmd_search,
+    main,
 )
+from zotero_mcp.library import ApiBackend
 from zotero_mcp.tools.retrieval import _format_children_detailed, get_item_metadata
 
 
@@ -580,6 +581,107 @@ class TestGetCommand:
 # ---------------------------------------------------------------------------
 # Flag placement
 # ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("argv", [
+    ["--json", "read", "KEY", "--start-page", "nope"],
+    ["read", "--json", "KEY", "--start-page", "nope"],
+    ["read", "KEY", "--start-page", "nope", "--json"],
+])
+def test_json_argument_error(monkeypatch, capsys, argv):
+    monkeypatch.setattr("sys.argv", ["zotero-cli", *argv])
+
+    with pytest.raises(SystemExit) as exc:
+        main()
+
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert captured.err == ""
+    assert captured.out.count("\n") == 1
+    assert payload["ok"] is False
+    assert payload["schema"] == 1
+    assert payload["command"] == "read"
+    assert payload["error"]["code"] == "argument_error"
+    assert "--start-page" in payload["error"]["message"]
+    assert "nope" in payload["error"]["message"]
+
+
+@pytest.mark.parametrize("argv", [
+    ["read", "KEY", "--start-page", "nope"],
+    ["read", "KEY", "--start-page", "nope", "--", "--json"],
+])
+def test_argument_error_prints_argparse_usage(monkeypatch, capsys, argv):
+    monkeypatch.setattr("sys.argv", ["zotero-cli", *argv])
+
+    with pytest.raises(SystemExit) as exc:
+        main()
+
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("usage: zotero-cli read")
+    assert "--start-page" in captured.err
+    assert "invalid int value: 'nope'" in captured.err
+
+
+@pytest.mark.parametrize(("argv", "heading"), [
+    (["--json", "read", "--help"], "usage: zotero-cli read"),
+    (["--json", "--json-schema"], "zotero-cli --json output contract"),
+])
+def test_json_flag_keeps_help_and_schema_output(monkeypatch, capsys, argv, heading):
+    monkeypatch.setattr("sys.argv", ["zotero-cli", *argv])
+
+    with pytest.raises(SystemExit) as exc:
+        main()
+
+    assert exc.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith(heading)
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize("argv", [
+    ["add", "csl-json"],
+    ["--json", "add", "csl-json"],
+    ["add", "--json", "csl-json"],
+])
+def test_csl_json_payload_does_not_select_json_error_output(monkeypatch, capsys, argv):
+    monkeypatch.setattr("sys.argv", [
+        "zotero-cli", *argv, "--json", "{}", "--attach-mode", "invalid",
+    ])
+
+    with pytest.raises(SystemExit) as exc:
+        main()
+
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    if "--json" in argv:
+        assert captured.err == ""
+        payload = json.loads(captured.out)
+        assert payload["ok"] is False
+        assert payload["command"] == "add csl-json"
+        assert payload["error"]["code"] == "argument_error"
+        assert "--attach-mode" in payload["error"]["message"]
+    else:
+        assert captured.out == ""
+        assert captured.err.startswith("usage: zotero-cli add csl-json")
+        assert "invalid choice: 'invalid'" in captured.err
+
+
+def test_json_error_before_command_uses_cli_name(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["zotero-cli", "--json", "unknown-command"])
+
+    with pytest.raises(SystemExit) as exc:
+        main()
+
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["command"] == "zotero-cli"
+    assert payload["error"]["code"] == "argument_error"
+    assert "unknown-command" in payload["error"]["message"]
+
 
 class TestFlagPlacement:
     @pytest.mark.parametrize("argv", [

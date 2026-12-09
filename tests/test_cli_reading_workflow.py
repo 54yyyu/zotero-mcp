@@ -17,6 +17,7 @@ These pin the fixes.
 import argparse
 import json
 import os
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -34,6 +35,7 @@ from zotero_mcp.cli_standalone import (
     _resolve_color,
     build_parser,
 )
+from zotero_mcp.extract import ExtractedDoc
 
 fitz = pytest.importorskip("fitz")
 
@@ -111,6 +113,81 @@ class TestFailureReporting:
         assert json.loads(capsys.readouterr().out)["ok"] is True
 
 
+def test_read_error_heading_is_success(capsys):
+    text = "# Error analysis.md, lines 1-50 of 60\n\nbody"
+    args = _args(item_key="KEY", start_page=1, end_page=50)
+
+    with patch("zotero_mcp.cli_standalone.setup_zotero_environment"), patch(
+        "zotero_mcp.tools.read_pdf.read_pdf_text", return_value=text
+    ):
+        cli_standalone.cmd_read(args)
+
+    captured = capsys.readouterr()
+    assert captured.out == text + "\n"
+    assert captured.err == ""
+
+
+def test_read_preserves_literal_tool_name(capsys):
+    text = (
+        "# Paper.md, lines 1-50 of 60\n\n"
+        "The text says zotero_read_pdf_pages here.\n"
+        "Consider using zotero_semantic_search to find specific content."
+    )
+    args = _args(item_key="KEY", start_page=1, end_page=50)
+
+    with patch("zotero_mcp.cli_standalone.setup_zotero_environment"), patch(
+        "zotero_mcp.tools.read_pdf.read_pdf_text", return_value=text
+    ):
+        cli_standalone.cmd_read(args)
+
+    captured = capsys.readouterr()
+    assert captured.out == text + "\n"
+    assert captured.err == ""
+
+
+def test_read_size_warning_uses_surface_vocabulary(monkeypatch, capsys, tmp_path):
+    from zotero_mcp.tools import read_pdf
+
+    quoted_advice = (
+        "Consider using zotero_semantic_search to find specific content instead of reading full pages."
+    )
+    page = f"The paper quotes this advice: {quoted_advice}\n\n" + "Long page text. " * 1300
+    doc = ExtractedDoc(
+        text=page, pages=(page,), page_numbers=(0,), page_count=1, source="pdf", needs_ocr=(),
+    )
+    monkeypatch.setattr(read_pdf, "_page_range", lambda *a, **kw: nullcontext(
+        (tmp_path / "paper.pdf", "Paper", 1, 1, ""),
+    ))
+    monkeypatch.setattr(read_pdf, "extract_pdf", lambda *a, **kw: doc)
+    monkeypatch.setattr(read_pdf, "_garbled_content_flags", lambda *a: {})
+    monkeypatch.setattr(cli_standalone, "setup_zotero_environment", lambda: None)
+
+    cli_standalone.cmd_read(_args(item_key="KEY", start_page=1, end_page=1))
+    captured = capsys.readouterr()
+    mcp = read_pdf.read_pdf_text("KEY", 1, ctx=MagicMock())
+
+    cli_warning, cli_body = captured.out.split("\n\n", 1)
+    mcp_warning, mcp_body = mcp.split("\n\n", 1)
+    assert cli_warning.startswith("*Response size:")
+    assert "Consider using `zotero-cli search --mode semantic`" in cli_warning
+    assert quoted_advice in mcp_warning
+    assert page.rstrip() in cli_body
+    assert cli_body == mcp_body + "\n"
+    assert captured.err == ""
+
+
+def test_fulltext_continuation_uses_surface_vocabulary():
+    from zotero_mcp.tools import retrieval
+
+    _, cli_notice = retrieval._fulltext_section_heading(
+        True, 15, 10, "KEY", ctx=cli_standalone.CLIContext(),
+    )
+    _, mcp_notice = retrieval._fulltext_section_heading(True, 15, 10, "KEY")
+
+    assert "`zotero-cli read KEY --start-page 11`" in cli_notice
+    assert "zotero_read_pdf_pages(item_key='KEY', start_page=11)" in mcp_notice
+
+
 class TestCliVocabulary:
     def test_mcp_tool_names_become_cli_commands(self):
         text = "Consider using zotero_semantic_search to find specific content."
@@ -178,7 +255,7 @@ class TestArgumentHelpers:
 
 
 # ---------------------------------------------------------------------------
-# annotations create / batch / layout handlers
+# annotations create / update / batch / layout handlers
 # ---------------------------------------------------------------------------
 
 class TestCreateForwarding:
@@ -195,6 +272,31 @@ class TestCreateForwarding:
         assert kwargs["text"] is None
         assert kwargs["color"] == "#a28ae5"
         assert kwargs["tags"] == ["a", "b"]
+
+
+class TestUpdateForwarding:
+    """`annotations update --color` takes the names `create` takes: the skill
+    says colors take Zotero's names, and Zotero refuses a name stored as
+    annotationColor ("Invalid annotation color")."""
+
+    def _color_sent(self, color):
+        annotations = MagicMock()
+        annotations.change_annotation.return_value = "Successfully updated annotation"
+        args = _args(subcommand="update", annotation_key="K1", text=None, comment=None,
+                     color=color, add_tags=None, remove_tags=None, rect=None, page=None)
+        env, tools = _with_tools(annotations)
+        with env, tools:
+            cli_standalone.cmd_annotations(args)
+        return annotations.change_annotation.call_args.kwargs["color"]
+
+    def test_color_name_reaches_the_tool_as_hex(self, capsys):
+        assert self._color_sent("Blue") == "#2ea8e5"
+
+    def test_hex_passes_through(self, capsys):
+        assert self._color_sent("#123456") == "#123456"
+
+    def test_absent_color_stays_absent(self, capsys):
+        assert self._color_sent(None) is None
 
 
 class TestUnderlineForwarding:
