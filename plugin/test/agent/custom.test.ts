@@ -115,6 +115,19 @@ test("a saved chat is resumed with a custom agent through session/load", async (
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
+test("a custom agent without loadSession is not sent session/load: the resume fails fast as a ResumeError", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "zmc-custom-"));
+  const config = { label: "omp", command: process.execPath, args: [mock], env: { MOCK_VARIANT: "omp", MOCK_LOAD: "none" } };
+  const native = createNodeSpawner({ baseEnv: { HOME: cwd, PATH: "", ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) } });
+  const runtime = createRuntime({ spawner: native, bridgeDir: join(cwd, "never-install"), customAgent: () => config });
+  try {
+    // A ResumeError is what makes the panel go on in a fresh session (chat.resumeFresh); the mock would answer -32601.
+    await assert.rejects(runtime.start({ backend: "custom", cwd, brief: "", resumeSessionId: "mock-old" }), (e: Error) => e.name === "ResumeError" && /cannot load a saved session/.test(e.message));
+    const session = await runtime.start({ backend: "custom", cwd, brief: "" });
+    await session.close();
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
 test("custom detection checks executables without launching an agent or probing its login", async () => {
   const calls: string[][] = [];
   const spawner = {
