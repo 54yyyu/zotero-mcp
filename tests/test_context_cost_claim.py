@@ -1,10 +1,11 @@
-"""The CLI-is-cheaper claim stays true as both sides change.
+"""The context-cost numbers the docs quote stay true as both sides change.
 
-The README and CHANGELOG say the CLI + skill route costs far less fixed
-context than the MCP tool surface. That claim is only worth making while it
-holds, and both sides drift: tools get added, the skill gets longer. These
-assert the *relationship* rather than exact counts, so ordinary edits don't
-fail the build but a change that invalidates the claim does.
+The README and docs/cli.md say the skill puts far less in context than the
+MCP tool surface before it is used, and still clearly less once its body
+loads (with the full reference read, the two cost about the same). Both sides
+drift: tools get added, the skill gets longer. These cap each side a little
+above its measured size and assert the relationship with enough margin to
+catch real growth.
 
 Run `python scripts/measure_context_cost.py` for the current numbers.
 """
@@ -80,24 +81,27 @@ class TestTheClaim:
         """This is the headline: until the skill fires, the CLI route puts
         almost nothing in context."""
         frontmatter = report["skill"]["frontmatter"]
-        assert frontmatter * 20 < default_profile["tokens"], (
-            f"skill frontmatter ({frontmatter}) should be far under 1/20th of "
+        assert frontmatter * 50 < default_profile["tokens"], (
+            f"skill frontmatter ({frontmatter}) should be under 1/50th of "
             f"the MCP default surface ({default_profile['tokens']})"
         )
 
-    def test_the_whole_skill_still_costs_less_than_the_tool_surface(
+    def test_the_whole_skill_costs_under_half_the_tool_surface(
         self, report, default_profile
     ):
-        """A skill that grew past the surface it replaces would have lost the
-        argument, however good its advice."""
-        assert report["skill"]["skill_total"] < default_profile["tokens"]
+        """The docs say the loaded skill is still clearly smaller than the
+        surface (about 2.6x). Under half keeps that true with a real margin."""
+        skill_total = report["skill"]["skill_total"]
+        assert skill_total * 2 < default_profile["tokens"], (
+            f"skill with body ({skill_total}) should be under half the MCP "
+            f"default surface ({default_profile['tokens']})"
+        )
 
     # Not asserted: skill + full command reference against the default
-    # surface. It held by 98 tokens (7,944 against 8,042) until the tool
-    # schemas stopped advertising null defaults, which took the surface to
-    # 7,752. The reference is read only when the skill body sends the agent
-    # there, and making the tool surface smaller must not fail the build, so
-    # the comparison that is kept is the one above: the skill as it loads.
+    # surface. With the reference read the two cost about the same (8,312
+    # against 7,891 when this was written) and the docs say so. The reference
+    # is read only when the skill body sends the agent there, and making the
+    # tool surface smaller must not fail the build.
 
 
 class TestReportShape:
@@ -118,10 +122,20 @@ class TestReportShape:
 #: and lands lower. Set a little above the measured value so wording tweaks
 #: pass but growth fails. If a change legitimately needs more, raise the
 #: number here and say why in the PR: that is a choice, not an accident.
+#: Headroom when last raised (#919): default 7,891 measured (9 tokens left),
+#: none 6,648 (102), all 11,147 (3). A new default tool will not fit.
 SURFACE_CEILINGS = {
     "(unset - default)": 7_900,
     "none": 6_750,
     "all": 11_150,
+}
+
+#: Ceilings on the skill, same rule as above. Measured 98 (frontmatter, in
+#: context always) and 2,991 (frontmatter + body, once the skill fires). The
+#: full reference is not capped: it is generated from the CLI's argument parser.
+SKILL_CEILINGS = {
+    "frontmatter": 110,
+    "skill_total": 3_100,
 }
 
 
@@ -134,4 +148,15 @@ class TestSurfaceCeiling:
         assert row["tokens"] <= ceiling, (
             f"{profile}: tool surface is {row['tokens']} tokens, over its "
             f"{ceiling} ceiling. Heaviest tools: {top}. Trim before raising it."
+        )
+
+
+class TestSkillCeiling:
+    @pytest.mark.parametrize("part", sorted(SKILL_CEILINGS))
+    def test_skill_stays_under_its_ceiling(self, report, part):
+        tokens = report["skill"][part]
+        ceiling = SKILL_CEILINGS[part]
+        assert tokens <= ceiling, (
+            f"skill {part} is {tokens} tokens, over its {ceiling} ceiling. "
+            f"Trim before raising it."
         )
