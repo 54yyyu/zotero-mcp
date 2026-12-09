@@ -4,10 +4,10 @@ import json
 import logging as _logging
 import os
 import re
+import shlex
 import tempfile
 import time as _time
 from typing import Literal
-
 
 from zotero_mcp import client as _client
 from zotero_mcp import library as _library
@@ -23,6 +23,10 @@ from zotero_mcp.tools import _helpers
 #: is configured. Reading is token-bound where indexing is recall-bound, so
 #: this cap is deliberately separate from ``pdf_max_pages``.
 DEFAULT_FULLTEXT_DISPLAY_MAX = 10
+
+_FULLTEXT_SIZE_HINT = (
+    "Consider using zotero_semantic_search to find specific content instead of reading full papers."
+)
 
 
 def _fulltext_display_max_pages() -> int:
@@ -47,7 +51,7 @@ def _fulltext_error(metadata: str, detail: str) -> str:
 
 
 def _fulltext_section_heading(
-    truncated: bool, page_count: int | None, max_pages: int, item_key: str
+    truncated: bool, page_count: int | None, max_pages: int, item_key: str, *, ctx: object = None,
 ) -> tuple[str, str]:
     """Return the "Full Text" heading and any page-limit notice.
 
@@ -58,12 +62,17 @@ def _fulltext_section_heading(
     """
     if not truncated:
         return "## Full Text", ""
+    next_page = max_pages + 1
+    continuation = _helpers._format_hint(
+        ctx, f"zotero_read_pdf_pages(item_key='{item_key}', start_page={next_page})",
+        cli=f"`zotero-cli read {shlex.quote(item_key)} --start-page {next_page}`",
+    )
     return (
         f"## Full Text (pages 1-{max_pages} of {page_count} — TRUNCATED)",
         f"> Only the first {max_pages} of {page_count} pages were extracted. "
         f"Raise `semantic_search.extraction.fulltext_display_max_pages` in the "
         f"zotero-mcp config to read more of the document in one call, or use "
-        f"zotero_read_pdf_pages(item_key='{item_key}', start_page={max_pages + 1}) "
+        f"{continuation} "
         f"to read on from where this stops.",
     )
 
@@ -191,6 +200,7 @@ def get_item_fulltext(
         # This avoids pyzotero dump() failures on linked file:// attachments
         # when using remote clients over SSE/HTTP.
         max_pages = _fulltext_display_max_pages()
+        size_hint = _helpers._format_hint(ctx, _FULLTEXT_SIZE_HINT)
         local_extract_error_msg = None
         try:
             from zotero_mcp.local_db import LocalZoteroReader
@@ -211,14 +221,14 @@ def get_item_fulltext(
                         if extracted and extracted.text:
                             ctx.info(f"Retrieved full text from local storage ({extracted.source})")
                             heading, notice = _fulltext_section_heading(
-                                extracted.truncated, extracted.page_count, max_pages, item_key
+                                extracted.truncated, extracted.page_count, max_pages, item_key, ctx=ctx,
                             )
                             body = "\n\n".join(
                                 part for part in (heading, notice, extracted.text) if part
                             )
                             return _helpers._prepend_size_warning(
                                 f"{metadata}\n\n---\n\n{body}",
-                                "Consider using zotero_semantic_search to find specific content instead of reading full papers."
+                                size_hint,
                             )
         except Exception as local_extract_error:
             local_extract_error_msg = str(local_extract_error)
@@ -241,7 +251,7 @@ def get_item_fulltext(
                 ctx.info("Successfully retrieved full text from Zotero's index")
                 return _helpers._prepend_size_warning(
                     f"{metadata}\n\n---\n\n## Full Text\n\n{full_text_data['content']}",
-                    "Consider using zotero_semantic_search to find specific content instead of reading full papers."
+                    size_hint,
                 )
         except Exception as fulltext_error:
             ctx.info(f"Couldn't retrieve indexed full text: {str(fulltext_error)}")
@@ -272,12 +282,12 @@ def get_item_fulltext(
                             f"converting file to markdown: {download.path.name}",
                         )
                     heading, notice = _fulltext_section_heading(
-                        doc.truncated, doc.page_count, max_pages, item_key
+                        doc.truncated, doc.page_count, max_pages, item_key, ctx=ctx,
                     )
                     body = "\n\n".join(part for part in (heading, notice, doc.text) if part)
                     return _helpers._prepend_size_warning(
                         f"{metadata}\n\n---\n\n{body}",
-                        "Consider using zotero_semantic_search to find specific content instead of reading full papers."
+                        size_hint,
                     )
 
                 error_details = "\n".join(f"  - {err}" for err in download.errors) or "  - No download source succeeded"

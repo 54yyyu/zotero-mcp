@@ -20,6 +20,7 @@ import argparse
 import json
 import re
 import sys
+from typing import NoReturn
 
 from zotero_mcp import cli_json as _cli_json
 
@@ -61,6 +62,9 @@ class CLIContext:
 
     def warning(self, message: str) -> None:
         print(f"[WARN] {message}", file=sys.stderr)
+
+    def format_hint(self, hint: str, *, cli: str | None = None) -> str:
+        return _cli_vocabulary(hint) if cli is None else cli
 
     def error(self, message: str) -> None:
         if self._verbose:
@@ -140,8 +144,6 @@ def _out(args, command: str, *, data=None, text: str | None = None) -> None:
     branch on `ok`, and never has to guess whether a field was extracted
     reliably.
     """
-    if text is not None:
-        text = _cli_vocabulary(text)
     failed = data is None and text is not None and _reports_failure(text)
     _flush_errors(args, text if failed else None, text)
     if failed:
@@ -192,6 +194,7 @@ _CLI_EQUIVALENTS = {
 
 
 def _cli_vocabulary(text: str) -> str:
+    """Translate tool names in an advice fragment written by a tool."""
     for tool_name, command in _CLI_EQUIVALENTS.items():
         if tool_name in text:
             text = text.replace(tool_name, command)
@@ -744,7 +747,7 @@ def _annotations_batch(args, annotations, ctx) -> None:
         for position, outcome in zip(positions, outcomes):
             results[position] = {**outcome, "index": position + 1}
             if not outcome["ok"]:
-                results[position]["error"] = _cli_vocabulary(outcome["error"].strip())
+                results[position]["error"] = outcome["error"].strip()
 
     failed = [r for r in results if not r["ok"]]
     skipped = [r for r in results if r.get("skipped")]
@@ -995,7 +998,7 @@ def _add_folder(args, write_mod, collections, tags, if_exists, create_missing, c
                 page_check="thin_only", ctx=ctx)
             match = _ADDED_KEY_RE.search(added)
             if not match:
-                row["status"] = "failed: " + _cli_vocabulary(added.strip().splitlines()[0])
+                row["status"] = "failed: " + added.strip().splitlines()[0]
                 continue
             row["item_key"] = match.group(1)
             if if_exists == "skip" and added.startswith("Already in library"):
@@ -1003,7 +1006,7 @@ def _add_folder(args, write_mod, collections, tags, if_exists, create_missing, c
                 continue
             attached = write_mod.attach_file(item_key=row["item_key"], file_path=path, ctx=ctx)
             if _reports_failure(attached):
-                row["status"] = "added, not attached: " + _cli_vocabulary(attached.strip().splitlines()[0])
+                row["status"] = "added, not attached: " + attached.strip().splitlines()[0]
             else:
                 row["status"] = (
                     ("already in the library, " if added.startswith("Already in library") else "added, ")
@@ -1447,8 +1450,7 @@ def cmd_read(args):
             args.item_key, find, args.start_page, args.end_page,
             context=getattr(args, "context", 12), ctx=_ctx(args),
         )
-        _out(args, "read", data=result if _json_mode(args) else None,
-             text=read_pdf_mod.format_find(result))
+        _out(args, "read", data=result, text=read_pdf_mod.format_find(result))
         return
 
     if as_image:
@@ -1482,8 +1484,7 @@ def cmd_read(args):
     )
     _out(args, "read",
          data={"item_key": args.item_key, "start_page": args.start_page,
-               "end_page": args.end_page, "text": text, "chars": len(text)}
-         if _json_mode(args) else None,
+               "end_page": args.end_page, "text": text, "chars": len(text)},
          text=text)
 
 
@@ -1704,8 +1705,59 @@ def _fail(args, command: str, message: str, code: str = "error"):
 # Argument parser
 # ---------------------------------------------------------------------------
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+class _CliArgumentParser(argparse.ArgumentParser):
+    _root: "_CliArgumentParser | None" = None
+    _argv: list[str] | None = None
+
+    def error(self, message: str) -> NoReturn:
+        root = self._root or self
+        if root._argv is not None:
+            json_out, command = root._error_context(root._argv)
+            if json_out:
+                _cli_json.emit_error(command, message, code="argument_error")
+                self.exit(2)
+        super().error(message)
+
+    def _error_context(self, argv: list[str]) -> tuple[bool, str]:
+        """Find the output flag even if argparse stopped before reaching it."""
+        parser: argparse.ArgumentParser = self
+        command: list[str] = []
+        json_out = False
+        # Parsers with children have only flags that take no values before
+        # their subcommand. The first positional selects that child parser.
+        subcommands = self._subcommands(parser)
+        for arg in argv:
+            if arg == "--":
+                break
+            if arg.startswith("--"):
+                option = arg.partition("=")[0]
+                options = parser._option_string_actions
+                action = options.get(option)
+                if action is None and parser.allow_abbrev and "--json".startswith(option):
+                    matches = [candidate for flag, candidate in options.items() if flag.startswith(option)]
+                    if len(matches) == 1:
+                        action = matches[0]
+                if action is not None and action.dest == "json_out":
+                    json_out = True
+            elif subcommands and (not arg.startswith("-") or arg == "-"):
+                child = subcommands.get(arg)
+                subcommands = {}
+                if child is not None:
+                    command.append(arg)
+                    parser = child
+                    subcommands = self._subcommands(parser)
+        return json_out, " ".join(command) or "zotero-cli"
+
+    @staticmethod
+    def _subcommands(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                return action.choices
+        return {}
+
+
+def build_parser(*, argv: list[str] | None = None) -> argparse.ArgumentParser:
+    parser = _CliArgumentParser(
         description="Zotero CLI — standalone library access without an MCP server.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
@@ -1723,6 +1775,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  zotero-cli db status\n"
         ),
     )
+    parser._argv = argv
     parser.add_argument("-v", "--verbose", action="store_true", help="Show verbose output")
     parser.add_argument(
         "--json", action="store_true", dest="json_out",
@@ -1747,6 +1800,7 @@ def build_parser() -> argparse.ArgumentParser:
             # is the payload there, and the envelope flag goes before it.
             kwargs.setdefault("conflict_handler", "resolve")
             p = plain_add_parser(*args, **kwargs)
+            p._root = parser
             p.add_argument("-v", "--verbose", action="store_true",
                            default=argparse.SUPPRESS, help=argparse.SUPPRESS)
             p.add_argument("--json", action="store_true", dest="json_out",
@@ -2277,8 +2331,9 @@ def main():
 
     _serverless.enable()
     tolerate_console_encoding()
-    parser = build_parser()
-    args = parser.parse_args()
+    argv = sys.argv[1:]
+    parser = build_parser(argv=argv)
+    args = parser.parse_args(argv)
 
     if getattr(args, "json_schema", False):
         print(JSON_SCHEMA_DOC)

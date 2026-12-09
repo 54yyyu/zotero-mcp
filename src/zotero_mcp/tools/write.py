@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import tempfile
 import time as _time
@@ -4891,12 +4892,16 @@ def get_pdf_outline(
                 f"{_utils.install_hint('pdf')}"
             )
         if outcome.status == "crashed":
+            key = shlex.quote(attachment_key)
+            hint = _helpers._format_hint(
+                ctx, "Try zotero_read_pdf_pages or zotero_get_item_fulltext for this item instead.",
+                cli=f"Try `zotero-cli read {key} --start-page 1` or `zotero-cli get fulltext {key}` instead.",
+            )
             return (
                 f"Could not read the outline of attachment `{attachment_key}`: "
                 f"the PDF reader crashed on this file ({outcome.detail}). The "
                 "crash was contained in a separate process, so the server is "
-                "unaffected. Try zotero_read_pdf_pages or "
-                "zotero_get_item_fulltext for this item instead."
+                f"unaffected. {hint}"
             )
         if outcome.status == "timeout":
             return (
