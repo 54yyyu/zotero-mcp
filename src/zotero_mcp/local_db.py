@@ -116,12 +116,20 @@ class FulltextExtraction:
     :class:`~zotero_mcp.extract.ExtractedDoc`. They carry their defaults on
     the cache paths, which are not page-capped and keep no page bookkeeping
     (#448).
+
+    ``attachment_key`` and ``filename`` name the file the text came from, and
+    ``other_attachments`` the item's other readable files as ``(key,
+    filename)`` pairs, so a reader can tell the article from a supplement and
+    ask for another by key (#895). Empty when the source is unknown.
     """
 
     text: str
     source: str
     page_count: int | None = None
     truncated: bool = False
+    attachment_key: str = ""
+    filename: str = ""
+    other_attachments: tuple[tuple[str, str], ...] = ()
 
 
 def _read_string_pref(prefs_path: Path, pref: str) -> str | None:
@@ -1882,7 +1890,11 @@ class LocalZoteroReader:
             candidates.append((category, size, resolved))
             keys.setdefault(resolved, key)
 
-        target = pick_by_priority(candidates, self.attachment_priority)
+        # By name too, so the article beats a larger supplement (#895).
+        target = pick_by_priority(
+            candidates, self.attachment_priority,
+            identity=lambda path: (path.name, keys.get(path, "")),
+        )
         if target is None:
             return None
         return target, keys.get(target, "")
@@ -1974,7 +1986,7 @@ class LocalZoteroReader:
         return None
 
     def extract_fulltext_detailed(
-        self, item_id: int, item_key: str | None = None
+        self, item_id: int, item_key: str | None = None, *, list_others: bool = False
     ) -> FulltextExtraction | None:
         """Extract fulltext from the item's best attachment, with page limits.
 
@@ -1998,9 +2010,28 @@ class LocalZoteroReader:
         ``page_count`` and ``truncated`` are whatever the parser reported, so
         they are set on that path alone: both caches store flat text with no
         page bookkeeping, and neither is page-capped to begin with (#448).
+
+        The result names the chosen file when there is one. ``list_others``
+        also lists the item's other readable attachments, one more sqlite
+        read, so only the reading tool asks for it, not the indexing loops.
         """
         chosen = self._resolve_extraction_target(item_id)
+        extraction = self._extract_chosen(item_id, chosen, item_key)
+        if extraction and chosen:
+            extraction.attachment_key = chosen[1]
+            extraction.filename = chosen[0].name
+            if list_others:
+                extraction.other_attachments = tuple(
+                    (key, _api_filename(path).rsplit("\\", 1)[-1])
+                    for key, path, ctype in self._iter_parent_attachments(item_id)
+                    if key != chosen[1] and path
+                    and categorize_attachment(_api_filename(path), ctype)
+                )
+        return extraction
 
+    def _extract_chosen(
+        self, item_id: int, chosen: tuple[Path, str] | None, item_key: str | None
+    ) -> FulltextExtraction | None:
         # 1. Best attachment by the configured priority.
         if chosen:
             target, attachment_key = chosen
