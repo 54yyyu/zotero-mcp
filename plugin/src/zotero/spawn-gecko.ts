@@ -1,6 +1,6 @@
 // Spawner for Gecko: Subprocess.sys.mjs underneath. agent/ is handed this instead of node:child_process.
 import type { Proc, Spawner } from "../types.ts";
-import { cmdLine, shimTarget } from "../agent/windows.ts";
+import { cmdLine, shimTarget, windowsEnvFrom, windowsPathSearch } from "../agent/windows.ts";
 
 const FALLBACK_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
@@ -110,13 +110,10 @@ class GeckoProc implements Proc {
 
 let baseEnvCache: Promise<Record<string, string>> | null = null;
 
-/** Windows has no login shell: the process env as `set` prints it, with PATH spelled PATH (it is `Path` there) and HOME as the profile folder. */
+/** Windows has no login shell: enumerate variable names via `set`, then read lossless Unicode values from Services.env (#921). */
 async function loadWindowsEnv(): Promise<Record<string, string>> {
-  const env = parseEnv(await quick(Services.env.get("ComSpec") || system32("cmd.exe"), ["/d", "/c", "set"]));
-  const path = Object.keys(env).find((k) => k.toUpperCase() === "PATH");
-  if (path && path !== "PATH") { env.PATH = env[path]!; delete env[path]; }
-  if (!env.HOME && env.USERPROFILE) env.HOME = env.USERPROFILE;
-  return env;
+  const raw = await quick(Services.env.get("ComSpec") || system32("cmd.exe"), ["/d", "/c", "set"]);
+  return windowsEnvFrom(raw, Services.env);
 }
 
 async function loadBaseEnv(): Promise<Record<string, string>> {
@@ -186,5 +183,13 @@ export function createGeckoSpawner(): Spawner {
     baseEnv() {
       return (baseEnvCache ??= loadBaseEnv());
     },
+    ...(isWindows()
+      ? {
+          pathSearch(name: string, env: Record<string, string>) {
+            const sp = Subprocess();
+            return windowsPathSearch((candidate, searchEnv) => sp.pathSearch(candidate, searchEnv), name, env);
+          },
+        }
+      : {}),
   };
 }

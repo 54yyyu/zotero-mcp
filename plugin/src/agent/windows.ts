@@ -21,3 +21,73 @@ export async function readShimTarget(spawner: Spawner, env: Record<string, strin
 
 /** The command line for a `.cmd`/`.bat` that is not an npm shim: through cmd.exe, which is only safe while no argument has a space or a quote. */
 export const cmdLine = (comspec: string, file: string, args: string[]): [string, string[]] => [comspec, ["/d", "/c", file, ...args]];
+
+/** Executable extensions Windows runs from a PATH search (skips extensionless npm shims). */
+export const WINDOWS_EXECUTABLE = /\.(exe|cmd|bat|com)$/i;
+const DEFAULT_WINDOWS_EXTS = [".exe", ".cmd", ".bat", ".com"] as const;
+const CORE_WINDOWS_ENV_KEYS = ["PATH", "Path", "PATHEXT", "USERPROFILE", "HOME", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "SystemRoot", "ComSpec"] as const;
+
+export interface EnvReader {
+  exists?(key: string): boolean;
+  get(key: string): string;
+}
+
+/**
+ * Build a Windows environment dictionary using `cmd.exe /d /c set` only to discover variable names,
+ * then reading lossless Unicode values through `reader` (Gecko's `Services.env`), avoiding OEM-codepage
+ * corruption of non-ASCII profile paths (#921). Normalizes `Path` to `PATH` and falls back `HOME` to `USERPROFILE`.
+ */
+export function windowsEnvFrom(rawSetOutput: string, reader: EnvReader): Record<string, string> {
+  const env: Record<string, string> = {};
+  const keys = new Set<string>(CORE_WINDOWS_ENV_KEYS);
+  for (const line of rawSetOutput.split(/\r?\n/)) {
+    const m = /^([A-Za-z_][A-Za-z0-9_()]*)=(.*)$/.exec(line);
+    if (m) {
+      env[m[1]!] = m[2]!;
+      keys.add(m[1]!);
+    }
+  }
+  for (const key of keys) {
+    try {
+      const present = reader.exists ? reader.exists(key) : reader.get(key) !== "";
+      if (present) env[key] = reader.get(key);
+    } catch { /* keep fallback from set output if reader fails */ }
+  }
+  const pathKeys = Object.keys(env).filter((k) => k.toUpperCase() === "PATH");
+  if (pathKeys.length > 0) {
+    const value = env.PATH ?? env[pathKeys[0]!]!;
+    for (const k of pathKeys) if (k !== "PATH") delete env[k];
+    env.PATH = value;
+  }
+  if (!env.HOME && env.USERPROFILE) env.HOME = env.USERPROFILE;
+  return env;
+}
+
+/**
+ * Resolve `name` via a Unicode-safe native path search (Gecko's `Subprocess.pathSearch`),
+ * probing `.exe`/`.cmd`/`.bat`/`.com` so extensionless npm shims are skipped (#921).
+ */
+export async function windowsPathSearch(
+  search: (candidate: string, env: Record<string, string>) => Promise<string>,
+  name: string,
+  env: Record<string, string>,
+): Promise<string | null> {
+  const candidates: string[] = [];
+  if (WINDOWS_EXECUTABLE.test(name)) {
+    candidates.push(name);
+  } else {
+    const pathext = (env["PATHEXT"] ?? "")
+      .split(";")
+      .map((ext) => ext.trim().toLowerCase())
+      .filter((ext) => WINDOWS_EXECUTABLE.test(`x${ext}`));
+    const exts = pathext.length > 0 ? [...new Set([...pathext, ...DEFAULT_WINDOWS_EXTS])] : [...DEFAULT_WINDOWS_EXTS];
+    for (const ext of exts) candidates.push(`${name}${ext}`);
+  }
+  for (const candidate of candidates) {
+    try {
+      const found = await search(candidate, env);
+      if (found && WINDOWS_EXECUTABLE.test(found)) return found;
+    } catch { /* not found under this extension */ }
+  }
+  return null;
+}

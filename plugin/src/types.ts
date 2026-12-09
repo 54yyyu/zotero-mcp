@@ -227,6 +227,8 @@ export interface Spawner {
   run(command: string, args: string[], opts: { cwd?: string; env: Record<string, string>; timeoutMs?: number }): Promise<{ code: number | null; stdout: string; stderr: string }>;
   /** The environment a Dock-launched app lacks: the user's login-shell PATH and friends, merged over the process env. */
   baseEnv(): Promise<Record<string, string>>;
+  /** Optional native PATH search (Gecko's Subprocess.pathSearch on Windows avoids OEM-codepage corruption in where.exe stdout). */
+  pathSearch?(name: string, env: Record<string, string>): Promise<string | null>;
 }
 
 // ───────────────────────────── ui/ ─────────────────────────────
