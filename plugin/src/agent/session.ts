@@ -313,7 +313,9 @@ export class AcpAgentSession implements AgentSession {
       let res: Obj;
       if (opts.resumeSessionId) {
         // Replayed history arrives as session/update notifications before this resolves; no turn is
-        // running, so none of it is emitted.
+        // running, so none of it is emitted. A custom agent that does not advertise loadSession gets no session/load (it
+        // might never answer it): the chat goes on in a fresh session. The built-in bridges are measured and keep their path.
+        if (spec.id === "custom" && !init.agentCapabilities?.loadSession) throw new ResumeError("the agent cannot load a saved session");
         try {
           res = asObj(await client.request("session/load", { sessionId: opts.resumeSessionId, cwd: opts.cwd, mcpServers: [], ...meta })) ?? {};
         } catch (e) {

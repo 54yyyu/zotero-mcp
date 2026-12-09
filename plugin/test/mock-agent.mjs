@@ -17,6 +17,7 @@
 //   MOCK_INIT=badversion           answer initialize with protocolVersion 99
 //   MOCK_NEW=hang                  never answer session/new
 //   MOCK_LOAD=late                 replay history AFTER the session/load response (some bridges do)
+//   MOCK_LOAD=none                 advertise loadSession: false; a session/load anyway is -32601
 //   MOCK_DUMP=<file>               write argv/cwd/pid/env facts to this file at startup (env-cleaning tests)
 //   MOCK_GRANDCHILD=1              also start a `sleep` grandchild in the same process group (its pid goes in the dump)
 import { spawn as spawnChild } from "node:child_process";
@@ -152,7 +153,7 @@ async function handle(msg) {
       if (process.env.MOCK_INIT === "hang") return;
       return reply({
         protocolVersion: process.env.MOCK_INIT === "badversion" ? 99 : 1,
-        agentCapabilities: { loadSession: true, promptCapabilities: { image: variant !== "pi" || true, embeddedContext: true } },
+        agentCapabilities: { loadSession: process.env.MOCK_LOAD !== "none", promptCapabilities: { image: variant !== "pi" || true, embeddedContext: true } },
         agentInfo: { name: "mock-acp", version: "0.0.0" },
         authMethods: [],
       });
@@ -188,6 +189,7 @@ async function handle(msg) {
     }
 
     case "session/load": {
+      if (process.env.MOCK_LOAD === "none") return fail(-32601, "Method not found: session/load");
       const sid = params?.sessionId;
       if (!sid || String(sid).startsWith("missing")) return fail(-32002, "Resource not found: session " + sid);
       const s = sessions.get(sid) ?? { brief: params?._meta?.systemPrompt?.append ?? null, model: initialModel(), effort: initialEffort(), mode: initialMode(), history: ["earlier question", "earlier answer"], cwd: params?.cwd };

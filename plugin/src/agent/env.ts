@@ -1,6 +1,7 @@
 // The environment a bridge runs in, and how we find binaries without node:fs (Gecko has none):
 // everything goes through the injected Spawner, with the login-shell PATH it gives us.
 import type { Spawner } from "../types.ts";
+import { WINDOWS_EXECUTABLE } from "./windows.ts";
 
 /** Session markers a parent Claude Code sets; left in the child's env, session/new refuses to start. */
 const PARENT_SESSION_VARS = [
@@ -47,13 +48,10 @@ export function dirnameOf(path: string): string {
   return i < 0 ? "." : i === 0 ? "/" : path.slice(0, i);
 }
 
-/** What Windows runs from a PATH search: PATHEXT minus the rest (npm also leaves an extensionless `codex` for Git Bash, which is no program here). */
-const WINDOWS_EXECUTABLE = /\.(exe|cmd|bat|com)$/i;
-
 /**
  * Resolve `name` on the login PATH to an absolute path (`command -v` in /bin/sh), or null.
  * `extraDirs` are probed too (`~/.local/bin` for claude, where its installer puts it).
- * On Windows there is no /bin/sh: `where.exe` does the PATH and PATHEXT search, and the first real executable wins.
+ * On Windows there is no /bin/sh: prefer `spawner.pathSearch` (Unicode-safe native lookup), falling back to `where.exe`.
  */
 export function findBinary(spawner: Spawner, env: Record<string, string>, name: string, extraDirs: string[] = []): Promise<string | null> {
   // Starting a session asks for the same few programs several times over (node, the agent's CLI, zotero-cli), each a
@@ -80,8 +78,17 @@ export function forgetBinaries(spawner: Spawner): void {
 async function lookUp(spawner: Spawner, env: Record<string, string>, name: string, extraDirs: string[]): Promise<string | null> {
   if (spawner.windows) {
     const path = [env["PATH"], ...extraDirs.map((d) => d.replace(/\//g, "\\"))].filter(Boolean).join(";");
+    const searchEnv = { ...env, PATH: path };
+    if (spawner.pathSearch) {
+      try {
+        const found = await spawner.pathSearch(name, searchEnv);
+        return found && WINDOWS_EXECUTABLE.test(found) ? found : null;
+      } catch {
+        return null;
+      }
+    }
     try {
-      const r = await spawner.run(`${env["SystemRoot"] ?? "C:\\Windows"}\\System32\\where.exe`, [name], { env: { ...env, PATH: path }, timeoutMs: 10_000 });
+      const r = await spawner.run(`${env["SystemRoot"] ?? "C:\\Windows"}\\System32\\where.exe`, [name], { env: searchEnv, timeoutMs: 10_000 });
       return r.code === 0 ? (r.stdout.split(/\r?\n/).map((l) => l.trim()).find((l) => WINDOWS_EXECUTABLE.test(l)) ?? null) : null;
     } catch {
       return null;
