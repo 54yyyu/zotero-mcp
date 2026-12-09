@@ -33,7 +33,7 @@
 <header class="site-header">
   <div class="wrap nav">
     <a class="brand" href="./"><svg class="logo-svg" viewBox="0 0 128 128" aria-hidden="true"><g transform="translate(4 9) scale(.94)" fill="none" stroke-linejoin="round" stroke-linecap="round"><path class="lb" d="M40 12H88a26 26 0 0 1 26 26V78a26 26 0 0 1-26 26H62L38 118V104H40a26 26 0 0 1-26-26V38a26 26 0 0 1 26-26Z" stroke-width="5.5"/><path class="lz" d="M47 39H81L47 77H81" stroke-width="8"/></g></svg>Zotero MCP</a>
-    <a class="version" href="https://github.com/54yyyu/zotero-mcp/blob/main/CHANGELOG.md" title="Latest release">v0.17.5</a>
+    <a class="version" href="https://github.com/54yyyu/zotero-mcp/blob/main/CHANGELOG.md" title="Latest release">v0.18.0</a>
     <nav class="nav-links" aria-label="Main">
       <a href="./" aria-current="page">Overview</a>
       <a href="agent/">Zotero Agent<span class="new" aria-label="new"></span></a>
@@ -140,6 +140,16 @@
 
       <div class="releases">
         <article class="release lead">
+          <div class="release-tag">0.18.0<small>Dec 2026</small></div>
+          <div>
+            <h3>A semantic index keyed by item, and <span class="hl c-yellow">one Agent row</span> in the panel</h3>
+            <p>The semantic index now keys every record by the Zotero item it belongs to. A search resolves its hits in Zotero itself, so an item you trashed or deleted drops out of the results at once, and filters (tags, item type, dates and more) apply to your library as it is now, not as it was when the item was indexed. Every readable file of an item is indexed, not one per item, along with standalone attachments, a file that appears under two items is embedded once, and a <code>.zotero-ft-cache</code> counts as a text source. <code>zotero-mcp migrate-index</code> re-keys the passages of an older index without embedding anything, and an interrupted run carries on where it stopped. Pages that pdf-inspector leaves blank are now read (it is on 1.27.1), a file is read again when the text extractor changes, and local items put their publication, tags and notes into the embedded text.</p>
+            <p>Reading got sharper too. <code>read</code> takes a Markdown or plain-text attachment by its own key and finds phrases across its blocks, <code>--find</code> sees words after a bullet or a dash, and page ranges and crop boxes are checked before anything is read. <code>zotero_get_item_fulltext</code> picks the article over a larger supplement and names the file it read, <code>zotero-cli --json</code> reports argument errors as JSON, <code>annotations update --color</code> takes Zotero&rsquo;s color names, and a collection can be copied into another library (opt-in). <code>ZOTERO_MCP_EXPOSE_LOCAL_PATHS=0</code> hides server-side file paths from the model. In the Zotero Agent panel the row of agent tabs became one Agent row that opens a list, with every name in full and the agents that are not set up folded away. A saved chat with your own agent can be resumed, a Codex installed with npm is used on macOS and Windows (and Windows profile names with accents or Chinese characters work), page citations open the right page in Reading Mode, and wide formulas stop jittering.</p>
+            <p class="fine">Before you upgrade: copy your <code>chroma_db</code> folder (0.17.1 and earlier do not read the new records), then follow "Upgrading: the semantic index" in the changelog. Saved search filters change: <code>tags</code> now means membership and several keys in one filter are ANDed. With fixes from @mronkko (#838 to #846), @laanwj (#865), @josk0 (#926, #927), @pinjun99 (#896, #920, #930, #933, #942), @rizakardas (#919), @mirinae3145 (#923), @Vaikri-costume (#936), @kskszq (#883, #906), @raullenchai (#879), @quantai1314 (#940), @h4rm00n (#913), @archerrish (#924), @FFXFF1 (#922) and @Lacus1025 (#939).</p>
+          </div>
+        </article>
+
+        <article class="release">
           <div class="release-tag">0.17.2<small>Nov 2026</small></div>
           <div>
             <h3>Annotation tools for the CLI, and <span class="hl c-yellow">named chats</span></h3>
@@ -340,10 +350,10 @@
         <h3>Context used before you type anything</h3>
         <p>An MCP server sends every tool&rsquo;s schema with every request. A skill costs <span data-cost="skill_frontmatter">98</span> tokens until it&rsquo;s used.</p>
         <ul class="bars">
-          <li class="bar" data-cost="all"><span class="bar-label">MCP, all tools<small>51 tools, every request</small></span><span class="bar-track"><span class="bar-fill mcp" style="--w:100%"></span><span class="bar-val">11,004</span></span></li>
-          <li class="bar" data-cost="default"><span class="bar-label">MCP, default tools<small>38 tools, every request</small></span><span class="bar-track"><span class="bar-fill mcp" style="--w:70.7%"></span><span class="bar-val">7,785</span></span></li>
-          <li class="bar" data-cost="skill_body"><span class="bar-label">Skill, instructions loaded<small>only when it&rsquo;s used</small></span><span class="bar-track"><span class="bar-fill skill" style="--w:26.1%"></span><span class="bar-val">2,869</span></span></li>
-          <li class="bar" data-cost="skill_frontmatter"><span class="bar-label">Skill, description only<small>always</small></span><span class="bar-track"><span class="bar-fill skill" style="--w:0.89%"></span><span class="bar-val">98</span></span></li>
+          <li class="bar" data-cost="all"><span class="bar-label">MCP, all tools<small>51 tools, every request</small></span><span class="bar-track"><span class="bar-fill mcp" style="--w:100%"></span><span class="bar-val">11,147</span></span></li>
+          <li class="bar" data-cost="default"><span class="bar-label">MCP, default tools<small>38 tools, every request</small></span><span class="bar-track"><span class="bar-fill mcp" style="--w:70.8%"></span><span class="bar-val">7,891</span></span></li>
+          <li class="bar" data-cost="skill_body"><span class="bar-label">Skill, instructions loaded<small>only when it&rsquo;s used</small></span><span class="bar-track"><span class="bar-fill skill" style="--w:26.8%"></span><span class="bar-val">2,991</span></span></li>
+          <li class="bar" data-cost="skill_frontmatter"><span class="bar-label">Skill, description only<small>always</small></span><span class="bar-track"><span class="bar-fill skill" style="--w:0.88%"></span><span class="bar-val">98</span></span></li>
         </ul>
         <p class="fine">Tokens (cl100k_base), measured with <code>scripts/measure_context_cost.py</code>. This is only the fixed cost. It doesn&rsquo;t measure whether the task succeeds or how many steps it takes.</p>
       </div>
@@ -483,7 +493,7 @@
 
 <footer class="site-footer">
   <div class="wrap foot">
-    <span>Zotero MCP v0.17.5 &middot; MIT &middot; by <a href="https://github.com/54yyyu">Steven Yu</a></span>
+    <span>Zotero MCP v0.18.0 &middot; MIT &middot; by <a href="https://github.com/54yyyu">Steven Yu</a></span>
     <nav aria-label="Footer">
       <a href="https://github.com/54yyyu/zotero-mcp">GitHub</a>
       <a href="https://pypi.org/project/zotero-mcp-server/">PyPI</a>
