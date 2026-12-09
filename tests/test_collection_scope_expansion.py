@@ -29,6 +29,8 @@ BASE_SCHEMA = [
     "CREATE TABLE groups (groupID INTEGER PRIMARY KEY, libraryID INT UNIQUE, "
     "name TEXT, description TEXT, version INT)",
     "CREATE TABLE deletedItems (itemID INTEGER PRIMARY KEY)",
+    "CREATE TABLE tags (tagID INTEGER PRIMARY KEY, name TEXT)",
+    "CREATE TABLE itemTags (itemID INT, tagID INT, type INT)",
     "CREATE TABLE itemData (itemID INT, fieldID INT, valueID INT)",
     "CREATE TABLE itemDataValues (valueID INTEGER PRIMARY KEY, value TEXT)",
     "CREATE TABLE fields (fieldID INTEGER PRIMARY KEY, fieldName TEXT)",

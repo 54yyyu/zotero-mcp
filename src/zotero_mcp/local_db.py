@@ -221,6 +221,8 @@ class ZoteroItem:
     extra: str | None = None
     date_added: str | None = None
     date_modified: str | None = None
+    publication_title: str | None = None
+    tags: list[dict] | None = None  # API-shaped: [{"tag": name}, ...]
 
     def get_searchable_text(self) -> str:
         """
@@ -2246,13 +2248,17 @@ class LocalZoteroReader:
             abstract_val.value as abstract,
             extra_val.value as extra,
             doi_val.value as doi,
+            publication_val.value as publication_title,
             -- Notes and creators are each gathered in their own subquery.
             -- Joined side by side they multiplied: an item with 3 notes and
             -- 2 creators listed every creator 3 times and every note twice,
-            -- and that text is what the semantic index embeds.
+            -- and that text is what the semantic index embeds. A note in the
+            -- trash is left out (#931).
             (SELECT GROUP_CONCAT(note, ' ') FROM (
                 SELECT n.note FROM itemNotes n
-                WHERE n.parentItemID = i.itemID ORDER BY n.itemID
+                WHERE n.parentItemID = i.itemID
+                    AND n.itemID NOT IN (SELECT itemID FROM deletedItems)
+                ORDER BY n.itemID
             )) as notes,
             (SELECT GROUP_CONCAT(name, '; ') FROM (
                 SELECT CASE
@@ -2273,6 +2279,7 @@ class LocalZoteroReader:
             + _plain_field_join("abstract", "abstractNote")
             + _plain_field_join("extra", "extra")
             + _plain_field_join("doi", "DOI")
+            + _base_field_resolved_join("publication", "publicationTitle")
             + """
         WHERE it.typeName NOT IN ('attachment', 'note', 'annotation')
         AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
@@ -2342,9 +2349,17 @@ class LocalZoteroReader:
                 notes=row['notes'],
                 extra=row['extra'],
                 date_added=row['dateAdded'],
-                date_modified=row['dateModified']
+                date_modified=row['dateModified'],
+                publication_title=row['publication_title'],
             )
             items.append(item)
+
+        # Tags in one query per chunk of items, not one per item (#931).
+        for start in range(0, len(items), _ID_CHUNK):
+            batch = items[start:start + _ID_CHUNK]
+            tags_by_item = self._fetch_tags(conn, [item.item_id for item in batch])
+            for item in batch:
+                item.tags = tags_by_item.get(item.item_id, [])
 
         return items
 

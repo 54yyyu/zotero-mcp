@@ -254,6 +254,8 @@ def _build_multilib_db(db_path):
         CREATE TABLE itemCreators (itemID INT, creatorID INT, orderIndex INT);
         CREATE TABLE creators (creatorID INTEGER PRIMARY KEY, firstName TEXT, lastName TEXT);
         CREATE TABLE deletedItems (itemID INTEGER PRIMARY KEY);
+        CREATE TABLE tags (tagID INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE itemTags (itemID INT, tagID INT, type INT);
         """
     )
     conn.execute("INSERT INTO libraries VALUES (1, 'user', 1, 1)")
@@ -292,6 +294,61 @@ def test_local_db_scan_tags_group_id_and_excludes_feeds(monkeypatch, tmp_path):
     assert set(by_key) == {"PERSONAL1", "GROUPITEM1"}, "feed item must be excluded"
     assert by_key["PERSONAL1"]["data"]["group_id"] == 0
     assert by_key["GROUPITEM1"]["data"]["group_id"] == GROUP_ID
+
+
+def test_local_scan_embeds_publication_tags_and_live_notes(monkeypatch, tmp_path):
+    """A local item's embedded text carries its publication, tags and notes (#931, ported from #933).
+
+    The publication resolves through the base-field mapping (a conference
+    paper's proceedingsTitle), and a note in the trash stays out.
+    """
+    db_path = tmp_path / "zotero.sqlite"
+    _build_multilib_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            INSERT INTO fields VALUES
+                (1, 'title'), (3, 'publicationTitle'), (4, 'proceedingsTitle');
+            INSERT INTO itemTypes VALUES (2, 'conferencePaper'), (3, 'note');
+            UPDATE items SET itemTypeID = 2 WHERE itemID = 1;
+            INSERT INTO baseFieldMappingsCombined VALUES (2, 3, 4);
+            INSERT INTO itemDataValues VALUES (6, 'Example Proceedings');
+            INSERT INTO itemData VALUES (1, 4, 6);
+            INSERT INTO tags VALUES (1, 'research'), (2, 'methods');
+            INSERT INTO itemTags VALUES (1, 1, 0), (1, 2, 1);
+            INSERT INTO items (itemID, key, itemTypeID, libraryID) VALUES
+                (5, 'NOTE1', 3, 1), (6, 'TRASHEDNOTE1', 3, 1);
+            INSERT INTO itemNotes VALUES
+                (5, 1, '<p>distinctive note text</p>'),
+                (6, 1, '<p>distinctive trashed note</p>');
+            INSERT INTO deletedItems VALUES (6);
+            """
+        )
+
+    search = _build_search(monkeypatch, _FakeChromaClient(), is_local=True)
+    search.db_path = str(db_path)
+
+    def fail_api_fallback(*args, **kwargs):
+        pytest.fail("Expected items from the local SQLite scan")
+
+    monkeypatch.setattr(search, "_get_items_from_api", fail_api_fallback)
+    by_key = {it["key"]: it for it in search._get_items_from_local_db(extract_fulltext=False)}
+    assert set(by_key) == {"PERSONAL1", "GROUPITEM1"}
+
+    document = search._create_document_text(by_key["PERSONAL1"])
+    assert "Personal Paper" in document
+    assert "Example Proceedings" in document
+    assert {"research", "methods"} <= set(document.split())
+    assert document.count("distinctive note text") == 1
+    assert "<p>" not in document
+    assert "distinctive trashed note" not in document
+    # The stored metadata stays the item's own state only (#826).
+    assert set(search._create_metadata(by_key["PERSONAL1"])) <= {"item_key", "group_id", "date_modified"}
+
+    bare = search._create_document_text(by_key["GROUPITEM1"])
+    assert "distinctive note text" not in bare
+    assert "Example Proceedings" not in bare
+    assert {"research", "methods"}.isdisjoint(bare.split())
 
 
 # ---------------------------------------------------------------------------

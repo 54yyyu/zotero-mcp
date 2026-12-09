@@ -2627,6 +2627,9 @@ class ZoteroSemanticSearch:
                 "title": item.title or "",
                 "abstractNote": item.abstract or "",
                 "extra": item.extra or "",
+                # Embedded text only (#931): the stored metadata keeps neither.
+                "publicationTitle": getattr(item, "publication_title", None) or "",
+                "tags": getattr(item, "tags", None) or [],
                 "dateAdded": item.date_added,
                 "dateModified": item.date_modified,
                 "creators": self._parse_creators_string(item.creators) if item.creators else [],
@@ -2639,7 +2642,8 @@ class ZoteroSemanticSearch:
             },
         })
         if item.notes:
-            unit["data"]["notes"] = item.notes
+            # "note" is the key _create_document_text reads (#931).
+            unit["data"]["note"] = item.notes
         return unit
 
     @staticmethod
