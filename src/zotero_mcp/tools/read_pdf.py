@@ -495,8 +495,15 @@ _FIND_MAX_PAGES = 10
 _FIND_MAX_SNIPPETS = 3
 _ALNUM_RUN = re.compile(r"[^\W_]+")
 _COMBINING = re.compile(r"[\u0300-\u036f]*")
-# A line-break hyphenation ("robust-\nness") or a soft hyphen: "ness" is mid-word.
-_HYPHEN_BREAK = re.compile(r"(?:[-\u2010\u2011]\s+|\u00ad\s*)$")
+# A soft hyphen always continues the word. A hard hyphen does so only when it
+# follows a letter and the whitespace after it contains a newline
+# ("robust-\nness"): a bullet ("\n- word") or a spaced dash ("patients - drug")
+# starts a word.
+_SOFT_HYPHEN_BREAK = re.compile(r"\u00ad\s*$")
+# Line breaks other than LF: CR, VT, FF, the file/group/record separators,
+# NEL, and the Unicode line and paragraph separators.
+_LINE_BREAK = r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]"
+_HARD_HYPHEN_BREAK = re.compile(rf"[-\u2010\u2011](?=\s*{_LINE_BREAK})\s+$")
 _JOIN_HYPHEN = re.compile(r"(?:[-\u2010\u2011]\s*\n\s*|\u00ad\s*)")
 _MARKDOWN = re.compile(r"[*#|`]")
 
@@ -524,6 +531,26 @@ def _alnum_key(text: str) -> tuple[str, list[int]]:
     return "".join(key), idx
 
 
+def _midword_hyphen(text: str, prev: int, nxt: int) -> bool:
+    """True when the letters at ``nxt`` continue the word ending at ``prev``.
+
+    A soft hyphen always joins. A hard hyphen joins only when it follows a
+    letter and the whitespace after it contains a newline.
+    """
+    gap = text[prev + 1:nxt]
+    if _SOFT_HYPHEN_BREAK.search(gap):
+        return True
+    match = _HARD_HYPHEN_BREAK.search(gap)
+    if not match:
+        return False
+    before = prev + match.start()  # the character immediately before the hyphen
+    # Step back over combining marks, including spacing ones such as the
+    # Devanagari vowel signs, which unicodedata.combining() reports as 0.
+    while before > 0 and unicodedata.category(text[before]).startswith("M"):
+        before -= 1
+    return text[before].isalpha()
+
+
 def _word_start_hits(text: str, key: str, idx: list[int], needle: str) -> list[int]:
     """Key positions where ``needle`` occurs starting at a word start."""
     hits, pos = [], key.find(needle)
@@ -531,8 +558,9 @@ def _word_start_hits(text: str, key: str, idx: list[int], needle: str) -> list[i
         if pos == 0:
             ok = True
         else:
-            gap = text[idx[pos - 1] + 1:idx[pos]]
-            ok = bool(gap) and not _COMBINING.fullmatch(gap) and not _HYPHEN_BREAK.search(gap)
+            prev, nxt = idx[pos - 1], idx[pos]
+            gap = text[prev + 1:nxt]
+            ok = bool(gap) and not _COMBINING.fullmatch(gap) and not _midword_hyphen(text, prev, nxt)
         if ok:
             hits.append(pos)
         pos = key.find(needle, pos + 1)
@@ -544,13 +572,20 @@ def _clean(text: str) -> str:
 
 
 def _snippet(text: str, start: int, end: int, context: int) -> str:
-    """``context`` words either side of ``text[start:end]``, cleaned for display."""
-    while end < len(text) and not text[end].isspace():
-        end += 1  # a prefix match ("check" in "checks") shows the whole word
-    span = context * 40
-    lo, hi = max(0, start - span), min(len(text), end + span)
+    """``context`` words either side of ``text[start:end]``, cleaned for display.
+
+    A prefix match extends to the whole word ("check" shows "checks"). The
+    matched text, as displayed, is capped at the same number of characters as
+    the context window on one side and the cut is marked with "…", the same
+    mark a snippet uses when the page continues past it.
+    """
+    word_end = end
+    while word_end < len(text) and not text[word_end].isspace():
+        word_end += 1
+    span = context * 40  # characters of context on a side; also the match cap
+    lo, hi = max(0, start - span), min(len(text), word_end + span)
     before = _clean(text[lo:start]).split()
-    after = _clean(text[end:hi]).split()
+    after = _clean(text[word_end:hi]).split()
     cut_before = lo > 0 and not text[lo - 1].isspace()
     cut_after = hi < len(text) and not text[hi].isspace()
     if cut_before:
@@ -559,8 +594,16 @@ def _snippet(text: str, start: int, end: int, context: int) -> str:
         after = after[:-1]
     more_before = lo > 0 or len(before) > context
     more_after = hi < len(text) or len(after) > context
-    words = before[-context:] + _clean(text[start:end]).split() + after[:context]
-    return ("…" if more_before else "") + " ".join(words) + ("…" if more_after else "")
+    center_text = " ".join(_clean(text[start:word_end]).split())
+    match_cut = len(center_text) > span
+    if match_cut:
+        center_text = center_text[:span].rstrip() + "…"
+    center = center_text.split()
+    words = before[-context:] + center + after[:context]
+    body = " ".join(words)
+    # One marker is enough when the match cut and the page continuation meet.
+    suffix = "…" if more_after and not (match_cut and not after[:context]) else ""
+    return ("…" if more_before else "") + body + suffix
 
 
 def find_in_pages(
@@ -636,6 +679,8 @@ def _phrase_spans(text: str, words: list[str]) -> list[tuple[int, int]]:
 
 def _all_words(text: str, words: list[str]) -> tuple[int, list[tuple[int, int]]] | None:
     """Hits of all ``words`` in ``text`` and the spans of the rarest; None if one is missing."""
+    # A repeated query word ("renal renal") is one word, so it counts once.
+    words = list(dict.fromkeys(words))
     key, idx = _alnum_key(text)
     per_word = [_word_start_hits(text, key, idx, w) for w in words]
     if not all(per_word):
