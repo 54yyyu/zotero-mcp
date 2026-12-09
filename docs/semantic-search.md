@@ -76,6 +76,42 @@ when the collection is reopened. Instructions are per embedding-function
 instance, even when HuggingFace instances share the same loaded model. No
 instruction is selected automatically; choose one appropriate for your model.
 
+### Any OpenAI-compatible local server
+
+A local server that speaks the OpenAI API, such as LM Studio, llama-server or
+Rapid-MLX, can provide the embeddings, and one that also serves a rerank
+endpoint (`{model, query, documents, top_n}` in, `{index, relevance_score}`
+records out) can do the re-ranking. With an embedding model and a reranker
+model loaded and the server on port 8080:
+
+```json
+{
+  "semantic_search": {
+    "embedding_model": "openai",
+    "embedding_config": {
+      "model_name": "<embedding model name>",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "api_key": "local"
+    },
+    "reranker": {
+      "enabled": true,
+      "provider": "local",
+      "model": "<reranker model name>",
+      "base_url": "http://127.0.0.1:8080/v1/rerank",
+      "api_key_env": "LOCAL_RERANK_KEY"
+    }
+  }
+}
+```
+
+Both clients need a non-empty key even when the server checks none: the
+embedding key goes in `api_key`, and the reranker reads its key from the
+environment variable named in `api_key_env`, so set it where Zotero MCP runs
+(`export LOCAL_RERANK_KEY=local`). The embedding `base_url` is the API root
+(`/embeddings` is appended); the reranker's `base_url` is the full endpoint.
+`provider` here is only the label search results show. Rebuild the index with
+`zotero-mcp update-db --force-rebuild` after switching embedding models.
+
 ### Ollama
 
 Install and start Ollama, then pull an embedding model before running `zotero-mcp update-db`:
