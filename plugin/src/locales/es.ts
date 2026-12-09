@@ -459,6 +459,7 @@ const es: Catalog = {
   "pick.modelLabel": "Modelo: {model}. Cambiar el agente, el modelo o el esfuerzo",
   "pick.modeLabel": "Modo de permisos: {mode}",
   "pick.ready": "{agent} está listo",
+  "pick.customAgents": "Agentes personalizados",
   "pick.switchAsk": "Al cambiar se inicia un chat nuevo con {agent}.",
   "pick.startNew": "Iniciar chat nuevo",
   "pick.switchFailed": "No se pudo cambiar: {error}",
@@ -693,7 +694,6 @@ const es: Catalog = {
   "agent.custom.badEnv": "El entorno debe ser un objeto JSON de nombres de variables y valores de texto.",
   "agent.custom.notFound": "No se encontró el comando del agente personalizado en el PATH de su sesión. Escriba la ruta completa del ejecutable en Ajustes > Agente.",
   "agent.custom.noTranslate": "Traducir no está disponible con un agente personalizado: sus restricciones de herramientas no se han verificado.",
-  "agent.custom.noResume": "Un chat guardado con un agente personalizado no se puede continuar. Empiece un chat nuevo.",
   // prompt
   "prompt.detailed.title": "Resumen detallado",
   "prompt.detailed.text": "Haz un resumen detallado de este artículo: la pregunta, los datos y el método, los resultados principales y las limitaciones. Cita las páginas.",

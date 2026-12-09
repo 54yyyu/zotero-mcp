@@ -459,6 +459,7 @@ const en = {
   "pick.modelLabel": "Model: {model}. Change the agent, model or effort",
   "pick.modeLabel": "Permission mode: {mode}",
   "pick.ready": "{agent} is ready",
+  "pick.customAgents": "Custom agents",
   "pick.switchAsk": "Switching starts a new chat with {agent}.",
   "pick.startNew": "Start new chat",
   "pick.switchFailed": "Couldn't switch: {error}",
@@ -693,7 +694,6 @@ const en = {
   "agent.custom.badEnv": "Environment must be a JSON object of variable names and string values.",
   "agent.custom.notFound": "The custom agent's command was not found on your login PATH. Enter the full path to the executable in Settings > Agent.",
   "agent.custom.noTranslate": "Translate is not available for a custom agent: its tool restrictions have not been verified.",
-  "agent.custom.noResume": "A saved chat with a custom agent can't be continued. Start a new chat.",
   // prompt
   "prompt.detailed.title": "Detailed summary",
   "prompt.detailed.text": "Give a detailed summary of this paper: the question, the data and method, the main results, and the limitations. Cite the pages.",

@@ -20,6 +20,7 @@ import argparse
 import json
 import re
 import sys
+from typing import NoReturn
 
 from zotero_mcp import cli_json as _cli_json
 
@@ -61,6 +62,9 @@ class CLIContext:
 
     def warning(self, message: str) -> None:
         print(f"[WARN] {message}", file=sys.stderr)
+
+    def format_hint(self, hint: str, *, cli: str | None = None) -> str:
+        return _cli_vocabulary(hint) if cli is None else cli
 
     def error(self, message: str) -> None:
         if self._verbose:
@@ -140,8 +144,6 @@ def _out(args, command: str, *, data=None, text: str | None = None) -> None:
     branch on `ok`, and never has to guess whether a field was extracted
     reliably.
     """
-    if text is not None:
-        text = _cli_vocabulary(text)
     failed = data is None and text is not None and _reports_failure(text)
     _flush_errors(args, text if failed else None, text)
     if failed:
@@ -192,6 +194,7 @@ _CLI_EQUIVALENTS = {
 
 
 def _cli_vocabulary(text: str) -> str:
+    """Translate tool names in an advice fragment written by a tool."""
     for tool_name, command in _CLI_EQUIVALENTS.items():
         if tool_name in text:
             text = text.replace(tool_name, command)
@@ -586,7 +589,8 @@ def cmd_annotations(args):
     elif args.subcommand == "update":
         _out(args, "annotations update", text=annotations.change_annotation(
             annotation_key=args.annotation_key, text=getattr(args, "text", None),
-            comment=getattr(args, "comment", None), color=getattr(args, "color", None),
+            comment=getattr(args, "comment", None),
+            color=_resolve_color(getattr(args, "color", None)),
             add_tags=_split_tags(getattr(args, "add_tags", None)),
             remove_tags=_split_tags(getattr(args, "remove_tags", None)),
             rect=_parse_rect(getattr(args, "rect", None)),
@@ -744,7 +748,7 @@ def _annotations_batch(args, annotations, ctx) -> None:
         for position, outcome in zip(positions, outcomes):
             results[position] = {**outcome, "index": position + 1}
             if not outcome["ok"]:
-                results[position]["error"] = _cli_vocabulary(outcome["error"].strip())
+                results[position]["error"] = outcome["error"].strip()
 
     failed = [r for r in results if not r["ok"]]
     skipped = [r for r in results if r.get("skipped")]
@@ -995,7 +999,7 @@ def _add_folder(args, write_mod, collections, tags, if_exists, create_missing, c
                 page_check="thin_only", ctx=ctx)
             match = _ADDED_KEY_RE.search(added)
             if not match:
-                row["status"] = "failed: " + _cli_vocabulary(added.strip().splitlines()[0])
+                row["status"] = "failed: " + added.strip().splitlines()[0]
                 continue
             row["item_key"] = match.group(1)
             if if_exists == "skip" and added.startswith("Already in library"):
@@ -1003,7 +1007,7 @@ def _add_folder(args, write_mod, collections, tags, if_exists, create_missing, c
                 continue
             attached = write_mod.attach_file(item_key=row["item_key"], file_path=path, ctx=ctx)
             if _reports_failure(attached):
-                row["status"] = "added, not attached: " + _cli_vocabulary(attached.strip().splitlines()[0])
+                row["status"] = "added, not attached: " + attached.strip().splitlines()[0]
             else:
                 row["status"] = (
                     ("already in the library, " if added.startswith("Already in library") else "added, ")
@@ -1234,9 +1238,10 @@ def cmd_db(args):
         print(f"Document count: {ci.get('count', 0)}")
         print(f"  Article-level records: {ci.get('article_records', 0)}")
         print(f"  Passage-level records: {ci.get('passage_records', 0)}")
-        for label, key in (("Items with article records", "article_items"), ("Items with passages", "passage_items")):
-            if key in ci:
-                print(f"  {label}: {'unknown' if ci[key] is None else ci[key]}")
+        from zotero_mcp.chroma_client import legacy_status_note, level_status_rows
+
+        for label, value in level_status_rows(ci):
+            print(f"  {label}: {value}")
         print(f"Embedding model: {ci.get('embedding_model', 'Unknown')}")
         print(f"Database path: {ci.get('persist_directory', 'Unknown')}")
         if ci.get("migration"):
@@ -1245,6 +1250,10 @@ def cmd_db(args):
 
             print("\nIndex migration:")
             for line in status_note(ci["migration"], "zotero-cli db update", local_mode=is_local_mode()):
+                print(f"  {line}")
+        if legacy_lines := legacy_status_note(ci, uc):
+            print("\nLegacy records:")
+            for line in legacy_lines:
                 print(f"  {line}")
         print("\nUpdate configuration:")
         print(f"- Auto update: {uc.get('auto_update', False)}")
@@ -1265,74 +1274,15 @@ def cmd_db(args):
             sys.exit(1)
 
     elif args.subcommand == "inspect":
-        from collections import Counter
-        search = create_semantic_search(str(config_path))
-        client = search.chroma_client
-        col = client.collection
+        from zotero_mcp.index_inspect import inspect_index
 
-        if args.stats:
-            metas = []
-            for collection in client.collections():
-                metas.extend(collection.get(include=["metadatas"]).get("metadatas", []))
-            info = client.get_collection_info()
-            print("=== Semantic DB Stats ===")
-            print(f"Collection: {info.get('name')} @ {info.get('persist_directory')}")
-            print(f"Count: {info.get('count')}")
-            ct = Counter((m or {}).get("item_type", "") for m in metas)
-            print("Item types:")
-            for t, c in ct.most_common(20):
-                print(f"  {t or '(missing)'}: {c}")
-            coverage: dict = {}
-            for m in metas:
-                m = m or {}
-                t = m.get("item_type", "") or "(missing)"
-                cov = coverage.setdefault(t, {"total": 0, "with_fulltext": 0, "pdf": 0, "html": 0})
-                cov["total"] += 1
-                if m.get("has_fulltext"):
-                    cov["with_fulltext"] += 1
-                    src = (m.get("fulltext_source") or "").lower()
-                    if src == "pdf":
-                        cov["pdf"] += 1
-                    elif src == "html":
-                        cov["html"] += 1
-            print("Fulltext coverage (by type):")
-            for t, cov in coverage.items():
-                print(f"  {t}: {cov['with_fulltext']}/{cov['total']} (pdf:{cov['pdf']}, html:{cov['html']})")
-            titles = [(m or {}).get("title", "") for m in metas]
-            ct_titles = Counter(t for t in titles if t)
-            common = ct_titles.most_common(10)
-            if common:
-                print("Common titles:")
-                for t, c in common:
-                    print(f"  {t[:80]}{'...' if len(t) > 80 else ''}: {c}")
-        else:
-            include = ["metadatas"]
-            if args.show_documents:
-                include.append("documents")
-            data = col.get(limit=args.limit, include=include)
-            print("=== Semantic DB Inspection ===")
-            print(f"Total documents: {client.get_collection_info().get('count', 0)}")
-            print(f"Showing up to: {args.limit}")
-            shown = 0
-            for i, meta in enumerate(data.get("metadatas", [])):
-                meta = meta or {}
-                title = meta.get("title", "")
-                creators = meta.get("creators", "")
-                if args.filter_text:
-                    needle = args.filter_text.lower()
-                    if needle not in (title or "").lower() and needle not in (creators or "").lower():
-                        continue
-                print(f"- {title} | {creators}")
-                if args.show_documents:
-                    doc = (data.get("documents", [""])[i] or "").strip()
-                    snippet = doc[:200].replace("\n", " ") + ("..." if len(doc) > 200 else "")
-                    if snippet:
-                        print(f"  doc: {snippet}")
-                shown += 1
-                if shown >= args.limit:
-                    break
-            if shown == 0:
-                print("No records matched your filter.")
+        inspect_index(
+            create_semantic_search(str(config_path)),
+            stats=args.stats,
+            limit=args.limit,
+            filter_text=args.filter_text,
+            show_documents=args.show_documents,
+        )
     else:
         print(f"Unknown 'db' subcommand: {args.subcommand}", file=sys.stderr)
         sys.exit(1)
@@ -1439,7 +1389,8 @@ def _parse_rect(value, size=4, flag="--rect"):
     if isinstance(value, (list, tuple)):
         parts = list(value)
     else:
-        parts = [p for p in str(value).strip().strip("[]").replace(" ", "").split(",") if p]
+        # Empty fields are kept so `0,0,,0.5,0.5` fails instead of shifting (#917).
+        parts = str(value).strip().strip("[]").replace(" ", "").split(",")
     try:
         rect = [float(p) for p in parts]
     except (TypeError, ValueError):
@@ -1501,43 +1452,48 @@ def cmd_read(args):
             args.item_key, find, args.start_page, args.end_page,
             context=getattr(args, "context", 12), ctx=_ctx(args),
         )
-        _out(args, "read", data=result if _json_mode(args) else None,
-             text=read_pdf_mod.format_find(result))
+        _out(args, "read", data=result, text=read_pdf_mod.format_find(result))
         return
 
     if as_image:
         import os
         import tempfile
 
+        info = {}
         header, pages = read_pdf_mod.render_pdf_pages(
             args.item_key, args.start_page, args.end_page, rect=rect,
-            grid=getattr(args, "grid", False), ctx=_ctx(args),
+            grid=getattr(args, "grid", False), ctx=_ctx(args), info=info,
         )
         out_dir = getattr(args, "out", None) or tempfile.mkdtemp(prefix="zotero_pages_")
         os.makedirs(out_dir, exist_ok=True)
         images = []
         for page in pages:
-            suffix = ("-region" if rect is not None else "") + ("-grid" if getattr(args, "grid", False) else "")
+            # The crop is in the name, so two crops of one page do not overwrite each other.
+            region = "-region-" + "_".join(f"{v:g}" for v in rect) if rect is not None else ""
+            suffix = region + ("-grid" if getattr(args, "grid", False) else "")
             path = os.path.join(out_dir, f"{args.item_key}-p{page['page']}{suffix}.png")
             with open(path, "wb") as handle:
                 handle.write(page["png"])
             images.append({"page": page["page"], "path": path,
                            "width": page["width"], "height": page["height"]})
         if _json_mode(args):
-            _cli_json.emit("read", {"item_key": args.item_key, "format": "image", "images": images})
+            _cli_json.emit("read", {"item_key": args.item_key, "format": "image",
+                                    "start_page": args.start_page, "end_page": args.end_page,
+                                    **info, "images": images})
         else:
             print(header + "\n")
             for image in images:
                 print(f"p{image['page']}: {image['path']} ({image['width']}x{image['height']})")
         return
 
+    info = {}
     text = read_pdf_mod.read_pdf_text(
-        args.item_key, args.start_page, args.end_page, ctx=_ctx(args), surface="cli",
+        args.item_key, args.start_page, args.end_page, ctx=_ctx(args), surface="cli", info=info,
     )
+    # end_page stays as requested; pages_read and total_pages say what was read (#917).
     _out(args, "read",
          data={"item_key": args.item_key, "start_page": args.start_page,
-               "end_page": args.end_page, "text": text, "chars": len(text)}
-         if _json_mode(args) else None,
+               "end_page": args.end_page, **info, "text": text, "chars": len(text)},
          text=text)
 
 
@@ -1758,8 +1714,59 @@ def _fail(args, command: str, message: str, code: str = "error"):
 # Argument parser
 # ---------------------------------------------------------------------------
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+class _CliArgumentParser(argparse.ArgumentParser):
+    _root: "_CliArgumentParser | None" = None
+    _argv: list[str] | None = None
+
+    def error(self, message: str) -> NoReturn:
+        root = self._root or self
+        if root._argv is not None:
+            json_out, command = root._error_context(root._argv)
+            if json_out:
+                _cli_json.emit_error(command, message, code="argument_error")
+                self.exit(2)
+        super().error(message)
+
+    def _error_context(self, argv: list[str]) -> tuple[bool, str]:
+        """Find the output flag even if argparse stopped before reaching it."""
+        parser: argparse.ArgumentParser = self
+        command: list[str] = []
+        json_out = False
+        # Parsers with children have only flags that take no values before
+        # their subcommand. The first positional selects that child parser.
+        subcommands = self._subcommands(parser)
+        for arg in argv:
+            if arg == "--":
+                break
+            if arg.startswith("--"):
+                option = arg.partition("=")[0]
+                options = parser._option_string_actions
+                action = options.get(option)
+                if action is None and parser.allow_abbrev and "--json".startswith(option):
+                    matches = [candidate for flag, candidate in options.items() if flag.startswith(option)]
+                    if len(matches) == 1:
+                        action = matches[0]
+                if action is not None and action.dest == "json_out":
+                    json_out = True
+            elif subcommands and (not arg.startswith("-") or arg == "-"):
+                child = subcommands.get(arg)
+                subcommands = {}
+                if child is not None:
+                    command.append(arg)
+                    parser = child
+                    subcommands = self._subcommands(parser)
+        return json_out, " ".join(command) or "zotero-cli"
+
+    @staticmethod
+    def _subcommands(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                return action.choices
+        return {}
+
+
+def build_parser(*, argv: list[str] | None = None) -> argparse.ArgumentParser:
+    parser = _CliArgumentParser(
         description="Zotero CLI — standalone library access without an MCP server.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
@@ -1777,6 +1784,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  zotero-cli db status\n"
         ),
     )
+    parser._argv = argv
     parser.add_argument("-v", "--verbose", action="store_true", help="Show verbose output")
     parser.add_argument(
         "--json", action="store_true", dest="json_out",
@@ -1801,6 +1809,7 @@ def build_parser() -> argparse.ArgumentParser:
             # is the payload there, and the envelope flag goes before it.
             kwargs.setdefault("conflict_handler", "resolve")
             p = plain_add_parser(*args, **kwargs)
+            p._root = parser
             p.add_argument("-v", "--verbose", action="store_true",
                            default=argparse.SUPPRESS, help=argparse.SUPPRESS)
             p.add_argument("--json", action="store_true", dest="json_out",
@@ -1833,7 +1842,14 @@ def build_parser() -> argparse.ArgumentParser:
     s_p.add_argument("--join-mode", choices=["all", "any"], default="all")
     s_p.add_argument("--sort-by")
     s_p.add_argument("--sort-direction", choices=["asc", "desc"], default="asc")
-    s_p.add_argument("--filters", help='JSON filters for semantic mode')
+    s_p.add_argument(
+        "--filters",
+        help=(
+            'JSON filters for semantic mode, e.g. \'{"item_type": "book", "tags": "to-read"}\'. '
+            "Changed in 0.18: tags means has-that-tag, several keys in one object are ANDed, and an "
+            "unknown field is an error. See CHANGELOG.md, 'Upgrading: search filters change in 0.18'."
+        ),
+    )
     s_p.add_argument("--all-libraries", action="store_true",
                      help="Search every accessible library at once instead of "
                           "the active one, labelling each result with its "
@@ -1893,7 +1909,7 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("annotation_key")
     au.add_argument("--text")
     au.add_argument("--comment")
-    au.add_argument("--color")
+    au.add_argument("--color", help=f"Hex, or a Zotero color name: {', '.join(ZOTERO_COLORS)}")
     au.add_argument("--rect", help="Move or resize an area box: x,y,width,height, normalized 0-1")
     au.add_argument("--page", type=int, help="Move an area box to this page")
     au.add_argument("--add-tags", help=f"Tags to add ({TAG_LIST_HELP})")
@@ -2130,7 +2146,7 @@ def build_parser() -> argparse.ArgumentParser:
     out_p.add_argument("item_key")
 
     # read -- page ranges out of an item's PDF
-    rd_p = sub.add_parser("read", help="Read a page range from an item's PDF, or a Markdown or text attachment by its key (pages = blocks of 50 lines)")
+    rd_p = sub.add_parser("read", help="Read a page range from an item's PDF, or a Markdown or text attachment by its key (local mode; pages = blocks of 50 lines)")
     rd_p.add_argument("item_key")
     rd_p.add_argument("--start-page", type=int, default=None,
                       help="First page (required unless --find is given)")
@@ -2138,8 +2154,9 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Defaults to --start-page (a single page); with --find, the last page")
     rd_p.add_argument("--find", metavar="TEXT",
                       help="Locate TEXT instead of reading: ranked pages with short snippets "
-                           "(ignores case, punctuation and hyphenation); --start-page/--end-page "
-                           "narrow the search")
+                           "(ignores case, punctuation and hyphenation; also folds accents, "
+                           "drops symbols, matches word prefixes, and joins the words of a phrase). "
+                           "Snippets are cleaned, not quotable. --start-page/--end-page narrow the search")
     rd_p.add_argument("--context", type=int, default=12,
                       help="With --find: words of context on each side of a match (1-60, default 12)")
     rd_p.add_argument("--format", choices=["text", "image"], default="text",
@@ -2324,8 +2341,9 @@ def main():
 
     _serverless.enable()
     tolerate_console_encoding()
-    parser = build_parser()
-    args = parser.parse_args()
+    argv = sys.argv[1:]
+    parser = build_parser(argv=argv)
+    args = parser.parse_args(argv)
 
     if getattr(args, "json_schema", False):
         print(JSON_SCHEMA_DOC)

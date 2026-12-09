@@ -749,20 +749,25 @@ def _update_item_with_version_retry(write_zot, item_key, mutate_fn, ctx=None):
     raise last_error
 
 
-def ensure_collection_membership(write_zot, item_key: str, coll_keys: list[str], ctx=None) -> list[str]:
+def ensure_collection_membership(
+    write_zot, item_key: str, coll_keys: list[str], ctx=None, *, stop_on_rate_limit: bool = False
+) -> list[str]:
     """Force *item_key* into each collection in *coll_keys*; return keys we couldn't file.
 
     Setting ``item["collections"]`` on ``create_items`` is supposed to atomically
     file the new item, but reports show it intermittently no-ops — the item
     lands in My Library root despite the request (#235). This is the
     deterministic backstop: read the item back, diff against the requested
-    set, and ``addto_collection`` for any that didn't take.
+    set, and ``addto_collection`` for any that didn't take. With
+    ``stop_on_rate_limit``, propagate throttling to the caller's batch loop.
     """
     if not coll_keys:
         return []
     try:
         item = write_zot.item(item_key)
     except Exception as e:
+        if stop_on_rate_limit and isinstance(e, TooManyRequestsError | TooManyRetriesError):
+            raise
         if ctx is not None:
             ctx.warning(f"Could not re-fetch item {item_key} to verify collection membership: {e}")
         return list(coll_keys)
@@ -779,6 +784,8 @@ def ensure_collection_membership(write_zot, item_key: str, coll_keys: list[str],
             actual.add(coll_key)
             stale = True
         except Exception as e:
+            if stop_on_rate_limit and isinstance(e, TooManyRequestsError | TooManyRetriesError):
+                raise
             failed.append(coll_key)
             if ctx is not None:
                 ctx.warning(f"Could not file {item_key} in collection {coll_key}: {e}")
@@ -2769,6 +2776,12 @@ def _format_bbt_result(bbt_item: dict, citekey: str) -> str:
 def _estimate_tokens(text: str) -> int:
     """Rough token estimate at ~4 characters per token."""
     return len(text) // 4
+
+
+def _format_hint(ctx: object, hint: str, *, cli: str | None = None) -> str:
+    """Let the CLI choose wording for advice that the tool generated."""
+    formatter = getattr(type(ctx), "format_hint", None)
+    return formatter(ctx, hint, cli=cli) if formatter is not None else hint
 
 
 def _prepend_size_warning(text: str, suggestions: str = "") -> str:

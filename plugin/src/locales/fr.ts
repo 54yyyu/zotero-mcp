@@ -459,6 +459,7 @@ const fr: Catalog = {
   "pick.modelLabel": "Modèle : {model}. Changer d'agent, de modèle ou d'effort",
   "pick.modeLabel": "Mode d'autorisation : {mode}",
   "pick.ready": "{agent} est prêt",
+  "pick.customAgents": "Agents personnalisés",
   "pick.switchAsk": "Changer démarre une nouvelle conversation avec {agent}.",
   "pick.startNew": "Nouvelle conversation",
   "pick.switchFailed": "Changement impossible : {error}",
@@ -693,7 +694,6 @@ const fr: Catalog = {
   "agent.custom.badEnv": "L'environnement doit être un objet JSON de noms de variables et de valeurs texte.",
   "agent.custom.notFound": "La commande de l'agent personnalisé est introuvable dans le PATH de votre session. Saisissez le chemin complet de l'exécutable dans Paramètres > Agent.",
   "agent.custom.noTranslate": "Traduire n'est pas disponible avec un agent personnalisé : ses restrictions d'outils n'ont pas été vérifiées.",
-  "agent.custom.noResume": "Une conversation enregistrée avec un agent personnalisé ne peut pas être poursuivie. Commencez une nouvelle conversation.",
   // prompt
   "prompt.detailed.title": "Résumé détaillé",
   "prompt.detailed.text": "Fais un résumé détaillé de cet article : la question, les données et la méthode, les principaux résultats et les limites. Cite les pages.",

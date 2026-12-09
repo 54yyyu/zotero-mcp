@@ -27,7 +27,7 @@ but not follow a sub-command: `get --json metadata KEY` parses and
  - `--join-mode` -- one of `all`, `any` -- default `all`
  - `--sort-by`
  - `--sort-direction` -- one of `asc`, `desc` -- default `asc`
- - `--filters` -- JSON filters for semantic mode
+ - `--filters` -- JSON filters for semantic mode, e.g. '{"item_type": "book", "tags": "to-read"}'. Changed in 0.18: tags means has-that-tag, several keys in one object are ANDed, and an unknown field is an error. See CHANGELOG.md, 'Upgrading: search filters change in 0.18'.
  - `--all-libraries` -- Search every accessible library at once instead of the active one, labelling each result with its library (items, advanced and semantic modes). Requires the SQLite backend (the default in local mode).
  - `--detail` -- one of `keys_only`, `summary`, `full` -- default `summary` -- How much of each item --json returns (no effect on markdown output)
 
@@ -96,7 +96,7 @@ but not follow a sub-command: `get --json metadata KEY` parses and
  - `<annotation_key>`
  - `--text`
  - `--comment`
- - `--color`
+ - `--color` -- Hex, or a Zotero color name: yellow, red, green, blue, purple, magenta, orange, gray
  - `--rect` -- Move or resize an area box: x,y,width,height, normalized 0-1
  - `--page` -- Move an area box to this page
  - `--add-tags` -- Tags to add (comma-separated, or a JSON array if a name has a comma)
@@ -377,7 +377,7 @@ but not follow a sub-command: `get --json metadata KEY` parses and
  - `<item_key>`
  - `--start-page` -- First page (required unless --find is given)
  - `--end-page` -- Defaults to --start-page (a single page); with --find, the last page
- - `--find` -- Locate TEXT instead of reading: ranked pages with short snippets (ignores case, punctuation and hyphenation); --start-page/--end-page narrow the search
+ - `--find` -- Locate TEXT instead of reading: ranked pages with short snippets (ignores case, punctuation and hyphenation; also folds accents, drops symbols, matches word prefixes, and joins the words of a phrase). Snippets are cleaned, not quotable. --start-page/--end-page narrow the search
  - `--context` -- default `12` -- With --find: words of context on each side of a match (1-60, default 12)
  - `--format` -- one of `text`, `image` -- default `text` -- image writes PNG page images (up to 10 pages) for math, figures and tables
  - `--rect` -- With --format image: crop the start page to x,y,width,height (normalized 0-1), e.g. from `zotero-cli layout`

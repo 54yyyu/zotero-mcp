@@ -2,7 +2,7 @@
 
 `zotero-cli` is a standalone terminal interface to your Zotero library. It uses the same tools as the MCP server but without needing an AI assistant — useful for quick lookups, shell scripts, and automation.
 
-Use `zotero-mcp` when your AI client supports MCP (Claude Desktop, ChatGPT). Use `zotero-cli` for shell scripts, cron jobs, or agentic pipelines with shell access (e.g. Claude Code) — CLI commands cost far fewer tokens than MCP tool schemas and compose naturally with Unix pipes.
+Use `zotero-mcp` when your AI client supports MCP (Claude Desktop, ChatGPT). Use `zotero-cli` for shell scripts, cron jobs, or agentic pipelines with shell access (e.g. Claude Code): the skill puts almost nothing in context until it is used (see below), and CLI commands compose naturally with Unix pipes.
 
 Both share the same configuration set up by `zotero-mcp setup`. Short aliases (`s`, `g`, `ann`, `coll`) are there for interactive use.
 
@@ -12,14 +12,16 @@ The MCP server sends every enabled tool's name, description and JSON parameter s
 
 | Route | Tokens in context | When it is paid |
 |---|---:|---|
-| MCP, default profile (38 tools) | 7,752 | every request |
-| MCP, `ZOTERO_MCP_TOOLSETS=none` (31 tools) | 6,612 | every request |
-| MCP, `ZOTERO_MCP_TOOLSETS=all` (51 tools) | 10,971 | every request |
+| MCP, default profile (38 tools) | 7,891 | every request |
+| MCP, `ZOTERO_MCP_TOOLSETS=none` (31 tools) | 6,648 | every request |
+| MCP, `ZOTERO_MCP_TOOLSETS=all` (51 tools) | 11,147 | every request |
 | CLI skill, frontmatter only | 98 | always |
-| CLI skill, body loaded | 2,755 | once the skill fires |
-| CLI skill + full command reference | 7,944 | only if the agent opens the reference |
+| CLI skill, body loaded | 2,991 | once the skill fires |
+| CLI skill + full command reference | 8,312 | only if the agent opens the reference |
 
-That is the *fixed* cost only. It does not measure task success, output size, or how many round trips each route takes to finish a job — a cheaper surface that gets the answer wrong is not cheaper. Numbers are `cl100k_base` tokens and are re-measured, not estimated; `tests/test_context_cost_claim.py` fails if the first two CLI rows stop being cheaper than the MCP default. With the whole command reference loaded the CLI route costs about the same as the MCP default profile; the reference is read only when the skill body is not enough.
+That is the *fixed* cost only. It does not measure task success, output size, or how many round trips each route takes to finish a job: a smaller surface that gets the answer wrong saves nothing. Numbers are `cl100k_base` tokens and are re-measured, not estimated.
+
+The skill is the smaller route before it is used (98 tokens against 7,891, about 80x) and after its body loads (about 2.6x smaller). Once the agent also reads the full command reference, it costs about the same as the MCP default profile, here about 5% more. The reference is read only when the skill body is not enough. So choose by client rather than by cost: the MCP server when the client has no shell, the skill when it does. `tests/test_context_cost_claim.py` caps the frontmatter and the skill body and fails if either stops being well under the MCP default.
 
 ## 🪶 Agent skill: one command for any harness
 
@@ -148,7 +150,7 @@ zotero-cli duplicates find
 # Reading PDFs — find the section first, then read only those pages
 zotero-cli outline ABC123
 zotero-cli read ABC123 --find "robustness check"          # ranked pages with short snippets, not whole pages
-zotero-cli read MD_ATTACHMENT --find "robustness check"   # a Markdown or text attachment, by its own key: pages are blocks of 50 lines
+zotero-cli read MD_ATTACHMENT --find "robustness check"   # a Markdown or text attachment, by its own key (local mode): pages are blocks of 50 lines
 zotero-cli read ABC123 --start-page 42 --end-page 55      # flags garbled math, figures, tables
 zotero-cli read ABC123 --start-page 44 --format image    # PNG page images (up to 10 pages)
 zotero-cli read ABC123 --start-page 44 --format image --rect 0.35,0.49,0.3,0.05   # zoom in

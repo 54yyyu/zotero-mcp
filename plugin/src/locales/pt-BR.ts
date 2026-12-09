@@ -459,6 +459,7 @@ const ptBR: Catalog = {
   "pick.modelLabel": "Modelo: {model}. Mudar o agente, o modelo ou o esforço",
   "pick.modeLabel": "Modo de permissão: {mode}",
   "pick.ready": "{agent} está pronto",
+  "pick.customAgents": "Agentes personalizados",
   "pick.switchAsk": "Trocar inicia um novo chat com {agent}.",
   "pick.startNew": "Iniciar novo chat",
   "pick.switchFailed": "Não foi possível trocar: {error}",
@@ -693,7 +694,6 @@ const ptBR: Catalog = {
   "agent.custom.badEnv": "O ambiente deve ser um objeto JSON de nomes de variáveis e valores de texto.",
   "agent.custom.notFound": "O comando do agente personalizado não foi encontrado no PATH da sua sessão de login. Informe o caminho completo do executável em Configurações > Agente.",
   "agent.custom.noTranslate": "Traduzir não está disponível com um agente personalizado: as restrições de ferramentas dele não foram verificadas.",
-  "agent.custom.noResume": "Um chat salvo com um agente personalizado não pode ser continuado. Comece um chat novo.",
   // prompt
   "prompt.detailed.title": "Resumo detalhado",
   "prompt.detailed.text": "Faça um resumo detalhado deste artigo: a pergunta, os dados e o método, os principais resultados e as limitações. Cite as páginas.",

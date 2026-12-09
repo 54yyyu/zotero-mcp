@@ -1499,11 +1499,15 @@ def create_annotation(
         )
 
     if not has_text:
-        return (
+        return _helpers._format_hint(
+            ctx,
             "Error: nothing to annotate. Pass text= with the exact text to "
             "highlight, or rect=[x, y, width, height] (normalized 0-1) to "
             "draw an area box — zotero_get_page_layout returns usable "
-            "coordinates."
+            "coordinates.",
+            cli="Error: nothing to annotate. Pass --text with the exact text to highlight, "
+                "or --rect x,y,width,height (normalized 0-1) to draw an area box. "
+                "`zotero-cli layout ATTACHMENT_KEY` returns usable coordinates.",
         )
 
     return _create_highlight_annotation(

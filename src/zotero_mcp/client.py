@@ -369,6 +369,8 @@ class AttachmentDetails:
     title: str
     filename: str
     content_type: str
+    #: The parent's other file attachments as ``(key, filename)`` (#895).
+    other_attachments: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -1218,6 +1220,7 @@ def get_attachment_details(
         children = _paginate(zot.children, item_key)
 
         candidates = []
+        links = set()  # linked URLs: no file to read
         for child in children:
             child_data = child.get("data", {})
             if child_data.get("itemType") != "attachment":
@@ -1226,6 +1229,8 @@ def get_attachment_details(
             filename = child_data.get("filename", "")
             title = child_data.get("title", "Untitled")
             key = child.get("key", "")
+            if child_data.get("linkMode") == "linked_url":
+                links.add(key)
 
             # Unlike the local path, an attachment we cannot parse ourselves
             # is still worth returning: the caller tries Zotero's
@@ -1250,7 +1255,16 @@ def get_attachment_details(
                 ),
             ))
 
-        if (chosen := pick_by_priority(candidates, priority)) is not None:
+        # By name too, so the article beats a supplement (#895).
+        chosen = pick_by_priority(
+            candidates, priority, identity=lambda att: (att.filename or att.title, att.key)
+        )
+        if chosen is not None:
+            chosen.other_attachments = tuple(
+                (att.key, att.filename or att.title)
+                for _, _, att in candidates
+                if att.key != chosen.key and att.key not in links
+            )
             return chosen
     except Exception:
         pass

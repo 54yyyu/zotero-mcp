@@ -17,6 +17,7 @@ These pin the fixes.
 import argparse
 import json
 import os
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -34,6 +35,7 @@ from zotero_mcp.cli_standalone import (
     _resolve_color,
     build_parser,
 )
+from zotero_mcp.extract import ExtractedDoc
 
 fitz = pytest.importorskip("fitz")
 
@@ -111,6 +113,81 @@ class TestFailureReporting:
         assert json.loads(capsys.readouterr().out)["ok"] is True
 
 
+def test_read_error_heading_is_success(capsys):
+    text = "# Error analysis.md, lines 1-50 of 60\n\nbody"
+    args = _args(item_key="KEY", start_page=1, end_page=50)
+
+    with patch("zotero_mcp.cli_standalone.setup_zotero_environment"), patch(
+        "zotero_mcp.tools.read_pdf.read_pdf_text", return_value=text
+    ):
+        cli_standalone.cmd_read(args)
+
+    captured = capsys.readouterr()
+    assert captured.out == text + "\n"
+    assert captured.err == ""
+
+
+def test_read_preserves_literal_tool_name(capsys):
+    text = (
+        "# Paper.md, lines 1-50 of 60\n\n"
+        "The text says zotero_read_pdf_pages here.\n"
+        "Consider using zotero_semantic_search to find specific content."
+    )
+    args = _args(item_key="KEY", start_page=1, end_page=50)
+
+    with patch("zotero_mcp.cli_standalone.setup_zotero_environment"), patch(
+        "zotero_mcp.tools.read_pdf.read_pdf_text", return_value=text
+    ):
+        cli_standalone.cmd_read(args)
+
+    captured = capsys.readouterr()
+    assert captured.out == text + "\n"
+    assert captured.err == ""
+
+
+def test_read_size_warning_uses_surface_vocabulary(monkeypatch, capsys, tmp_path):
+    from zotero_mcp.tools import read_pdf
+
+    quoted_advice = (
+        "Consider using zotero_semantic_search to find specific content instead of reading full pages."
+    )
+    page = f"The paper quotes this advice: {quoted_advice}\n\n" + "Long page text. " * 1300
+    doc = ExtractedDoc(
+        text=page, pages=(page,), page_numbers=(0,), page_count=1, source="pdf", needs_ocr=(),
+    )
+    monkeypatch.setattr(read_pdf, "_page_range", lambda *a, **kw: nullcontext(
+        (tmp_path / "paper.pdf", "Paper", 1, 1, ""),
+    ))
+    monkeypatch.setattr(read_pdf, "extract_pdf", lambda *a, **kw: doc)
+    monkeypatch.setattr(read_pdf, "_garbled_content_flags", lambda *a: {})
+    monkeypatch.setattr(cli_standalone, "setup_zotero_environment", lambda: None)
+
+    cli_standalone.cmd_read(_args(item_key="KEY", start_page=1, end_page=1))
+    captured = capsys.readouterr()
+    mcp = read_pdf.read_pdf_text("KEY", 1, ctx=MagicMock())
+
+    cli_warning, cli_body = captured.out.split("\n\n", 1)
+    mcp_warning, mcp_body = mcp.split("\n\n", 1)
+    assert cli_warning.startswith("*Response size:")
+    assert "Consider using `zotero-cli search --mode semantic`" in cli_warning
+    assert quoted_advice in mcp_warning
+    assert page.rstrip() in cli_body
+    assert cli_body == mcp_body + "\n"
+    assert captured.err == ""
+
+
+def test_fulltext_continuation_uses_surface_vocabulary():
+    from zotero_mcp.tools import retrieval
+
+    _, cli_notice = retrieval._fulltext_section_heading(
+        True, 15, 10, "KEY", ctx=cli_standalone.CLIContext(),
+    )
+    _, mcp_notice = retrieval._fulltext_section_heading(True, 15, 10, "KEY")
+
+    assert "`zotero-cli read KEY --start-page 11`" in cli_notice
+    assert "zotero_read_pdf_pages(item_key='KEY', start_page=11)" in mcp_notice
+
+
 class TestCliVocabulary:
     def test_mcp_tool_names_become_cli_commands(self):
         text = "Consider using zotero_semantic_search to find specific content."
@@ -131,7 +208,8 @@ class TestArgumentHelpers:
     def test_rect_forms(self, value):
         assert _parse_rect(value) == [0.1, 0.2, 0.3, 0.4]
 
-    @pytest.mark.parametrize("value", ["0.1,0.2,0.3", "a,b,c,d", "", [1, 2]])
+    @pytest.mark.parametrize("value", ["0.1,0.2,0.3", "a,b,c,d", "", [1, 2],
+                                       "0,0,,0.5,0.5", "0.1,0.2,0.3,0.4,"])  # empty fields (#917)
     def test_bad_rects_are_usage_errors(self, value):
         with pytest.raises(CliError) as exc:
             _parse_rect(value)
@@ -178,7 +256,7 @@ class TestArgumentHelpers:
 
 
 # ---------------------------------------------------------------------------
-# annotations create / batch / layout handlers
+# annotations create / update / batch / layout handlers
 # ---------------------------------------------------------------------------
 
 class TestCreateForwarding:
@@ -195,6 +273,31 @@ class TestCreateForwarding:
         assert kwargs["text"] is None
         assert kwargs["color"] == "#a28ae5"
         assert kwargs["tags"] == ["a", "b"]
+
+
+class TestUpdateForwarding:
+    """`annotations update --color` takes the names `create` takes: the skill
+    says colors take Zotero's names, and Zotero refuses a name stored as
+    annotationColor ("Invalid annotation color")."""
+
+    def _color_sent(self, color):
+        annotations = MagicMock()
+        annotations.change_annotation.return_value = "Successfully updated annotation"
+        args = _args(subcommand="update", annotation_key="K1", text=None, comment=None,
+                     color=color, add_tags=None, remove_tags=None, rect=None, page=None)
+        env, tools = _with_tools(annotations)
+        with env, tools:
+            cli_standalone.cmd_annotations(args)
+        return annotations.change_annotation.call_args.kwargs["color"]
+
+    def test_color_name_reaches_the_tool_as_hex(self, capsys):
+        assert self._color_sent("Blue") == "#2ea8e5"
+
+    def test_hex_passes_through(self, capsys):
+        assert self._color_sent("#123456") == "#123456"
+
+    def test_absent_color_stays_absent(self, capsys):
+        assert self._color_sent(None) is None
 
 
 class TestUnderlineForwarding:
@@ -894,6 +997,12 @@ class TestRenderPages:
         (dict(rect=[0.5, 0.5, 0.6, 0.1]), "bad_rect"),
         (dict(rect="nope"), "bad_rect"),
         (dict(rect=[0.1, 0.1, 0.2, 0.2], end_page=2), "invalid_page_range"),
+        # #917: a crop smaller than a pixel divided by zero; out-of-page and empty boxes.
+        (dict(rect=[0.5, 0.5, 1e-20, 1e-20]), "bad_rect"),
+        (dict(rect=[-0.1, 0.1, 0.2, 0.2]), "bad_rect"),
+        (dict(rect=[0.1, 0.1, 0.0, 0.2]), "bad_rect"),
+        (dict(end_page=0), "page_out_of_range"),
+        (dict(end_page=-1), "page_out_of_range"),
     ])
     def test_bad_requests_fail_with_a_code(self, two_page_pdf, kwargs, code):
         from zotero_mcp.tools import read_pdf
@@ -944,7 +1053,7 @@ class TestCliReadImages:
         with patch("zotero_mcp.cli_standalone.setup_zotero_environment"):
             cli_standalone.cmd_read(args)
         image = json.loads(capsys.readouterr().out)["data"]["images"][0]
-        assert image["path"] == os.path.join(str(tmp_path), "KEY00001-p4-region.png")
+        assert image["path"] == os.path.join(str(tmp_path), "KEY00001-p4-region-0.1_0.2_0.3_0.4.png")
         with open(image["path"], "rb") as handle:
             assert handle.read() == b"\x89PNGdata"
 
@@ -976,3 +1085,86 @@ class TestCliReadImages:
             cli_standalone.cmd_read(_args(item_key="K", start_page=1, end_page=None,
                                           format="text", rect="0.1,0.1,0.2,0.2", out=None))
         assert exc.value.code == "bad_rect"
+
+
+class TestReadRangesAndOutput:
+    """#917: page ranges and crops are checked, and the output says what was read."""
+
+    @pytest.fixture
+    def text_and_blank_pdf(self, tmp_path, monkeypatch):
+        from zotero_mcp.tools import read_pdf
+
+        doc = fitz.open()
+        doc.new_page().insert_text((72, 100), "Colchicine lowers gout flares.", fontsize=11)
+        doc.new_page()
+        path = str(tmp_path / "blank2.pdf")
+        doc.save(path)
+        doc.close()
+        monkeypatch.setattr(read_pdf, "_get_pdf_path", lambda _key, _ctx: (path, "Paper", False))
+        return path
+
+    @pytest.mark.parametrize("start,end", [(None, 0), (None, -1), (1, 0), (0, None)])
+    def test_find_rejects_pages_below_one(self, two_page_pdf, start, end):
+        from zotero_mcp.tools import read_pdf
+
+        with pytest.raises(read_pdf.PdfReadError) as exc:
+            read_pdf.find_in_pdf("KEY00001", "prose", start, end, ctx=MagicMock())
+        assert exc.value.code == "page_out_of_range"
+        assert "numbered from 1" in str(exc.value)
+
+    @pytest.mark.parametrize("end", [0, -1])
+    def test_text_read_and_mcp_tool_reject_an_end_page_below_one(self, two_page_pdf, end):
+        from zotero_mcp.tools import read_pdf
+
+        for call in (read_pdf.read_pdf_text, read_pdf.read_pdf_pages):
+            with pytest.raises(read_pdf.PdfReadError) as exc:
+                call("KEY00001", 1, end, ctx=MagicMock())
+            assert exc.value.code == "page_out_of_range"
+
+    def test_a_blank_page_in_a_range_has_no_hits_not_a_scan(self, text_and_blank_pdf):
+        from zotero_mcp.tools import read_pdf
+
+        result = read_pdf.find_in_pdf("KEY00001", "colchicine", 2, 2, ctx=MagicMock())
+        assert result["matches"] == [] and result["pages_searched"] == 1
+        assert read_pdf.find_in_pdf("KEY00001", "colchicine", ctx=MagicMock())["matches"][0]["page"] == 1
+
+    def test_a_pdf_with_no_text_is_still_a_scan(self, tmp_path, monkeypatch):
+        from zotero_mcp.tools import read_pdf
+
+        doc = fitz.open()
+        doc.new_page()
+        doc.new_page()
+        path = str(tmp_path / "empty.pdf")
+        doc.save(path)
+        doc.close()
+        monkeypatch.setattr(read_pdf, "_get_pdf_path", lambda _key, _ctx: (path, "Scan", False))
+        with pytest.raises(read_pdf.PdfReadError) as exc:
+            read_pdf.find_in_pdf("KEY00001", "colchicine", 2, 2, ctx=MagicMock())
+        assert exc.value.code == "no_text_layer"
+
+    def test_text_json_reports_the_pages_actually_read(self, two_page_pdf, capsys, monkeypatch):
+        monkeypatch.setattr(cli_standalone, "setup_zotero_environment", lambda: None)
+        cli_standalone.cmd_read(_args(item_key="KEY00001", start_page=2, end_page=99, json_out=True))
+        data = json.loads(capsys.readouterr().out)["data"]
+        assert (data["start_page"], data["end_page"]) == (2, 99)
+        assert data["pages_read"] == [2, 2] and data["total_pages"] == 2
+
+    def test_image_json_reports_range_total_and_crop_and_crops_do_not_collide(
+            self, two_page_pdf, capsys, monkeypatch, tmp_path):
+        monkeypatch.setattr(cli_standalone, "setup_zotero_environment", lambda: None)
+        paths = []
+        for rect in ("0.1,0.1,0.4,0.2", "0.5,0.5,0.4,0.2"):
+            cli_standalone.cmd_read(_args(item_key="KEY00001", start_page=1, end_page=None,
+                                          format="image", rect=rect, out=str(tmp_path), json_out=True))
+            data = json.loads(capsys.readouterr().out)["data"]
+            assert data["pages_read"] == [1, 1] and data["total_pages"] == 2
+            assert data["rect"] == [float(v) for v in rect.split(",")]
+            paths.append(data["images"][0]["path"])
+        assert paths[0] != paths[1]
+        with open(paths[0], "rb") as a, open(paths[1], "rb") as b:
+            assert a.read() != b.read()
+
+        cli_standalone.cmd_read(_args(item_key="KEY00001", start_page=1, end_page=5,
+                                      format="image", out=str(tmp_path), json_out=True))
+        data = json.loads(capsys.readouterr().out)["data"]
+        assert data["end_page"] == 5 and data["pages_read"] == [1, 2] and data["rect"] is None

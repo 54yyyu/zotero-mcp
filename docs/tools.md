@@ -34,7 +34,7 @@ group name is an error at startup rather than a silent no-op.
 | `feeds` | off | Zotero RSS feed subscriptions |
 | `relations` | off | Explicit item-to-item "related items" links |
 | `libraries` | **on** | List and switch between personal/group libraries |
-| `libraries-copy` | off | Copy items between libraries (`zotero_copy_items_between_libraries`) — separate from `libraries` since most multi-library users never call it |
+| `libraries-copy` | off | Copy items or the direct entries of one collection between libraries (`zotero_copy_items_between_libraries`) |
 | `search-admin` | **on** | Build and inspect the semantic search index (needs the `[semantic]` extra) |
 | `pdf-geometry` | **on** | Page layout and PDF outline — pairs with area annotations |
 | `chatgpt-connector` | auto | The `search`/`fetch` pair required by ChatGPT deep research |
@@ -63,7 +63,9 @@ config of yours still names an old tool, and move it to the new name before
 | `zotero_update_collection(collection_key=..., ...)` | `zotero_manage_collection(action="update", collection_key=..., ...)` |
 | `zotero_delete_collection(collection_key=...)` | `zotero_manage_collection(action="delete", collection_key=...)` |
 
-Anything not listed above is **core** and always available.
+Anything not listed above is **core**. Core tools are available under every
+toolset profile, except that `ZOTERO_MCP_EXPOSE_LOCAL_PATHS=0` removes
+`zotero_get_attachment_path`.
 
 **Note:** a disabled tool is genuinely absent — not merely hidden — so the
 model cannot call it. If you rely on a capability, enable its group.
@@ -103,7 +105,7 @@ Example (Claude Desktop / Claude Code):
 - `zotero_get_item_children`: Attachments and notes for one item or many (pass an array of keys)
 - `zotero_read_pdf_pages`: Read a page range of a PDF as Markdown, with pages whose math, figures or tables the text garbles flagged; `format="image"` returns the pages as images, and `rect=[x, y, width, height]` zooms into one region
 - `zotero_get_pdf_outline`: A PDF's table of contents (`pdf-geometry`)
-- `zotero_get_attachment_path`: Local file paths of an item's attachments (local mode)
+- `zotero_get_attachment_path`: Local file paths of an item's attachments (local mode; absent when `ZOTERO_MCP_EXPOSE_LOCAL_PATHS=0`)
 - `zotero_export_bibliography`: Format references or in-text citations with Zotero's CSL engine, or export BibTeX
 
 In local mode, an item Zotero has flagged as retracted carries
@@ -123,8 +125,14 @@ not proof the paper stands. A retraction hidden in Zotero is not flagged.
 - `zotero_get_page_layout`: Detect figure and table regions on a PDF page with normalized boxes, for area annotations (`pdf-geometry`)
 
 ### 📦 Adding and editing items
+
+With `ZOTERO_MCP_EXPOSE_LOCAL_PATHS=0`, local-file inputs to `zotero_add_item`
+and `zotero_attach_file` are rejected, as are linked-file `path` updates through
+`zotero_update_item`. Remote identifiers, URLs, inline citations, and other
+metadata updates remain available.
+
 - `zotero_add_item`: Add items from a DOI, URL, ISBN, PMID, BibTeX, CSL JSON or a local file. Takes `collections` (keys, names or `parent/child` paths, validated before anything is created), `if_exists` (`"file"`, the default, reuses an item matching the DOI/arXiv ID/ISBN/URL and files it into missing collections; `"duplicate"` always creates a new item; `"skip"` leaves a match untouched) and `create_missing_collections`. The `zotero-cli add` commands default to `--if-exists file`.
-- `zotero_attach_file`: Attach a local file or a PDF URL to an existing item (returns the attachment key; skips a file already attached)
+- `zotero_attach_file`: Attach a local file or a PDF URL to an existing item (returns the attachment key; skips a file already attached; URL-only when local paths are hidden)
 - `zotero_update_item`: Update metadata, tags and collection membership of one item
 - `zotero_batch_update`: Add or remove tags and Extra lines across many items
 - `zotero_set_item_parent`: Set, change, or clear an item's parent (`parent_key=null` makes it top-level)
@@ -141,6 +149,31 @@ not proof the paper stands. A retraction hidden in Zotero is not flagged.
 ### 🏛 Libraries (`libraries`)
 - `zotero_list_libraries`: Personal, group and feed libraries with their IDs
 - `zotero_switch_library`: Set the library every later call works on
+
+#### Copy references to a group collection (`libraries-copy`)
+
+Enable this tool with `ZOTERO_MCP_TOOLSETS=default,libraries-copy`.
+
+For a shared reference list, create the group [on zotero.org](https://www.zotero.org/groups/new),
+then find its ID with `zotero_list_libraries`. In that group, choose an existing
+collection or create one with `zotero_manage_collection`.
+
+Call `zotero_copy_items_between_libraries` with `source_collection_key`,
+`target_library_id` and `target_collection_key`. If the personal library holds
+the source, pass `source_library_id="0"`. The tool copies the collection's
+direct bibliographic entries and their child notes. Set `copy_attachments=false`
+to omit child attachments. The collection hierarchy and standalone notes or
+attachments are outside this copy operation.
+
+Matching uses DOI, ISBN or URL. Set `if_exists="file"` to add an item that
+already has a match in the group to the destination collection instead of
+copying it again. The default `if_exists="skip"` leaves a match as it is: it
+is not added to the destination collection, so a match that is not already
+there stays out of it. An item with no DOI, ISBN or URL cannot be matched, so it is copied again as a
+new item on every run, whatever `if_exists` says. To avoid duplicates of those,
+copy the collection once, or keep a note of what was copied and pass the rest
+as `item_keys` on a later run. You can also pass an explicit list of
+`item_keys` in place of `source_collection_key`.
 
 ### 🧹 Duplicates (`duplicates`)
 - `zotero_find_duplicates`: Find duplicate items by title and/or DOI, paged with `limit`/`offset`. With a readable local SQLite backend, scanning works with Zotero closed and has no item-count ceiling; API scans keep the 5,000-item ceiling (scope with `collection_key`)
