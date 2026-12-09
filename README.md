@@ -101,7 +101,7 @@ or add the server by hand to `claude_desktop_config.json`:
 <details>
 <summary><b>Claude Code, Codex, Cursor and other agents with a shell</b></summary>
 
-Teach the agent to drive `zotero-cli` (the cheaper route, see [below](#mcp-server-or-agent-skill)):
+Teach the agent to drive `zotero-cli` (how its context cost compares: [below](#mcp-server-or-agent-skill)):
 
 ```bash
 zotero-mcp install-skill
@@ -159,13 +159,13 @@ An MCP server sends every tool's schema on every request, before you type anythi
 
 | Route | In context | Paid |
 |---|---:|---|
-| MCP server, default profile (38 tools) | **7,752** | every request |
-| MCP server, all tools (51) | 10,971 | every request |
+| MCP server, default profile (38 tools) | **7,891** | every request |
+| MCP server, all tools (51) | 11,147 | every request |
 | Agent skill, frontmatter only | **98** | always |
-| Agent skill, body loaded | 2,755 | when it fires |
-| Agent skill + full command reference | 7,944 | only if the agent opens it |
+| Agent skill, body loaded | 2,991 | when it fires |
+| Agent skill + full command reference | 8,312 | only if the agent opens it |
 
-Use the MCP server when your client speaks MCP but has no shell (Claude Desktop, ChatGPT); use the skill when it has a shell. Both share one config. Details: [CLI and agent skill](https://github.com/54yyyu/zotero-mcp/blob/main/docs/cli.md).
+So the skill saves context before it is used, and on every request where Zotero is not needed. Once it fires and the agent reads the full reference, it costs about the same as the default MCP tools (8,312 against 7,891). Pick by client, not by cost: the MCP server when your client speaks MCP but has no shell (Claude Desktop, ChatGPT), the skill when it has a shell. Both share one config. Details: [CLI and agent skill](https://github.com/54yyyu/zotero-mcp/blob/main/docs/cli.md).
 
 ## Zotero Agent: chat inside Zotero
 
