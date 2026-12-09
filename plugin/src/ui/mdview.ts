@@ -23,7 +23,11 @@ interface RenderCtx { live: boolean; hooks: MdHooks }
 
 interface KatexLike { render(tex: string, el: HTMLElement, opts: Record<string, unknown>): void }
 let katexP: Promise<KatexLike | null> | null = null;
-const mathCache = new Map<string, { node: Node; fs: string }>();
+/** A rendered formula, and the size its last display fit settled on at width `w` (0: none yet). */
+interface MathFit { node: Node; fs: string; w: number }
+const mathCache = new Map<string, MathFit>();
+/** A display host's cache entry: a fit that settles records its size there, a later fit at that width reuses it. */
+const hostFit = new WeakMap<HTMLElement, MathFit>();
 const MATH_CACHE_MAX = 300;
 
 function loadKatex(): Promise<KatexLike | null> {
@@ -43,7 +47,7 @@ async function renderMath(host: HTMLElement, tex: string, display: boolean): Pro
     // The host is not in the document yet, so the fit lands on the next frame; without the previous
     // fit's size it would paint one frame at 100% first (a wide formula in the block still streaming
     // would pulse full-size on every token).
-    if (display) host.style.fontSize = hit.fs;
+    if (display) { host.style.fontSize = hit.fs; hostFit.set(host, hit); }
     host.classList.remove("math--raw");
     if (display) fitMath(host);
     return;
@@ -56,9 +60,10 @@ async function renderMath(host: HTMLElement, tex: string, display: boolean): Pro
   try {
     katex.render(tex, host, { displayMode: display, throwOnError: true, strict: "ignore", trust: false, output: "mathml", maxSize: 50, maxExpand: 500 });
     host.classList.remove("math--raw");
-    if (display) fitMath(host);
     if (mathCache.size >= MATH_CACHE_MAX) mathCache.delete(mathCache.keys().next().value as string);
-    mathCache.set(key, { node: host.cloneNode(true).firstChild as Node, fs: display ? host.style.fontSize : "" });
+    const fit: MathFit = { node: host.cloneNode(true).firstChild as Node, fs: "", w: 0 };
+    mathCache.set(key, fit);
+    if (display) { hostFit.set(host, fit); fitMath(host); }
   } catch (e) {
     host.textContent = display ? tex : `$${tex}$`;
     host.classList.remove("math--raw");
@@ -88,16 +93,19 @@ function fitMath(host: HTMLElement): void {
   if (host.dataset.fitW === String(cw)) return;
   host.dataset.fitW = String(cw);
   host.dataset.fitGen = String(parseInt(host.dataset.fitGen ?? "0", 10) + 1);
+  // The same formula already settled at this width (a re-render while its block streams): take that size, no re-fit.
+  const fit = hostFit.get(host);
+  if (fit && fit.w === cw) { host.style.fontSize = fit.fs; edgeFade(host); return; }
   host.style.fontSize = "";
-  settleFit(host, cw, host.dataset.fitGen);
+  settleFit(host, cw, host.dataset.fitGen, fit);
   edgeFade(host);
 }
 
 /** Shrink until the formula fits (down to 72%). Gecko re-resolves MathML widths asynchronously, so
  *  a reading is trusted only once it has held: overflow acts after two stable frames (a stale width
  *  is clamped to the container, so overflow is always honest), "fits" after ten. `gen` retires this
- *  poller when a re-fit takes over; a tick cap bounds the settle. */
-function settleFit(host: HTMLElement, cw: number, gen: string): void {
+ *  poller when a re-fit takes over; a tick cap bounds the settle. The settled size is kept in `fit`. */
+function settleFit(host: HTMLElement, cw: number, gen: string, fit: MathFit | undefined): void {
   let scale = 1;
   let prev = -1, same = 0, ticks = 0;
   const tick = (): void => {
@@ -116,6 +124,7 @@ function settleFit(host: HTMLElement, cw: number, gen: string): void {
           return;
         }
       }
+      if (fit) { fit.fs = host.style.fontSize; fit.w = cw; }
       edgeFade(host);
       return;
     }
