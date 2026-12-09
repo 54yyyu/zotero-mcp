@@ -51,7 +51,13 @@ _MIN_SCAN_WINDOW = 64
 # Chunks written to the new index per call, grouped by whole items.
 _ITEMS_PER_BATCH = 200
 
-_REBUILD_HINT = "Rebuild the index instead: zotero-mcp update-db --force-rebuild"
+_REBUILD_HINT = (
+    "Rebuild the index instead: zotero-mcp update-db --force-rebuild "
+    "(this embeds the whole library again, which a paid embedding API bills)"
+)
+
+# Records read through ChromaDB per call when checking an index with no saved vector files.
+_PROBE_PAGE = 1000
 
 ARTICLES = "articles"
 PASSAGES = "passages"
@@ -76,6 +82,10 @@ class RepairReport:
     report_path: str | None = None
     # Collections with no saved vector files; update-db embeds their items again.
     collections_left_out: list[str] = field(default_factory=list)
+    # The index has no saved vector files, and ChromaDB reads every record of
+    # it with its vector: a small index, healthy, with nothing to repair.
+    nothing_to_repair: bool = False
+    records_readable: int = 0
 
 
 # --- SQLite ------------------------------------------------------------------
@@ -373,14 +383,15 @@ def _locate_sources(
     collection_name: str,
     report: RepairReport,
     progress: Callable[[str], None],
-) -> list[_Source]:
-    """The collections there are vectors to recover from.
+) -> tuple[list[_Source], list[str]]:
+    """The collections there are vectors to recover from, and those without saved vector files.
 
-    Small collections keep their vectors in memory until 1000 documents, so a
-    small one has no saved vector files even in a healthy index. That loses only
-    that collection's vectors, and update-db embeds them again, so it does not
-    stop the repair of the other one. With nothing to recover from at all, the
-    repair is refused.
+    Small collections keep their vectors in ChromaDB's write log in
+    ``chroma.sqlite3`` until 1000 documents, so a small one has no saved vector
+    files even in a healthy index. Beside a collection that has them, that
+    loses only the small collection's vectors, and update-db embeds them
+    again, so it does not stop the repair of the other one. With no saved
+    vector files at all the caller decides (see ``repair_index``).
     """
     from .chroma_client import passage_collection_name
 
@@ -392,7 +403,8 @@ def _locate_sources(
     except sqlite3.DatabaseError as e:
         raise RepairError(f"cannot read the index catalog ({e}). {_REBUILD_HINT}") from e
 
-    sources = []
+    sources: list[_Source] = []
+    unsaved: list[str] = []
     for name, level in names:
         # No dimension means nothing was ever written, as in the new article
         # collection of a migrated index before its first update-db.
@@ -405,18 +417,76 @@ def _locate_sources(
         segment_dir = persist_dir / vector_segment
         # A small collection can have a header with no metadata beside it yet.
         if not all((segment_dir / f).exists() for f in ("header.bin", "index_metadata.pickle")):
-            report.collections_left_out.append(name)
-            progress(f"{name} has no saved vector files; update-db will embed its items again.")
+            unsaved.append(name)
             continue
         sources.append(_Source(
             name, level, collection_id, dim, meta_segment, vector_segment, _open_hnsw(segment_dir, dim)
         ))
-    if not sources:
-        raise RepairError(
-            "the index has no saved vector files (small indexes keep them in memory "
-            f"until 1000 documents). {_REBUILD_HINT}"
-        )
-    return sources
+    if sources:
+        for name in unsaved:
+            report.collections_left_out.append(name)
+            progress(f"{name} has no saved vector files; update-db will embed its items again.")
+    return sources, unsaved
+
+
+def _readable_through_chromadb(
+    con: sqlite3.Connection, staged: Path, persist_dir: Path, names: list[str], work_dir: Path
+) -> int | None:
+    """How many records ChromaDB reads, each with its vector, from a copy of the index; None if it cannot.
+
+    For an index with no saved vector files: a small one keeps its vectors in
+    ChromaDB's write log, so it is healthy when ChromaDB reads every record the
+    metadata segment holds. The copy (the staged database and the collections'
+    vector folders) is opened, never the index itself, and read in pages.
+    """
+    import chromadb
+    from chromadb.config import Settings
+
+    from .chroma_client import release_chroma_clients
+
+    probe = work_dir / "probe"
+    probe.mkdir()
+    expected: dict[str, tuple[int, int]] = {}
+    try:
+        for name in names:
+            _collection_id, dim, meta_segment, vector_segment = _locate(con, name)
+            count = con.execute(
+                "SELECT count(*) FROM embeddings WHERE segment_id = ?", (meta_segment,)
+            ).fetchone()[0]
+            expected[name] = (dim, count)
+            if (persist_dir / vector_segment).is_dir():
+                shutil.copytree(persist_dir / vector_segment, probe / vector_segment)
+        _clone_or_copy(staged, probe / "chroma.sqlite3")
+    except (RepairError, sqlite3.DatabaseError, OSError) as e:
+        logger.debug(f"cannot stage the index for a read check: {e}")
+        return None
+
+    client = None
+    try:
+        client = chromadb.PersistentClient(path=str(probe), settings=Settings(anonymized_telemetry=False))
+        total = 0
+        for name, (dim, count) in expected.items():
+            collection = client.get_collection(name, embedding_function=None)
+            if collection.count() != count:
+                return None
+            for offset in range(0, count, _PROBE_PAGE):
+                got = collection.get(include=["embeddings"], limit=_PROBE_PAGE, offset=offset)
+                vectors = got.get("embeddings")
+                expect = min(_PROBE_PAGE, count - offset)
+                if vectors is None or len(got["ids"]) != expect or len(vectors) != expect:
+                    return None
+                array = np.asarray(vectors, dtype=np.float32)
+                if array.shape != (expect, dim) or not np.isfinite(array).all():
+                    return None
+            total += count
+        return total
+    except Exception as e:
+        logger.debug(f"ChromaDB cannot read the index: {e}")
+        return None
+    finally:
+        client = None
+        release_chroma_clients()
+        gc.collect()
 
 
 def _copy_collection(
@@ -529,7 +599,22 @@ def repair_index(
             progress("The database header undercounted its pages (an interrupted write); corrected in the copy.")
 
         src = sqlite3.connect(f"file:{staged}?mode=ro", uri=True)
-        sources = _locate_sources(src, persist_dir, collection_name, report, progress)
+        sources, unsaved = _locate_sources(src, persist_dir, collection_name, report, progress)
+        if not sources:
+            # A corrected header means the database was damaged, whatever
+            # ChromaDB makes of the corrected copy.
+            readable = None if report.header_page_count_fixed else _readable_through_chromadb(
+                src, staged, persist_dir, unsaved, work_dir
+            )
+            src.close()
+            if readable is None:
+                raise RepairError(
+                    "the index has no saved vector files (small indexes keep their vectors in "
+                    f"chroma.sqlite3 until 1000 documents), and ChromaDB cannot read it. {_REBUILD_HINT}"
+                )
+            report.nothing_to_repair = True
+            report.records_readable = readable
+            return report
         for source in sources:
             progress(f"Vector index {source.name}: {len(source.vectors.label_to_row)} live vectors "
                      f"of dimension {source.dim}.")

@@ -513,6 +513,12 @@ def _print_migration_report(report) -> None:
 def _print_repair_report(report) -> None:
     from collections import Counter
 
+    if report.nothing_to_repair:
+        print(
+            f"\nNo saved vector files, none needed at this size: ChromaDB reads all "
+            f"{report.records_readable} records with their vectors. Nothing to repair."
+        )
+        return
     print(f"\nRepair {'check (dry run)' if report.dry_run else 'completed'}:")
     print(f"- Items kept: {report.items_kept} ({report.chunks_kept} chunks)")
     print(f"- Items left out: {len(report.excluded)}")
