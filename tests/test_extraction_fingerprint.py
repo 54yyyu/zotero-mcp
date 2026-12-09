@@ -69,3 +69,19 @@ def test_a_revision_bump_for_one_kind_leaves_the_others_alone(monkeypatch):
     monkeypatch.setitem(extract.EXTRACT_REVISION, "html", extract.EXTRACT_REVISION["html"] + 1)
     after = [extract.extraction_fingerprint(p, pdf_max_pages=50) for p in ("x.pdf", "x.htm", "x.txt")]
     assert [b == a for b, a in zip(before, after)] == [True, False, True]
+
+
+#: sha256 of extract.py (LF line endings) as of the last review of EXTRACT_REVISION.
+EXTRACT_PY_SHA256 = "bd47390574a2b63010ccf111d5a48ff298c7de262c8916dfdfa889b36c64632c"
+
+
+def test_an_edit_to_extract_py_is_checked_against_extract_revision():
+    import hashlib
+    from pathlib import Path
+
+    source = Path(extract.__file__).read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(source).hexdigest() == EXTRACT_PY_SHA256, (
+        "extract.py changed. If the change alters the text any file gets, bump that kind's "
+        "EXTRACT_REVISION so indexed files are read again. Then update EXTRACT_PY_SHA256 "
+        "to the new hash."
+    )

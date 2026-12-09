@@ -16,6 +16,11 @@ will consume later.
 ``ExtractedDoc.text`` joins pages with :data:`PAGE_SEPARATOR` so that
 character offsets can always be mapped back to a page number. Do not
 assemble page-joined text anywhere else.
+
+A change here that changes the text a file gets must bump that kind's
+:data:`EXTRACT_REVISION`, or files already in the semantic index keep their
+old text. tests/test_extraction_fingerprint.py fails on any edit to this file
+until its recorded hash is updated, as a reminder.
 """
 
 from __future__ import annotations
