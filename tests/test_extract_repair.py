@@ -1,8 +1,10 @@
 """PDFs with a damaged cross-reference table are read through PyMuPDF's repaired copy (#563).
 
-pdf-inspector reads the table as written and raises "Invalid PDF structure"
-when it is wrong; PyMuPDF rebuilds it. The files here are real PDFs broken
-the way producers break them.
+pdf-inspector raises "Invalid PDF structure" for some damage; PyMuPDF rebuilds
+the file. Since pdf-inspector 1.x it rebuilds a wrong ``startxref`` or a missing
+table itself, so those files must read without the repair, and bytes before the
+header still need it. The files here are real PDFs broken the way producers
+break them.
 """
 
 import re
@@ -45,15 +47,18 @@ def _fresh_memos():
     extract._repair_memo.clear()
 
 
-@pytest.mark.parametrize("damage", [_wrong_startxref, _no_xref, _junk_before_header])
+@pytest.mark.parametrize("damage", [_junk_before_header])
 class TestDamagedFiles:
     def _path(self, tmp_path, damage):
         import pdf_inspector
 
         path = tmp_path / "damaged.pdf"
         path.write_bytes(damage(_good_pdf()))
-        with pytest.raises(ValueError):          # the premise: pdf-inspector alone refuses it
+        # The premise: pdf-inspector alone refuses it, for the page count and for the pages.
+        with pytest.raises(ValueError):
             pdf_inspector.classify_pdf(str(path))
+        with pytest.raises(ValueError):
+            pdf_inspector.extract_pages_markdown(str(path))
         return path
 
     def test_page_count(self, tmp_path, damage):
@@ -77,9 +82,25 @@ class TestDamagedFiles:
             pdf_page_count(path)
 
 
+@pytest.mark.parametrize("damage", [_wrong_startxref, _no_xref])
+@pytest.mark.parametrize("without_pymupdf", [False, True])
+def test_a_table_pdf_inspector_rebuilds_reads_without_the_repair(tmp_path, monkeypatch, damage, without_pymupdf):
+    path = tmp_path / "damaged.pdf"
+    path.write_bytes(damage(_good_pdf()))
+    monkeypatch.setattr(extract, "_repaired_pdf", lambda _path: pytest.fail("pdf-inspector reads this file itself"))
+    if without_pymupdf:
+        monkeypatch.setitem(sys.modules, "pymupdf", None)
+        monkeypatch.setitem(sys.modules, "fitz", None)
+    assert pdf_page_count(path) == 3
+    doc = extract_pdf(path)
+    assert doc.page_numbers == (0, 1, 2)
+    for number, text in enumerate(doc.pages, start=1):
+        assert f"page {number} for the damaged file" in text
+
+
 def test_the_file_is_re_saved_once_for_a_read(tmp_path, monkeypatch):
     path = tmp_path / "damaged.pdf"
-    path.write_bytes(_wrong_startxref(_good_pdf()))
+    path.write_bytes(_junk_before_header(_good_pdf()))
     saves = []
     original = pymupdf.Document.tobytes
     monkeypatch.setattr(pymupdf.Document, "tobytes",
