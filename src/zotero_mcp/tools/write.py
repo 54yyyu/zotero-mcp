@@ -6619,17 +6619,17 @@ def _copy_result(key, title=None, *, error=None, status="copied", target_key=Non
 @mcp.tool(
     name="zotero_copy_items_between_libraries",
     description=(
-        "Copy items with their child notes, tags and attachments to another "
-        "library, leaving the source untouched. Pass item_keys or copy the "
-        "direct entries of source_collection_key into an existing target_collection_key. "
-        "Use '0' or 'user' for the personal library, a groupID for a group, "
-        "or omit the ID to use the active library. Item keys can also come "
-        "from an RSS feed (source_library_type='feed', id = its libraryID). if_exists: 'skip' "
-        "(default), 'file' (add missing tags and file the match in the target "
-        "collection if given) or 'duplicate'. Matches are by DOI, ISBN or URL. "
-        "An item with no matching identifier is copied as a new item. "
-        "Subcollections, annotations, related links and trashed items are excluded. "
-        "A rate limit stops the batch and lists the keys not attempted."
+        "Copy items and their child notes, tags and attachments to another "
+        "library (source untouched). Give item_keys, or source_collection_key "
+        "to copy its direct entries into an existing target_collection_key. "
+        "Library ids: '0'/'user' = personal, else a groupID; omitted = active "
+        "library. A source may be an RSS feed (source_library_type='feed', id "
+        "= its libraryID). if_exists: 'skip' (default), 'file' (add missing "
+        "tags, file the match in target_collection_key) or 'duplicate'. "
+        "Matched by DOI, ISBN or URL; an item with none is copied as a new "
+        "item. Not copied: subcollections, annotations, "
+        "related links, trashed items. A rate limit stops the batch, listing "
+        "keys not attempted."
     ),
 )
 @with_zotero_api_lock
