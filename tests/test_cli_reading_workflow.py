@@ -208,7 +208,8 @@ class TestArgumentHelpers:
     def test_rect_forms(self, value):
         assert _parse_rect(value) == [0.1, 0.2, 0.3, 0.4]
 
-    @pytest.mark.parametrize("value", ["0.1,0.2,0.3", "a,b,c,d", "", [1, 2]])
+    @pytest.mark.parametrize("value", ["0.1,0.2,0.3", "a,b,c,d", "", [1, 2],
+                                       "0,0,,0.5,0.5", "0.1,0.2,0.3,0.4,"])  # empty fields (#917)
     def test_bad_rects_are_usage_errors(self, value):
         with pytest.raises(CliError) as exc:
             _parse_rect(value)
@@ -996,6 +997,12 @@ class TestRenderPages:
         (dict(rect=[0.5, 0.5, 0.6, 0.1]), "bad_rect"),
         (dict(rect="nope"), "bad_rect"),
         (dict(rect=[0.1, 0.1, 0.2, 0.2], end_page=2), "invalid_page_range"),
+        # #917: a crop smaller than a pixel divided by zero; out-of-page and empty boxes.
+        (dict(rect=[0.5, 0.5, 1e-20, 1e-20]), "bad_rect"),
+        (dict(rect=[-0.1, 0.1, 0.2, 0.2]), "bad_rect"),
+        (dict(rect=[0.1, 0.1, 0.0, 0.2]), "bad_rect"),
+        (dict(end_page=0), "page_out_of_range"),
+        (dict(end_page=-1), "page_out_of_range"),
     ])
     def test_bad_requests_fail_with_a_code(self, two_page_pdf, kwargs, code):
         from zotero_mcp.tools import read_pdf
@@ -1046,7 +1053,7 @@ class TestCliReadImages:
         with patch("zotero_mcp.cli_standalone.setup_zotero_environment"):
             cli_standalone.cmd_read(args)
         image = json.loads(capsys.readouterr().out)["data"]["images"][0]
-        assert image["path"] == os.path.join(str(tmp_path), "KEY00001-p4-region.png")
+        assert image["path"] == os.path.join(str(tmp_path), "KEY00001-p4-region-0.1_0.2_0.3_0.4.png")
         with open(image["path"], "rb") as handle:
             assert handle.read() == b"\x89PNGdata"
 
@@ -1078,3 +1085,86 @@ class TestCliReadImages:
             cli_standalone.cmd_read(_args(item_key="K", start_page=1, end_page=None,
                                           format="text", rect="0.1,0.1,0.2,0.2", out=None))
         assert exc.value.code == "bad_rect"
+
+
+class TestReadRangesAndOutput:
+    """#917: page ranges and crops are checked, and the output says what was read."""
+
+    @pytest.fixture
+    def text_and_blank_pdf(self, tmp_path, monkeypatch):
+        from zotero_mcp.tools import read_pdf
+
+        doc = fitz.open()
+        doc.new_page().insert_text((72, 100), "Colchicine lowers gout flares.", fontsize=11)
+        doc.new_page()
+        path = str(tmp_path / "blank2.pdf")
+        doc.save(path)
+        doc.close()
+        monkeypatch.setattr(read_pdf, "_get_pdf_path", lambda _key, _ctx: (path, "Paper", False))
+        return path
+
+    @pytest.mark.parametrize("start,end", [(None, 0), (None, -1), (1, 0), (0, None)])
+    def test_find_rejects_pages_below_one(self, two_page_pdf, start, end):
+        from zotero_mcp.tools import read_pdf
+
+        with pytest.raises(read_pdf.PdfReadError) as exc:
+            read_pdf.find_in_pdf("KEY00001", "prose", start, end, ctx=MagicMock())
+        assert exc.value.code == "page_out_of_range"
+        assert "numbered from 1" in str(exc.value)
+
+    @pytest.mark.parametrize("end", [0, -1])
+    def test_text_read_and_mcp_tool_reject_an_end_page_below_one(self, two_page_pdf, end):
+        from zotero_mcp.tools import read_pdf
+
+        for call in (read_pdf.read_pdf_text, read_pdf.read_pdf_pages):
+            with pytest.raises(read_pdf.PdfReadError) as exc:
+                call("KEY00001", 1, end, ctx=MagicMock())
+            assert exc.value.code == "page_out_of_range"
+
+    def test_a_blank_page_in_a_range_has_no_hits_not_a_scan(self, text_and_blank_pdf):
+        from zotero_mcp.tools import read_pdf
+
+        result = read_pdf.find_in_pdf("KEY00001", "colchicine", 2, 2, ctx=MagicMock())
+        assert result["matches"] == [] and result["pages_searched"] == 1
+        assert read_pdf.find_in_pdf("KEY00001", "colchicine", ctx=MagicMock())["matches"][0]["page"] == 1
+
+    def test_a_pdf_with_no_text_is_still_a_scan(self, tmp_path, monkeypatch):
+        from zotero_mcp.tools import read_pdf
+
+        doc = fitz.open()
+        doc.new_page()
+        doc.new_page()
+        path = str(tmp_path / "empty.pdf")
+        doc.save(path)
+        doc.close()
+        monkeypatch.setattr(read_pdf, "_get_pdf_path", lambda _key, _ctx: (path, "Scan", False))
+        with pytest.raises(read_pdf.PdfReadError) as exc:
+            read_pdf.find_in_pdf("KEY00001", "colchicine", 2, 2, ctx=MagicMock())
+        assert exc.value.code == "no_text_layer"
+
+    def test_text_json_reports_the_pages_actually_read(self, two_page_pdf, capsys, monkeypatch):
+        monkeypatch.setattr(cli_standalone, "setup_zotero_environment", lambda: None)
+        cli_standalone.cmd_read(_args(item_key="KEY00001", start_page=2, end_page=99, json_out=True))
+        data = json.loads(capsys.readouterr().out)["data"]
+        assert (data["start_page"], data["end_page"]) == (2, 99)
+        assert data["pages_read"] == [2, 2] and data["total_pages"] == 2
+
+    def test_image_json_reports_range_total_and_crop_and_crops_do_not_collide(
+            self, two_page_pdf, capsys, monkeypatch, tmp_path):
+        monkeypatch.setattr(cli_standalone, "setup_zotero_environment", lambda: None)
+        paths = []
+        for rect in ("0.1,0.1,0.4,0.2", "0.5,0.5,0.4,0.2"):
+            cli_standalone.cmd_read(_args(item_key="KEY00001", start_page=1, end_page=None,
+                                          format="image", rect=rect, out=str(tmp_path), json_out=True))
+            data = json.loads(capsys.readouterr().out)["data"]
+            assert data["pages_read"] == [1, 1] and data["total_pages"] == 2
+            assert data["rect"] == [float(v) for v in rect.split(",")]
+            paths.append(data["images"][0]["path"])
+        assert paths[0] != paths[1]
+        with open(paths[0], "rb") as a, open(paths[1], "rb") as b:
+            assert a.read() != b.read()
+
+        cli_standalone.cmd_read(_args(item_key="KEY00001", start_page=1, end_page=5,
+                                      format="image", out=str(tmp_path), json_out=True))
+        data = json.loads(capsys.readouterr().out)["data"]
+        assert data["end_page"] == 5 and data["pages_read"] == [1, 2] and data["rect"] is None

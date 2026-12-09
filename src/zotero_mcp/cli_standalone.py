@@ -1389,7 +1389,8 @@ def _parse_rect(value, size=4, flag="--rect"):
     if isinstance(value, (list, tuple)):
         parts = list(value)
     else:
-        parts = [p for p in str(value).strip().strip("[]").replace(" ", "").split(",") if p]
+        # Empty fields are kept so `0,0,,0.5,0.5` fails instead of shifting (#917).
+        parts = str(value).strip().strip("[]").replace(" ", "").split(",")
     try:
         rect = [float(p) for p in parts]
     except (TypeError, ValueError):
@@ -1458,34 +1459,41 @@ def cmd_read(args):
         import os
         import tempfile
 
+        info = {}
         header, pages = read_pdf_mod.render_pdf_pages(
             args.item_key, args.start_page, args.end_page, rect=rect,
-            grid=getattr(args, "grid", False), ctx=_ctx(args),
+            grid=getattr(args, "grid", False), ctx=_ctx(args), info=info,
         )
         out_dir = getattr(args, "out", None) or tempfile.mkdtemp(prefix="zotero_pages_")
         os.makedirs(out_dir, exist_ok=True)
         images = []
         for page in pages:
-            suffix = ("-region" if rect is not None else "") + ("-grid" if getattr(args, "grid", False) else "")
+            # The crop is in the name, so two crops of one page do not overwrite each other.
+            region = "-region-" + "_".join(f"{v:g}" for v in rect) if rect is not None else ""
+            suffix = region + ("-grid" if getattr(args, "grid", False) else "")
             path = os.path.join(out_dir, f"{args.item_key}-p{page['page']}{suffix}.png")
             with open(path, "wb") as handle:
                 handle.write(page["png"])
             images.append({"page": page["page"], "path": path,
                            "width": page["width"], "height": page["height"]})
         if _json_mode(args):
-            _cli_json.emit("read", {"item_key": args.item_key, "format": "image", "images": images})
+            _cli_json.emit("read", {"item_key": args.item_key, "format": "image",
+                                    "start_page": args.start_page, "end_page": args.end_page,
+                                    **info, "images": images})
         else:
             print(header + "\n")
             for image in images:
                 print(f"p{image['page']}: {image['path']} ({image['width']}x{image['height']})")
         return
 
+    info = {}
     text = read_pdf_mod.read_pdf_text(
-        args.item_key, args.start_page, args.end_page, ctx=_ctx(args), surface="cli",
+        args.item_key, args.start_page, args.end_page, ctx=_ctx(args), surface="cli", info=info,
     )
+    # end_page stays as requested; pages_read and total_pages say what was read (#917).
     _out(args, "read",
          data={"item_key": args.item_key, "start_page": args.start_page,
-               "end_page": args.end_page, "text": text, "chars": len(text)},
+               "end_page": args.end_page, **info, "text": text, "chars": len(text)},
          text=text)
 
 

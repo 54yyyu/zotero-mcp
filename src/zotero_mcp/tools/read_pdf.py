@@ -90,7 +90,8 @@ def _get_pdf_path(item_key: str, ctx: Context) -> tuple[str, str, bool] | None:
     """Resolve a PDF attachment and return ``(file_path, title, is_temp)``.
 
     Tries local storage first (via LocalZoteroReader), then downloads via API.
-    Returns None if no PDF attachment is found.
+    Returns None if no PDF attachment is found; raises
+    ``attachment_file_missing`` when one is found but its file cannot be fetched.
 
     ``is_temp`` says whether the caller owns the file. It is True only for a
     file downloaded into a directory this function created, which the caller
@@ -168,7 +169,12 @@ def _get_pdf_path(item_key: str, ctx: Context) -> tuple[str, str, bool] | None:
         return str(download.path), attachment.title, True
 
     _cleanup_path(probe)
-    return None
+    # The item has a PDF; its file could not be fetched. Say so, and why (#917).
+    raise PdfReadError(
+        f"PDF attachment {attachment.key} of {item_key} has no file that could be retrieved"
+        + (": " + "; ".join(download.errors) if download.errors else "."),
+        code="attachment_file_missing",
+    )
 
 
 #: Most pages one text read returns.
@@ -256,14 +262,26 @@ def _block_lines(block: int, total_lines: int) -> str:
     return f"lines {(block - 1) * _TEXT_BLOCK_LINES + 1}-{min(block * _TEXT_BLOCK_LINES, total_lines)}"
 
 
-def _read_text_attachment(item_key, path, title, start_page, end_page) -> str:
-    """``read_pdf_text`` for a text attachment: blocks start_page..end_page."""
-    blocks, total_lines = _line_blocks(path)
-    total = len(blocks)
-    if end_page is not None and end_page < start_page:
+def _check_pages(start_page: int | None, end_page: int | None) -> None:
+    """Reject a page below 1 or an end before the start, before any file is opened.
+
+    0 or a negative end page is an error, not "no end page" (#917).
+    """
+    for name, page in (("Start", start_page), ("End", end_page)):
+        if page is not None and page < 1:
+            raise PdfReadError(f"{name} page {page} is out of range: pages are numbered from 1.",
+                               code="page_out_of_range")
+    if start_page is not None and end_page is not None and end_page < start_page:
         raise PdfReadError("Error: end_page must be greater than or equal to start_page.",
                            code="invalid_page_range")
-    if start_page < 1 or start_page > total:
+
+
+def _read_text_attachment(item_key, path, title, start_page, end_page, info=None) -> str:
+    """``read_pdf_text`` for a text attachment: blocks start_page..end_page."""
+    _check_pages(start_page, end_page)
+    blocks, total_lines = _line_blocks(path)
+    total = len(blocks)
+    if start_page > total:
         raise PdfReadError(
             f"Start page {start_page} is out of range. This text attachment has {total} blocks "
             f"of {_TEXT_BLOCK_LINES} lines (1-{total}).", code="page_out_of_range")
@@ -272,6 +290,8 @@ def _read_text_attachment(item_key, path, title, start_page, end_page) -> str:
         raise PdfReadError(
             f"Requested {end - start_page + 1} blocks (max {_TEXT_MAX_PAGES}). Please narrow your range.",
             code="page_limit_exceeded")
+    if info is not None:
+        info.update(pages_read=[start_page, end], total_pages=total)
     output = [f"# {title}, lines {(start_page - 1) * _TEXT_BLOCK_LINES + 1}-"
               f"{min(end * _TEXT_BLOCK_LINES, total_lines)} of {total_lines}",
               f"**Item Key:** {item_key}",
@@ -361,11 +381,7 @@ def _page_range(
     """
     if not item_key or not item_key.strip():
         raise PdfReadError("Error: item_key cannot be empty.", code="empty_item_key")
-    if end_page is not None and end_page < start_page:
-        raise PdfReadError(
-            "Error: end_page must be greater than or equal to start_page.",
-            code="invalid_page_range",
-        )
+    _check_pages(start_page, end_page)
 
     ctx.info(f"Reading PDF pages {start_page}-{end_page or start_page} for item {item_key}")
 
@@ -386,7 +402,7 @@ def _page_range(
                 code="pdf_unreadable",
             ) from exc
 
-        if start_page < 1 or start_page > total_pages:
+        if start_page > total_pages:
             raise PdfReadError(
                 f"Start page {start_page} is out of range. PDF has {total_pages} pages (1-{total_pages}).",
                 code="page_out_of_range",
@@ -423,12 +439,14 @@ def read_pdf_text(
     *,
     ctx: Context,
     surface: Literal["mcp", "cli"] = "mcp",
+    info: dict | None = None,
 ) -> str:
     """Markdown for a page range, with pages the text garbles flagged.
 
     ``surface`` picks the wording for image and size-warning advice.
     A key naming a Markdown or plain-text attachment reads that file in
-    blocks of ``_TEXT_BLOCK_LINES`` lines.
+    blocks of ``_TEXT_BLOCK_LINES`` lines. A dict passed as ``info`` gets
+    ``pages_read`` ([first, last] actually read) and ``total_pages``.
     """
     try:
         with _page_range(item_key, start_page, end_page,
@@ -445,6 +463,8 @@ def read_pdf_text(
                     code="pdf_unreadable",
                 ) from exc
             flags = _garbled_content_flags(pdf_path, doc)
+        if info is not None:
+            info.update(pages_read=[start_page, actual_end], total_pages=total_pages)
 
         output = [
             f"# PDF Pages {start_page}-{actual_end} of {title}",
@@ -477,7 +497,7 @@ def read_pdf_text(
 
     except _TextAttachment as text:
         return _helpers._prepend_size_warning(
-            _read_text_attachment(item_key, text.path, text.title, start_page, end_page),
+            _read_text_attachment(item_key, text.path, text.title, start_page, end_page, info),
             "Read fewer blocks at a time.")
     except PdfReadError:
         # Already carries the specific code; re-wrapping it here would bury
@@ -607,7 +627,7 @@ def _snippet(text: str, start: int, end: int, context: int) -> str:
 
 
 def find_in_pages(
-    page_numbers, pages, query: str, *, context: int = 12,
+    page_numbers, pages, query: str, *, context: int = 12, has_text: bool = False,
 ) -> dict:
     """Rank the pages that mention ``query``, with a few snippets each.
 
@@ -617,9 +637,11 @@ def find_in_pages(
     A phrase is tried first; if no page has it and the query has several
     words, pages holding all the words are returned instead (``mode`` says
     which). ``page_numbers`` are 0-based, as ``ExtractedDoc`` carries them.
+    Blank pages are a scan unless ``has_text`` says the document has text
+    elsewhere: then they simply have no hits (#917).
     """
     words = _query_words(query)
-    if not any(p.strip() for p in pages):
+    if not has_text and not any(p.strip() for p in pages):
         raise PdfReadError("This PDF has no text layer to search (it looks scanned).",
                            code="no_text_layer")
     pages = list(zip(page_numbers, pages))
@@ -769,11 +791,7 @@ def find_in_pdf(
     """
     if not item_key or not item_key.strip():
         raise PdfReadError("Error: item_key cannot be empty.", code="empty_item_key")
-    if start_page is not None and start_page < 1:
-        raise PdfReadError(f"Start page {start_page} is out of range.", code="page_out_of_range")
-    if start_page is not None and end_page is not None and end_page < start_page:
-        raise PdfReadError("Error: end_page must be greater than or equal to start_page.",
-                           code="invalid_page_range")
+    _check_pages(start_page, end_page)
     try:
         resolved = _get_pdf_path(item_key, ctx)
     except _TextAttachment as text:
@@ -783,7 +801,7 @@ def find_in_pdf(
             raise PdfReadError(
                 f"Start page {first} is out of range. This text attachment has {len(blocks)} "
                 f"blocks of {_TEXT_BLOCK_LINES} lines (1-{len(blocks)}).", code="page_out_of_range") from None
-        last = min(end_page or len(blocks), len(blocks))
+        last = len(blocks) if end_page is None else min(end_page, len(blocks))
         result = _find_in_blocks(blocks, first, last, query, context)
         return {"item_key": item_key, "title": text.title, "total_pages": len(blocks),
                 "block_lines": _TEXT_BLOCK_LINES, "text_lines": total_lines,
@@ -791,6 +809,7 @@ def find_in_pdf(
     if resolved is None:
         raise PdfReadError(f"No PDF attachment found for item: {item_key}", code="no_pdf_attachment")
     pdf_path, title, is_temp = resolved
+    has_text = False
     try:
         try:
             if start_page is None and end_page is None:
@@ -802,7 +821,11 @@ def find_in_pdf(
                     raise PdfReadError(
                         f"Start page {first} is out of range. PDF has {total} pages (1-{total}).",
                         code="page_out_of_range")
-                doc = extract_pdf(pdf_path, pages=list(range(first - 1, min(end_page or total, total))))
+                last = total if end_page is None else min(end_page, total)
+                doc = extract_pdf(pdf_path, pages=list(range(first - 1, last)))
+                # Blank pages in a range are a scan only if the whole PDF is.
+                if not any(p.strip() for p in doc.pages):
+                    has_text = any(p.strip() for p in extract_pdf(pdf_path).pages)
         except PdfReadError:
             raise
         except Exception as exc:
@@ -811,7 +834,7 @@ def find_in_pdf(
     finally:
         if is_temp:
             _cleanup_path(pdf_path)
-    result = find_in_pages(doc.page_numbers, doc.pages, query, context=context)
+    result = find_in_pages(doc.page_numbers, doc.pages, query, context=context, has_text=has_text)
     return {"item_key": item_key, "title": title, "total_pages": doc.page_count, **result}
 
 
@@ -866,11 +889,13 @@ def render_pdf_pages(
     rect: list[float] | str | None = None,
     grid: bool = False,
     ctx: Context,
+    info: dict | None = None,
 ) -> tuple[str, list[dict]]:
     """Render a page range, or one region of ``start_page``, to PNG.
 
     ``grid`` draws lines every 0.05 and labels every 0.1 in whole-page
     normalized coordinates (also on a zoomed region), the ones ``rect`` takes.
+    A dict passed as ``info`` gets ``pages_read``, ``total_pages`` and ``rect``.
 
     Returns:
         (header, pages): a Markdown header naming what was rendered, and one
@@ -918,12 +943,20 @@ def render_pdf_pages(
                         clip.x0 + x * clip.width, clip.y0 + y * clip.height,
                         clip.x0 + (x + w) * clip.width, clip.y0 + (y + h) * clip.height,
                     )
-                zoom = min(_IMAGE_MAX_EDGE / max(clip.width, clip.height), _IMAGE_MAX_ZOOM)
+                short = min(clip.width, clip.height)
+                zoom = min(_IMAGE_MAX_EDGE / max(clip.width, clip.height), _IMAGE_MAX_ZOOM) if short > 0 else 0
+                if short * zoom < 1:
+                    raise PdfReadError(
+                        f"rect {rect!r} is smaller than one pixel of the rendered page; widen it.",
+                        code="bad_rect",
+                    )
                 image = render_page(page, scale=zoom, clip=box, grid=grid)
                 pages.append({"page": number, "png": image["png"],
                               "width": image["width"], "height": image["height"]})
         finally:
             pdf.close()
+    if info is not None:
+        info.update(pages_read=[start_page, actual_end], total_pages=total_pages, rect=box)
 
     what = (
         f"Region [{', '.join(f'{v:.4f}' for v in box)}] of page {start_page}"

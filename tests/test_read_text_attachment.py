@@ -231,3 +231,23 @@ def test_a_file_that_is_not_utf8_says_so(library, tmp_path):
 def test_a_large_read_carries_the_size_warning(library, tmp_path):
     _md(library, tmp_path, ["word " * 200] * N)
     assert read_pdf_text("MD1", 1, ctx=DummyContext()).startswith("*Response size:")
+
+
+@pytest.mark.parametrize("start,end", [(None, 0), (2, 0), (None, -1)])
+def test_find_end_page_below_one_is_an_error_not_no_limit(library, start, end):
+    # #917: 0 meant "no end page" and searched every block.
+    with pytest.raises(PdfReadError) as err:
+        find_in_pdf("MD1", "low dose", start, end, ctx=DummyContext())
+    assert err.value.code == "page_out_of_range"
+
+
+def test_read_end_page_below_one_is_an_error(library):
+    with pytest.raises(PdfReadError) as err:
+        read_pdf_text("MD1", 1, 0, ctx=DummyContext())
+    assert err.value.code == "page_out_of_range"
+
+
+def test_read_reports_the_blocks_actually_read(library):
+    info = {}
+    read_pdf_text("MD1", 2, 9, ctx=DummyContext(), info=info)
+    assert info == {"pages_read": [2, 3], "total_pages": 3}
