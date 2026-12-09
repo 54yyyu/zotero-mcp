@@ -77,6 +77,24 @@ def _fulltext_section_heading(
     )
 
 
+def _file_line(key: str, filename: str, others=()) -> str:
+    """Name the file the text came from, and the item's other files (#895).
+
+    A supplement can outsize the article, so say which one was read; an
+    agent can pass another file's key to read that one instead (#378).
+    """
+    if not key:
+        return ""
+
+    def name(k: str, f: str) -> str:
+        return f"`{' '.join((f or k).replace('`', '').split())}` ({k})"
+
+    line = f"File: {name(key, filename)}"
+    if others:
+        line += "; other files: " + ", ".join(name(k, f) for k, f in others)
+    return line
+
+
 @mcp.tool(
     name="zotero_get_item_metadata",
     description=(
@@ -217,14 +235,20 @@ def get_item_fulltext(
                 ) as reader:
                     local_item = reader.get_item_by_key(item_key)
                     if local_item:
-                        extracted = reader.extract_fulltext_detailed(local_item.item_id)
+                        extracted = reader.extract_fulltext_detailed(
+                            local_item.item_id, list_others=True
+                        )
                         if extracted and extracted.text:
                             ctx.info(f"Retrieved full text from local storage ({extracted.source})")
                             heading, notice = _fulltext_section_heading(
                                 extracted.truncated, extracted.page_count, max_pages, item_key, ctx=ctx,
                             )
+                            file_line = _file_line(
+                                extracted.attachment_key, extracted.filename,
+                                extracted.other_attachments,
+                            )
                             body = "\n\n".join(
-                                part for part in (heading, notice, extracted.text) if part
+                                part for part in (heading, file_line, notice, extracted.text) if part
                             )
                             return _helpers._prepend_size_warning(
                                 f"{metadata}\n\n---\n\n{body}",
@@ -243,14 +267,21 @@ def get_item_fulltext(
             return f"{metadata}\n\n---\n\nNo suitable attachment found for this item."
 
         ctx.info(f"Found attachment: {attachment.key} ({attachment.content_type})")
+        file_line = _file_line(
+            attachment.key, attachment.filename or attachment.title,
+            attachment.other_attachments,
+        )
 
         # Try fetching full text from Zotero's full text index first
         try:
             full_text_data = zot.fulltext_item(attachment.key)
             if full_text_data and "content" in full_text_data and full_text_data["content"]:
                 ctx.info("Successfully retrieved full text from Zotero's index")
+                body = "\n\n".join(
+                    part for part in ("## Full Text", file_line, full_text_data["content"]) if part
+                )
                 return _helpers._prepend_size_warning(
-                    f"{metadata}\n\n---\n\n## Full Text\n\n{full_text_data['content']}",
+                    f"{metadata}\n\n---\n\n{body}",
                     size_hint,
                 )
         except Exception as fulltext_error:
@@ -284,7 +315,9 @@ def get_item_fulltext(
                     heading, notice = _fulltext_section_heading(
                         doc.truncated, doc.page_count, max_pages, item_key, ctx=ctx,
                     )
-                    body = "\n\n".join(part for part in (heading, notice, doc.text) if part)
+                    body = "\n\n".join(
+                        part for part in (heading, file_line, notice, doc.text) if part
+                    )
                     return _helpers._prepend_size_warning(
                         f"{metadata}\n\n---\n\n{body}",
                         size_hint,

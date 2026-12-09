@@ -116,12 +116,20 @@ class FulltextExtraction:
     :class:`~zotero_mcp.extract.ExtractedDoc`. They carry their defaults on
     the cache paths, which are not page-capped and keep no page bookkeeping
     (#448).
+
+    ``attachment_key`` and ``filename`` name the file the text came from, and
+    ``other_attachments`` the item's other readable files as ``(key,
+    filename)`` pairs, so a reader can tell the article from a supplement and
+    ask for another by key (#895). Empty when the source is unknown.
     """
 
     text: str
     source: str
     page_count: int | None = None
     truncated: bool = False
+    attachment_key: str = ""
+    filename: str = ""
+    other_attachments: tuple[tuple[str, str], ...] = ()
 
 
 def _read_string_pref(prefs_path: Path, pref: str) -> str | None:
@@ -221,6 +229,8 @@ class ZoteroItem:
     extra: str | None = None
     date_added: str | None = None
     date_modified: str | None = None
+    publication_title: str | None = None
+    tags: list[dict] | None = None  # API-shaped: [{"tag": name}, ...]
 
     def get_searchable_text(self) -> str:
         """
@@ -1880,7 +1890,11 @@ class LocalZoteroReader:
             candidates.append((category, size, resolved))
             keys.setdefault(resolved, key)
 
-        target = pick_by_priority(candidates, self.attachment_priority)
+        # By name too, so the article beats a larger supplement (#895).
+        target = pick_by_priority(
+            candidates, self.attachment_priority,
+            identity=lambda path: (path.name, keys.get(path, "")),
+        )
         if target is None:
             return None
         return target, keys.get(target, "")
@@ -1972,7 +1986,7 @@ class LocalZoteroReader:
         return None
 
     def extract_fulltext_detailed(
-        self, item_id: int, item_key: str | None = None
+        self, item_id: int, item_key: str | None = None, *, list_others: bool = False
     ) -> FulltextExtraction | None:
         """Extract fulltext from the item's best attachment, with page limits.
 
@@ -1996,9 +2010,28 @@ class LocalZoteroReader:
         ``page_count`` and ``truncated`` are whatever the parser reported, so
         they are set on that path alone: both caches store flat text with no
         page bookkeeping, and neither is page-capped to begin with (#448).
+
+        The result names the chosen file when there is one. ``list_others``
+        also lists the item's other readable attachments, one more sqlite
+        read, so only the reading tool asks for it, not the indexing loops.
         """
         chosen = self._resolve_extraction_target(item_id)
+        extraction = self._extract_chosen(item_id, chosen, item_key)
+        if extraction and chosen:
+            extraction.attachment_key = chosen[1]
+            extraction.filename = chosen[0].name
+            if list_others:
+                extraction.other_attachments = tuple(
+                    (key, _api_filename(path).rsplit("\\", 1)[-1])
+                    for key, path, ctype in self._iter_parent_attachments(item_id)
+                    if key != chosen[1] and path
+                    and categorize_attachment(_api_filename(path), ctype)
+                )
+        return extraction
 
+    def _extract_chosen(
+        self, item_id: int, chosen: tuple[Path, str] | None, item_key: str | None
+    ) -> FulltextExtraction | None:
         # 1. Best attachment by the configured priority.
         if chosen:
             target, attachment_key = chosen
@@ -2246,13 +2279,17 @@ class LocalZoteroReader:
             abstract_val.value as abstract,
             extra_val.value as extra,
             doi_val.value as doi,
+            publication_val.value as publication_title,
             -- Notes and creators are each gathered in their own subquery.
             -- Joined side by side they multiplied: an item with 3 notes and
             -- 2 creators listed every creator 3 times and every note twice,
-            -- and that text is what the semantic index embeds.
+            -- and that text is what the semantic index embeds. A note in the
+            -- trash is left out (#931).
             (SELECT GROUP_CONCAT(note, ' ') FROM (
                 SELECT n.note FROM itemNotes n
-                WHERE n.parentItemID = i.itemID ORDER BY n.itemID
+                WHERE n.parentItemID = i.itemID
+                    AND n.itemID NOT IN (SELECT itemID FROM deletedItems)
+                ORDER BY n.itemID
             )) as notes,
             (SELECT GROUP_CONCAT(name, '; ') FROM (
                 SELECT CASE
@@ -2273,6 +2310,7 @@ class LocalZoteroReader:
             + _plain_field_join("abstract", "abstractNote")
             + _plain_field_join("extra", "extra")
             + _plain_field_join("doi", "DOI")
+            + _base_field_resolved_join("publication", "publicationTitle")
             + """
         WHERE it.typeName NOT IN ('attachment', 'note', 'annotation')
         AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
@@ -2342,9 +2380,17 @@ class LocalZoteroReader:
                 notes=row['notes'],
                 extra=row['extra'],
                 date_added=row['dateAdded'],
-                date_modified=row['dateModified']
+                date_modified=row['dateModified'],
+                publication_title=row['publication_title'],
             )
             items.append(item)
+
+        # Tags in one query per chunk of items, not one per item (#931).
+        for start in range(0, len(items), _ID_CHUNK):
+            batch = items[start:start + _ID_CHUNK]
+            tags_by_item = self._fetch_tags(conn, [item.item_id for item in batch])
+            for item in batch:
+                item.tags = tags_by_item.get(item.item_id, [])
 
         return items
 
