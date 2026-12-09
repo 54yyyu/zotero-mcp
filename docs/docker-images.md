@@ -67,6 +67,11 @@ Docker Desktop 4.62 or later can run this project's published `core` image throu
 3. In Docker Desktop, open **MCP Toolkit → Profiles → zotero → Zotero MCP**. Set `library_id` to your numeric Zotero user ID or group ID and `library_type` to `user` or `group`, respectively. You can find your user ID and create an API key at [Zotero's security settings](https://www.zotero.org/settings/security#applications). Enter the key as the Toolkit secret `zotero-mcp.api_key`. A key with read access is sufficient for searching and reading items.
 4. Connect your client to the `zotero` profile using the [MCP Toolkit client instructions](https://docs.docker.com/ai/mcp-catalog-and-toolkit/get-started/#connect-clients). For manual setup, start the gateway over stdio with `docker mcp gateway run --profile zotero`. In the connected client, list recent Zotero items to verify that the server can read your library.
 
+What this setup cannot do:
+
+- Write tools (adding items, editing notes, tags or collections) need an API key with write access, and for a group library, write access to that group. With a read-only key they fail.
+- The `latest-core` image installs no optional extras, so there is no semantic search (`[semantic]`) and none of the PyMuPDF features of `[pdf]` (page layout, page images, outlines, EPUB annotations). Running on the Web API, it does not read Zotero's local SQLite database or attachment files on your disk either.
+
 ## Environment variables for containers
 
 Container-specific runtime variables:
