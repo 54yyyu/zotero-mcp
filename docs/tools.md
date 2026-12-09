@@ -165,10 +165,15 @@ direct bibliographic entries and their child notes. Set `copy_attachments=false`
 to omit child attachments. The collection hierarchy and standalone notes or
 attachments are outside this copy operation.
 
-Set `if_exists="file"` to add matching items to the destination collection
-without creating duplicates. Matching uses DOI, ISBN or URL. The default
-`if_exists="skip"` leaves matching items as they are. You can also pass an
-explicit list of `item_keys` in place of `source_collection_key`.
+Matching uses DOI, ISBN or URL. Set `if_exists="file"` to add an item that
+already has a match in the group to the destination collection instead of
+copying it again. The default `if_exists="skip"` leaves a match as it is: it
+is not added to the destination collection, so a match that is not already
+there stays out of it. An item with no DOI, ISBN or URL cannot be matched, so it is copied again as a
+new item on every run, whatever `if_exists` says. To avoid duplicates of those,
+copy the collection once, or keep a note of what was copied and pass the rest
+as `item_keys` on a later run. You can also pass an explicit list of
+`item_keys` in place of `source_collection_key`.
 
 ### 🧹 Duplicates (`duplicates`)
 - `zotero_find_duplicates`: Find duplicate items by title and/or DOI, paged with `limit`/`offset`. With a readable local SQLite backend, scanning works with Zotero closed and has no item-count ceiling; API scans keep the 5,000-item ceiling (scope with `collection_key`)
