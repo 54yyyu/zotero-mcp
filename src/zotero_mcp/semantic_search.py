@@ -6440,7 +6440,11 @@ class ZoteroSemanticSearch:
                 try:
                     target_sync_version = self.zotero_client.last_modified_version()
                 except Exception as e:
-                    logger.warning(f"last_modified_version() failed: {e}")
+                    if extract_fulltext and "Connection refused" in str(e):
+                        # The local scan reads zotero.sqlite; only the version check needed Zotero.
+                        logger.warning("Zotero is not running; reading the local database only")
+                    else:
+                        logger.warning(f"last_modified_version() failed: {e}")
                     target_sync_version = None
                 all_items = self._get_items_from_source(
                     limit=limit,

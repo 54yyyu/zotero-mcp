@@ -186,3 +186,19 @@ def test_a_web_api_update_counts_them_too(env):  # noqa: F811
     assert search.chroma_client.embedded == []
     assert stats["legacy_files_unindexed"] == {"items": 1, "files": 1}
 
+
+def test_a_local_scan_without_zotero_running_says_so_in_one_line(world, monkeypatch, caplog):
+    import test_item_keyed_local_scan as local_scan
+
+    def refused(self, **kwargs):
+        raise ConnectionRefusedError("[Errno 61] Connection refused")
+
+    monkeypatch.setattr(local_scan.FakeZotero, "last_modified_version", refused)
+    _chunking(world, False)
+    _seed_unchunked_017(world)
+
+    with caplog.at_level("WARNING", logger="zotero_mcp.semantic_search"):
+        world.update(_reader())
+
+    assert "Zotero is not running; reading the local database only" in caplog.text
+    assert "last_modified_version() failed" not in caplog.text
