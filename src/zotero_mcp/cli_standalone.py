@@ -1251,7 +1251,7 @@ def cmd_db(args):
             print("\nIndex migration:")
             for line in status_note(ci["migration"], "zotero-cli db update", local_mode=is_local_mode()):
                 print(f"  {line}")
-        if legacy_lines := legacy_status_note(ci):
+        if legacy_lines := legacy_status_note(ci, uc):
             print("\nLegacy records:")
             for line in legacy_lines:
                 print(f"  {line}")

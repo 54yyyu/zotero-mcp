@@ -1750,6 +1750,12 @@ class ZoteroSemanticSearch:
     _standalone_held = 0
     _extra_files_held = 0
     _standalone_covered = False
+    # Unchanged items whose records are in the 0.17 layout and that have more
+    # files of the chosen kind than the one 0.17 indexed: no update indexes
+    # those, only --force-rebuild. Counted per run; ``_legacy_files_counted``
+    # says whether this run's scan looked at every item it covers.
+    _legacy_files: dict[str, int] | None = None
+    _legacy_files_counted = False
     # The gaps a local scan should keep items for, set per run by update_database.
     _scan_gaps: dict[str, set[str]] = {}
     # Items a run only adds a missing level to, set per run by update_database.
@@ -2789,6 +2795,7 @@ class ZoteroSemanticSearch:
         check = chroma_client is not None and not force_rebuild
         self._records_held = 0
         self._reread_held = {"changed": 0, "unknown": 0}
+        self._legacy_files_counted = limit is None
         priority_tag = ",".join(reader.attachment_priority)
         dates = reader.get_date_modified_by_key()
         desired: set[str] = set()
@@ -3010,8 +3017,12 @@ class ZoteroSemanticSearch:
                     # Only text has passages: a legacy item indexed without
                     # any (none found, or extraction failed) lacks none.
                     lacks_passages = gap == {SEARCH_PASSAGES} and legacy.get("has_fulltext") is True
-                    if self._legacy_changed(legacy, it, att_keys, priority_tag):
-                        bib["legacy_rewrite"] = rewrite = True
+                    rewrite = self._legacy_changed(legacy, it, att_keys, priority_tag)
+                    if not rewrite:
+                        # 0.17 indexed one of its files; the others wait until it changes.
+                        self._count_legacy_files(len(selected_keys(it)))
+                    if rewrite:
+                        bib["legacy_rewrite"] = True
                     elif lacks_passages:
                         # An untouched legacy item gets its missing passages
                         # under its file's key and nothing else: its article
@@ -3845,6 +3856,30 @@ class ZoteroSemanticSearch:
             waiting.pop(key, None)
         self.update_config["files_held"] = waiting
 
+    def _count_legacy_files(self, selected: int) -> None:
+        """Count an unchanged 0.17-layout item's files beyond the one 0.17 indexed (``selected`` of the chosen kind)."""
+        if selected > 1 and self._legacy_files is not None:
+            self._legacy_files["items"] += 1
+            self._legacy_files["files"] += selected - 1
+
+    def _record_legacy_files(self, stats: dict[str, Any], *, full: bool) -> None:
+        """Keep, per library, how many files of unchanged 0.17-layout items no update indexes, for ``db-status``.
+
+        Only a run whose scan saw every item it covers can say; any other
+        leaves the stored count alone.
+        """
+        if not (full and self._legacy_files_counted and self._legacy_files is not None):
+            return
+        found = self.update_config.get("legacy_files_unindexed")
+        found = dict(found) if isinstance(found, dict) else {}
+        key = self._active_library_key()
+        if self._legacy_files["files"]:
+            found[key] = dict(self._legacy_files)
+            stats["legacy_files_unindexed"] = dict(self._legacy_files)
+        else:
+            found.pop(key, None)
+        self.update_config["legacy_files_unindexed"] = found
+
     def _standalone_files_indexed(self) -> bool:
         """Whether an explicit full run has covered the active library's standalone and extra files.
 
@@ -4403,6 +4438,7 @@ class ZoteroSemanticSearch:
         selected: set[str] = set()
         outranked: set[str] = set()
         complete = True
+        self._legacy_files_counted = True
         chosen_by_item: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
         listed_rows: dict[str, list[dict[str, Any]]] = {}
         for item in items:
@@ -4534,6 +4570,7 @@ class ZoteroSemanticSearch:
                 if existing:
                     legacy = self._legacy_metadata(key, existing)
                     if legacy is not None and self._legacy_action(item, legacy) != "rewrite":
+                        self._count_legacy_files(len(chosen))
                         continue
                 if key in pending_legacy:
                     self._expect_replacement(key, group_id, [self._row_key(row) for row in chosen])
@@ -6070,6 +6107,8 @@ class ZoteroSemanticSearch:
             self._reread_held = {"changed": 0, "unknown": 0}
             self._standalone_held = 0
             self._extra_files_held = 0
+            self._legacy_files = {"items": 0, "files": 0}
+            self._legacy_files_counted = False
             self._standalone_covered = False
             # Set by this run's scan, if it covers the whole library.
             self._scan_desired_keys = None
@@ -6401,7 +6440,11 @@ class ZoteroSemanticSearch:
                 try:
                     target_sync_version = self.zotero_client.last_modified_version()
                 except Exception as e:
-                    logger.warning(f"last_modified_version() failed: {e}")
+                    if extract_fulltext and "Connection refused" in str(e):
+                        # The local scan reads zotero.sqlite; only the version check needed Zotero.
+                        logger.warning("Zotero is not running; reading the local database only")
+                    else:
+                        logger.warning(f"last_modified_version() failed: {e}")
                     target_sync_version = None
                 all_items = self._get_items_from_source(
                     limit=limit,
@@ -6475,6 +6518,7 @@ class ZoteroSemanticSearch:
                 ]
 
             self._record_files_held(incremental=use_incremental, limit=limit)
+            self._record_legacy_files(stats, full=not use_incremental and limit is None)
             if self._standalone_held:
                 stats["standalone_files_held"] = self._standalone_held
                 logger.info(

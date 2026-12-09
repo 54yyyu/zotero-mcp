@@ -1826,11 +1826,17 @@ def level_status_rows(info: dict[str, Any]) -> list[tuple[str, str]]:
     return rows
 
 
-def legacy_status_note(info: dict[str, Any]) -> list[str]:
-    """What status says about passages still keyed the old way; empty when there are none."""
-    from .index_migration import rekey_note
+def legacy_status_note(info: dict[str, Any], update_config: dict[str, Any] | None = None) -> list[str]:
+    """What status says about records and passages still in an earlier layout; empty when there are none.
 
-    return rekey_note(info.get("legacy_passage_items") or 0, info.get("legacy_passages") or 0)
+    ``update_config`` is the update state, for the files of 0.17-layout items
+    that no update indexes.
+    """
+    from .index_migration import legacy_records_note, rekey_note
+
+    return legacy_records_note(
+        info.get("legacy_records") or 0, (update_config or {}).get("legacy_files_unindexed")
+    ) + rekey_note(info.get("legacy_passage_items") or 0, info.get("legacy_passages") or 0)
 
 
 def read_item_keys_by_level(persist_directory: str, collection_name: str) -> tuple[set[str], set[str]]:

@@ -1967,7 +1967,7 @@ def get_search_database_status(*, ctx: Context) -> str:
             output.append("```")
             output.append("")
 
-        if legacy_lines := legacy_status_note(collection_info):
+        if legacy_lines := legacy_status_note(collection_info, update_config):
             output.append("## Legacy Records")
             output.append("```")
             output.extend(legacy_lines)
