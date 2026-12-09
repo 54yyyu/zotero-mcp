@@ -150,7 +150,7 @@ export function createRuntime(opts: RuntimeOpts): AgentRuntime {
         const bundled = found && !own ? found.entry : null;
         let login = bundled ? await probeLogin(spawner, nodeEnv, id, node, [bundled]) : {};
         if (cli && (!bundled || (login.loggedIn !== true && !login.configError && (login.reason || login.loggedIn === undefined)))) {
-          const system = await probeLogin(spawner, env, id, cli);
+          const system = await probeLogin(spawner, own ? nodeEnv : env, id, own ?? cli);
           if (!bundled || system.loggedIn === true || !login.reason) login = system;
         }
         if (login.loggedIn === false) return { ...base, available: false, reason: login.reason ?? `${t("agent.notSignedIn", { agent: spec.label })} ${spec.cli ? t(spec.cli.hint) : ""}`.trim() };
