@@ -157,6 +157,16 @@ class TestLongQuotes:
         assert covered(long_pdf, 1, result["nextPageRects"]) == \
             "The Transformer allows for significantly more parallelization"
 
+    def test_the_next_page_part_starts_where_the_rest_of_the_quote_does(self, tmp_path):
+        """A letter the page lost (an OCR'd ligature) made the next-page part
+        start one character early, in the running header above it."""
+        printed = PAGE_2.replace("significantly", "signi icantly")
+        path = make_pdf(tmp_path / "header.pdf", [PAGE_1, ["Running Headers"] + textwrap.wrap(printed, 85)],
+                        fontname="tiro")
+        result = find_text_position(path, 1, ACROSS)
+        assert covered(path, 1, result["nextPageRects"]) == \
+            "The Transformer allows for signi icantly more parallelization"
+
     def test_the_rest_must_really_be_on_the_next_page(self, long_pdf):
         quote = ACROSS.replace("The Transformer allows for significantly more parallelization",
                                "Nothing like this sentence is printed anywhere on the following page")
