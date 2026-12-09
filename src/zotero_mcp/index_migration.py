@@ -86,6 +86,8 @@ class MigrationReport:
     # began, and the records given one (0 in a dry run).
     parent_hints_missing: int = 0
     parent_hints_set: int = 0
+    # Article records in the 0.17 layout: nothing to migrate, they keep working.
+    legacy_records: int = 0
 
 
 def _after_rename() -> None:
@@ -761,6 +763,7 @@ def migrate_index(
     stray_articles = _ids_in(db, collection_name if unmigrated else passages_name, passages=False)
     report.legacy_passages = layout["legacy_passages"]
     report.legacy_items = layout["legacy_passage_items"]
+    report.legacy_records = layout.get("legacy_records", 0)
     report.needed = unmigrated or bool(stray_passages or stray_articles) or report.legacy_passages > 0
 
     articles, passages = read_item_keys_by_level(str(persist_dir), collection_name)
@@ -862,6 +865,33 @@ def rekey_note(legacy_items: int, legacy_passages: int) -> list[str]:
         "are by update-db: only migrate-index drops their passages, so that the next update-db "
         "embeds them again.",
     ]
+
+
+def legacy_records_note(legacy_records: int, unindexed: dict[str, Any] | None = None) -> list[str]:
+    """What status says about article records in the 0.17 layout, and the files of theirs no update indexes.
+
+    ``unindexed`` is the update state's ``legacy_files_unindexed``:
+    ``{library key: {"items": n, "files": m}}``, set by the last full update.
+    Empty when there are no such records.
+    """
+    if not legacy_records:
+        return []
+    lines = [
+        f"{legacy_records:,} article records are in the layout of 0.17 and earlier, one per item. They keep working, and an "
+        "item's record is rewritten in the new layout when the item changes. "
+        "zotero-mcp update-db --force-rebuild rewrites them all, embedding the whole library again, "
+        "which a paid embedding API bills."
+    ]
+    for library, found in sorted((unindexed or {}).items()):
+        files, items = int((found or {}).get("files", 0)), int((found or {}).get("items", 0))
+        if files:
+            where = "" if library == "0" else f" (group library {library})"
+            lines.append(
+                f"{files:,} more file(s) of {items:,} items with several are not indexed{where}: earlier versions "
+                "indexed one file per item, and update-db leaves an unchanged item's old record as it is. "
+                "Only update-db --force-rebuild indexes them."
+            )
+    return lines
 
 
 def status_note(migration: dict[str, Any], update_command: str, *, local_mode: bool) -> list[str]:

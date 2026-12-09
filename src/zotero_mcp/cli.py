@@ -448,7 +448,18 @@ def _provider_label(provider: str) -> str:
 
 
 def _print_migration_report(report) -> None:
-    if not report.needed:
+    if not report.needed and report.legacy_records:
+        if report.passage_records:
+            print("Nothing to migrate: this index already keeps its passages in their own collection.")
+        else:
+            print("Nothing to migrate: this index was never chunked, so it has no passages to re-key.")
+        print(
+            f"Its {report.legacy_records:,} article records are in the layout of 0.17 and earlier, one per item, and keep working "
+            "as they are; an item's record is rewritten in the new layout when the item changes. "
+            "zotero-mcp update-db --force-rebuild would write them all in the new layout, but it embeds "
+            "the whole library again, which a paid embedding API bills."
+        )
+    elif not report.needed:
         print("Nothing to migrate: this index already keeps passages in their own collection, or has none.")
     else:
         print(f"\nMigration {'check (dry run)' if report.dry_run else 'completed'}:")
@@ -567,6 +578,13 @@ def _print_update_stats(stats: dict) -> None:
     print(f"- Skipped: {stats.get('skipped_items', 0)}")
     _print_reused(stats)
     print(f"- Errors: {stats.get('errors', 0)}")
+    if legacy := stats.get("legacy_files_unindexed"):
+        print(
+            f"- Not indexed: {legacy.get('files', 0)} more file(s) of {legacy.get('items', 0)} items with several. "
+            "Their items are unchanged and keep their records from 0.17 or earlier, which cover one file per item; only "
+            "`zotero-mcp update-db --force-rebuild` indexes them, and it embeds the whole library again, "
+            "which a paid embedding API bills."
+        )
     print(f"- Duration: {stats.get('duration', 'Unknown')}")
     if stats.get("batch_submitted"):
         print(f"- Batch run: {stats.get('batch_run_id')}")
@@ -1521,7 +1539,7 @@ def main():
                 for line in status_note(collection_info["migration"], "zotero-mcp update-db", local_mode=is_local_mode()):
                     print(f"  {line}")
 
-            if legacy_lines := legacy_status_note(collection_info):
+            if legacy_lines := legacy_status_note(collection_info, status.get("update_config")):
                 print("\nLegacy records:")
                 for line in legacy_lines:
                     print(f"  {line}")
