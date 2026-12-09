@@ -358,3 +358,27 @@ class TestCleanupPathSafety:
         server.read_pdf_pages(item_key="ITEM01", start_page=1, ctx=dummy_ctx)
 
         assert removed == []
+
+
+class TestUnretrievableFile:
+    """#917: a PDF whose bytes cannot be fetched is not "no PDF attachment"."""
+
+    def test_download_errors_are_reported(self, monkeypatch, dummy_ctx):
+        class AttachmentZotero(FakeZotero):
+            def item(self, item_key):
+                return {"key": item_key, "data": {
+                    "itemType": "attachment", "contentType": "application/pdf",
+                    "filename": "paper.pdf", "title": "Full Text PDF"}}
+
+            def dump(self, key, filename=None, path=None):
+                raise RuntimeError("HTTP 404: file not uploaded")
+
+        zot = AttachmentZotero()
+        monkeypatch.setattr("zotero_mcp.utils.is_local_mode", lambda: False)
+        monkeypatch.setattr("zotero_mcp.client.get_zotero_client", lambda: zot)
+        monkeypatch.setattr("zotero_mcp.client.get_local_zotero_client", lambda: None)
+
+        with pytest.raises(PdfReadError) as exc:
+            server.read_pdf_pages(item_key="ATT00001", start_page=1, ctx=dummy_ctx)
+        assert exc.value.code == "attachment_file_missing"
+        assert "HTTP 404" in str(exc.value)
