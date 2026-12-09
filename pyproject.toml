@@ -35,10 +35,10 @@ dependencies = [
     "pyzotero>=1.14.0",
     "python-dotenv>=1.0.0",
     # PDF text extraction. Rust with prebuilt abi3 wheels for every platform
-    # we support and no Python dependencies of its own. Pinned exactly while
-    # it is pre-1.0 — the extraction output is user-visible. A bump also means
-    # the version and hashes in flake.nix.
-    "pdf-inspector==0.2.6",
+    # we support and no Python dependencies of its own. Pinned exactly: the
+    # extraction output is user-visible and changes between minor releases.
+    # A bump also means the version and hashes in flake.nix.
+    "pdf-inspector==1.27.1",
     # HTML snapshots only.
     "markdownify>=1.2",
     # Markdown note text to Zotero note HTML (note_html.py). Already installed
@@ -79,6 +79,10 @@ semantic = [
     "openai>=1.30.0",
     "google-genai>=0.7.0",
     "tiktoken>=0.7.0",
+    # The index reads the text of every PDF. pdf-inspector 1.x leaves scanned
+    # pages with an OCR layer blank, and only PyMuPDF reads that layer back
+    # (extract.py, _recover_pages); without it such a scan is indexed empty.
+    "pymupdf>=1.24.2",
 ]
 pdf = [
     # >=1.24.2 for Page.cluster_drawings (vector figure detection in zotero_get_page_layout)

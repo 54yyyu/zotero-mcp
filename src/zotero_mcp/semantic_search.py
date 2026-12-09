@@ -478,6 +478,20 @@ _WEB_ATTACHMENT_SOURCE = "web-api:attachment:"
 #: describes with neither md5 nor version (see _api_file_stamp).
 _API_UNKNOWN_STAMP = "api:unknown"
 
+#: ``extractor`` of a record with Zotero's text in it (its fulltext endpoint, or
+#: the attachment's ``.zotero-ft-cache`` read as the file). The other values
+#: are :data:`MIGRATED_TEXT`, an extraction fingerprint (our parser made every
+#: document of the record) and None (not known: written before fingerprints,
+#: or with Zotero's cache standing in for a file the parser could not read).
+#: See ``_provenance_current``.
+ZOTERO_TEXT = "zotero"
+#: ``extractor`` of an attachment record written beside passages kept from an
+#: index before #826. Those passages begin with the item's metadata, so no
+#: parser reproduces them; like Zotero's text, they are read again only when
+#: the file changes (or on a forced rebuild), never for a parser change, which
+#: would embed every migrated item again.
+MIGRATED_TEXT = "migrated"
+
 
 def _item_unit(item: dict[str, Any]) -> dict[str, Any]:
     """Tag an API-shaped regular item, in place, as a bibliographic unit."""
@@ -495,8 +509,12 @@ def _attachment_unit(
     group_id: int | None = None,
     owner_key: str | None = None,
     label: str = "",
+    extractor: str | None = None,
 ) -> dict[str, Any]:
     """An attachment work unit: one file's text and the record's own state.
+
+    ``extractor`` is what made the text (see :data:`ZOTERO_TEXT`), stored on
+    the record as is.
 
     ``label`` is for progress in this run only. ``owner_key`` (the parent, or
     None for a standalone file) is stored on the records as ``parent_hint``,
@@ -513,7 +531,57 @@ def _attachment_unit(
         "group_id": group_id,
         "owner_key": owner_key,
         "label": label,
+        "extractor": extractor,
     }
+
+
+def _provenance_current(unit: dict[str, Any], stored: dict[str, Any] | None) -> bool:
+    """Whether ``stored`` (a record's metadata) holds text as the unit's extractor would make it.
+
+    Only a unit our parser will read carries a fingerprint to compare; one
+    with Zotero's text (or none) passes. Zotero's text on record passes too:
+    the stamp decides for it, as before fingerprints, or a user who runs both
+    plain ``update-db`` and ``update-db --fulltext`` would embed every changed
+    file twice. So does a record beside migrated passages (:data:`MIGRATED_TEXT`).
+    A record without the field is of unknown origin and fails.
+    """
+    want = unit.get("extractor")
+    if not want or want == ZOTERO_TEXT:
+        return True
+    have = (stored or {}).get("extractor")
+    return have in (want, ZOTERO_TEXT, MIGRATED_TEXT)
+
+
+def _reusable_for(unit: dict[str, Any], source: dict[str, Any]) -> bool:
+    """Whether a record with ``source`` metadata may give its text and vectors to ``unit`` (same bytes).
+
+    A unit our parser would read takes only text that parser made from those
+    bytes (not Zotero's text, nor text of unknown origin, which includes
+    Zotero's cache standing in for a file the parser could not read: two
+    copies of a file can have different caches). A unit with Zotero's text
+    takes any, as before fingerprints.
+    """
+    want = unit.get("extractor")
+    if not want or want == ZOTERO_TEXT:
+        return True
+    return source.get("extractor") == want
+
+
+#: Suffix of a failure marker written when Zotero's cache stood in for the file.
+_CACHE_STOOD_IN = "|cache"
+
+
+def _failure_marker(unit: dict[str, Any], *, cache_stood_in: bool = False) -> str:
+    """The failure marker of a unit: its stamp, plus the fingerprint of the parser that failed.
+
+    ``cache_stood_in`` marks a failure whose file was indexed from Zotero's
+    cache instead: that marker spares the file a parse only while the
+    record it was written for is there (a write that failed leaves none).
+    """
+    want = unit.get("extractor")
+    if not want or want == ZOTERO_TEXT:
+        return unit["file_stamp"]
+    return f"{unit['file_stamp']}|{want}" + (_CACHE_STOOD_IN if cache_stood_in else "")
 
 
 def _api_file_stamp(row: Any) -> str:
@@ -1673,6 +1741,10 @@ class ZoteroSemanticSearch:
     # Attachments with all their passages and no attachment record that an
     # automatic run left alone, counted per run.
     _records_held = 0
+    # Unchanged files whose text another parser made (or an unknown one) that
+    # an automatic run left alone, counted per run: ``changed`` where the record
+    # names its parser, ``unknown`` where it does not.
+    _reread_held: dict[str, int] | None = None
     # Standalone files an automatic run left for the first explicit one, and
     # whether this run covered them, counted per run.
     _standalone_held = 0
@@ -2716,6 +2788,7 @@ class ZoteroSemanticSearch:
 
         check = chroma_client is not None and not force_rebuild
         self._records_held = 0
+        self._reread_held = {"changed": 0, "unknown": 0}
         priority_tag = ",".join(reader.attachment_priority)
         dates = reader.get_date_modified_by_key()
         desired: set[str] = set()
@@ -2800,25 +2873,47 @@ class ZoteroSemanticSearch:
         def queue_file(target: Any, *, group_id: int | None, owner: str | None, label: str,
                        date_modified: str | None, rewrite: bool, levels: set[str] | None = None) -> None:
             nonlocal up_to_date
+            # What would make the text: Zotero's cache read as the file, or our parser.
+            # A reader that cannot name its parser (a minimal double) leaves the
+            # unit without one: stamps alone decide, as before fingerprints.
+            fingerprint = getattr(reader, "extraction_fingerprint", None)
+            extractor = ZOTERO_TEXT if target.ft_cache else (fingerprint(target.path) if fingerprint else None)
             unit = _attachment_unit(
                 target.key, "", file_stamp=target.file_stamp, date_modified=date_modified,
-                group_id=group_id, owner_key=owner, label=label,
+                group_id=group_id, owner_key=owner, label=label, extractor=extractor,
             )
             gap = self._scan_gaps.get(target.key) if check else None
             on_record = stored_of(target.key) if check else None
             # A legacy item's rewrite writes every file again, except one whose
             # passages the migration moved here and whose file has not changed.
             stored = on_record if not rewrite else None
-            current = self._unit_is_current(unit, stored)
-            if (
-                current and not levels and check and stored and stored.get("text_truncated")
-                and not target.ft_cache and not self._automatic_run
+            same_file = self._unit_is_current(unit, stored, provenance=False)
+            current = same_file and _provenance_current(unit, stored)
+            marker = _failure_marker(unit)
+            failed_at = failures().get(target.key) if check else None
+            if same_file and not levels and (
+                not current
+                or (
+                    stored.get("text_truncated") and not target.ft_cache and not self._automatic_run
+                )
             ):
-                # Made from a cache Zotero cut short, and the file itself is
-                # readable now: an explicit run re-extracts it from the file
-                # (the new record carries no flag, so this happens once). A
-                # file still out of reach leaves the record as it is.
-                current = False
+                # The file is as the record describes it, but its text is not
+                # what the parser makes of it now: another parser (or settings)
+                # made it, or nobody knows which (a record from before
+                # fingerprints), or Zotero cut it short and the file itself is
+                # readable now. Reading it again costs an embedding if the text
+                # changed, so an automatic run holds it; an explicit run reads
+                # it. A failure keeps the record, which still describes the
+                # file, and is not retried until the parser changes.
+                if failed_at in (marker, marker + _CACHE_STOOD_IN):
+                    skipped_failed.append(label or target.key)
+                    return
+                if self._automatic_run:
+                    self._count_reread_held(bool(stored.get("extractor")))
+                    return
+                unit["_reread"] = True
+                planned.append((unit, target))
+                return
             if levels:
                 # Only these levels, whatever the file's own records say.
                 unit["_index_levels"] = levels
@@ -2828,6 +2923,10 @@ class ZoteroSemanticSearch:
                 if not gap:
                     up_to_date += 1
                     return
+                if SEARCH_PASSAGES in gap and (stored or {}).get("extractor") not in (extractor, MIGRATED_TEXT):
+                    # Passages from this parse under an article record made
+                    # by Zotero's text would mix two texts: both are written.
+                    gap = set(gap) | {SEARCH_ARTICLES}
                 unit["_index_levels"] = gap
                 current_keys.add(target.key)
             elif check and (
@@ -2842,13 +2941,28 @@ class ZoteroSemanticSearch:
                     self._records_held += 1
                     return
                 unit["_index_levels"] = {SEARCH_ARTICLES}
+                # The record is made from fresh text, beside passages kept
+                # from the old index.
+                unit["extractor"] = MIGRATED_TEXT
                 current_keys.add(target.key)
             # A forced rebuild tries every file again.
-            if check and failures().get(target.key) == target.file_stamp:
+            if failed_at == marker:
                 skipped_failed.append(label or target.key)
-                if not current and target.key not in current_keys:
-                    # A record of an older version of the file is stale.
+                if not current and target.key not in current_keys and not self._same_bytes(target, stored):
+                    # A record of an older version of the file is stale. One
+                    # with the file's bytes (a touched file whose re-read
+                    # failed) still describes it.
                     desired.discard(target.key)
+                return
+            if (
+                failed_at and self._automatic_run and unit.get("extractor") not in (None, ZOTERO_TEXT)
+                and failed_at.split("|")[0] == target.file_stamp and failed_at != marker + _CACHE_STOOD_IN
+                and not current and target.key not in current_keys
+            ):
+                # Failed at this stamp under another parser, or before failures
+                # named the parser: this one may read it, at an embedding's
+                # cost, so an explicit run tries.
+                self._count_reread_held("|" in failed_at)
                 return
             planned.append((unit, target))
 
@@ -2998,7 +3112,8 @@ class ZoteroSemanticSearch:
             if files:
                 _report(f"\r  Hashing files: {len(files)}/{len(files)}{' ' * 40}")
             to_extract = [
-                target for unit, target in files if not unit.get("reuse_from") and not unit.get("refresh_only")
+                target for unit, target in files
+                if not unit.get("reuse_from") and not unit.get("refresh_only") and not unit.get("_held")
             ]
             failed_now = 0
             done = 0
@@ -3006,18 +3121,40 @@ class ZoteroSemanticSearch:
             text_cap = self._fulltext_char_cap()
             for att_key, result in reader.extract_targets(to_extract):
                 unit, target = pending[att_key]
-                if result and (result[0] or "").strip():
-                    unit["text"] = result[0][:text_cap] if text_cap else result[0]
+                text = (result[0] or "") if result else ""
+                # Zotero's cache standing in for a file the parser could not read.
+                fallback = bool(text.strip()) and result[1] == "zotero-cache" and not target.ft_cache
+                # Zotero's cache is a fallback for a new or changed file only:
+                # a record that still describes the file keeps its text (a
+                # re-read) or its paid-for levels (a gap fill), and the gap
+                # stays open for the parser.
+                if text.strip() and not (fallback and (unit.get("_reread") or att_key in current_keys)):
+                    if fallback:
+                        # Not the parser's text: the record claims none, and the
+                        # marker keeps the file from being parsed again until
+                        # the file or the parser changes.
+                        fulltext_cache.record_failure(
+                            att_key, _failure_marker(unit, cache_stood_in=True), config_path=self.config_path
+                        )
+                        unit["extractor"] = None
+                    unit["text"] = text[:text_cap] if text_cap else text
                 elif att_key in current_keys:
                     # A gap fill of a record that is current: the file read at
                     # this stamp before, so the failure is probably transient.
                     # Keep the paid-for record and leave no failure marker, or
                     # the gap would stay open until the file changes.
                     pass
+                elif unit.get("_reread"):
+                    # The file is as its record describes it; this parser could
+                    # not read it (a newer parser can be worse than an older
+                    # one). The record stays, and the file waits for the next
+                    # parser change.
+                    fulltext_cache.record_failure(att_key, _failure_marker(unit), config_path=self.config_path)
+                    failed_now += 1
                 else:
                     # Not tried again until the file changes; a stale record
                     # of it is outside the desired set and goes.
-                    fulltext_cache.record_failure(att_key, target.file_stamp, config_path=self.config_path)
+                    fulltext_cache.record_failure(att_key, _failure_marker(unit), config_path=self.config_path)
                     desired.discard(att_key)
                     failed_now += 1
                 done += 1
@@ -3028,8 +3165,10 @@ class ZoteroSemanticSearch:
 
         units = [
             unit for unit, target in planned
-            if target is None or unit["text"] or unit.get("reuse_from") or unit.get("refresh_only")
+            if not unit.get("_held")
+            and (target is None or unit["text"] or unit.get("reuse_from") or unit.get("refresh_only"))
         ]
+        self._mark_reconcilable(units)
         try:
             sys.stderr.write(f"\r{' ' * _term_width(120)}\r")
             parts = [f"  Extraction complete: {len(units)} records to write"]
@@ -3394,13 +3533,15 @@ class ZoteroSemanticSearch:
             group_id=self._pinned_group_id(),
             owner_key=data.get("parentItem"),
             label=data.get("title", ""),
+            extractor=ZOTERO_TEXT,
         )
         existing = self.chroma_client.get_document_metadata(key) or {}
         if existing.get("file_stamp") == unit["file_stamp"]:
-            unit["_index_levels"] = levels
+            unit["_index_levels"] = self._zotero_text_levels(levels, existing)
         elif "chunk_index" in existing and levels == {SEARCH_ARTICLES}:
             # Its passages are there, and carry no stamp: only the record is missing.
             unit["_index_levels"] = levels
+            unit["extractor"] = MIGRATED_TEXT  # beside passages it did not write
         unit["fulltext_attempted"] = not text.strip()
         unit["fulltext_fetch_failed"] = failed
         return unit
@@ -3631,13 +3772,18 @@ class ZoteroSemanticSearch:
         return existing if _is_legacy_record(existing) else None
 
     @staticmethod
-    def _unit_is_current(unit: dict[str, Any], existing: dict[str, Any] | None) -> bool:
+    def _unit_is_current(
+        unit: dict[str, Any], existing: dict[str, Any] | None, *, provenance: bool = True
+    ) -> bool:
         """Whether ``existing``, a record's stored metadata, already describes ``unit``.
 
         A bibliographic record is current while its ``date_modified`` is the
-        item's, an attachment record while its ``file_stamp`` is the file's.
-        A record without library attribution, a legacy record, or only a
-        passage of the key is never current.
+        item's, an attachment record while its ``file_stamp`` is the file's
+        and its text is as the unit's extractor makes it
+        (``_provenance_current``). ``provenance=False`` asks only whether the
+        record describes this state of the file. A record without library
+        attribution, a legacy record, or only a passage of the key is never
+        current.
         """
         if not existing or "group_id" not in existing or "chunk_index" in existing:
             return False
@@ -3646,15 +3792,18 @@ class ZoteroSemanticSearch:
         if _is_attachment_unit(unit):
             stored_stamp, stamp = existing.get("file_stamp"), unit.get("file_stamp")
             if stored_stamp == stamp:
-                return True
-            # One file seen from a machine that has it (a local stamp) and from
-            # one that has not (an API stamp) would otherwise be re-embedded
-            # back and forth. Stamps of different kinds say nothing about the
-            # file, so the attachment's own dateModified decides.
-            if stored_stamp and stamp and _stamp_kind(stored_stamp) != _stamp_kind(stamp):
+                same = True
+            elif stored_stamp and stamp and _stamp_kind(stored_stamp) != _stamp_kind(stamp):
+                # One file seen from a machine that has it (a local stamp) and
+                # from one that has not (an API stamp) would otherwise be
+                # re-embedded back and forth. Stamps of different kinds say
+                # nothing about the file, so the attachment's own dateModified
+                # decides.
                 modified = unit.get("date_modified")
-                return bool(modified) and _same_moment(existing.get("date_modified"), modified)
-            return False
+                same = bool(modified) and _same_moment(existing.get("date_modified"), modified)
+            else:
+                same = False
+            return same and (not provenance or _provenance_current(unit, existing))
         return _same_moment(existing.get("date_modified"), unit.get("data", {}).get("dateModified"))
 
     def _standalone_files_wait(self) -> bool:
@@ -3677,6 +3826,9 @@ class ZoteroSemanticSearch:
         if limit is not None:
             return
         held = {"extra": self._extra_files_held, "standalone": self._standalone_held}
+        for kind, count in (self._reread_held or {}).items():
+            if count:
+                held[f"reread_{kind}"] = count
         waiting = self.update_config.get("files_held")
         waiting = dict(waiting) if isinstance(waiting, dict) else {}
         key = self._active_library_key()
@@ -3684,7 +3836,7 @@ class ZoteroSemanticSearch:
             waiting.pop(key, None)
         elif incremental:
             before = waiting.get(key) or {}
-            held = {k: max(v, int(before.get(k, 0))) for k, v in held.items()}
+            held = {k: max(held.get(k, 0), int(before.get(k, 0))) for k in {*held, *before}}
             if any(held.values()):
                 waiting[key] = held
         elif any(held.values()):
@@ -3728,6 +3880,19 @@ class ZoteroSemanticSearch:
         kept = [f for f in files if key_of(f) in recorded] if recorded else [f for f in files if f is primary]
         self._extra_files_held += len(files) - len(kept)
         return kept
+
+    @staticmethod
+    def _zotero_text_levels(gap: set[str], stored: dict[str, Any] | None) -> set[str]:
+        """The levels a gap fill with Zotero's text writes.
+
+        Passages from Zotero's text under an article record our parser made
+        would leave that record claiming text it no longer describes: the
+        article record is then written too, and says Zotero's.
+        """
+        have = (stored or {}).get("extractor")
+        if SEARCH_PASSAGES in gap and have and have not in (ZOTERO_TEXT, MIGRATED_TEXT):
+            return set(gap) | {SEARCH_ARTICLES}
+        return gap
 
     def _passages_only_action(
         self, key: str, stored: dict[str, Any] | None, file_stamp: str, stamps: dict[str, str],
@@ -4293,6 +4458,7 @@ class ZoteroSemanticSearch:
             unit = _attachment_unit(
                 akey, "", file_stamp=stamp, date_modified=data.get("dateModified"),
                 group_id=group_id, owner_key=owner, label=label or data.get("filename") or akey,
+                extractor=ZOTERO_TEXT,
             )
             current = False
             if not force_rebuild:
@@ -4302,7 +4468,7 @@ class ZoteroSemanticSearch:
                 if current:
                     if not gap:
                         return None
-                    unit["_index_levels"] = gap
+                    unit["_index_levels"] = self._zotero_text_levels(gap, stored)
                 elif action := self._passages_only_action(akey, stored, stamp, hashed_stamps(), gap):
                     # Its passages are there and its file has not changed; only
                     # the attachment record is missing. An automatic run leaves
@@ -4311,6 +4477,7 @@ class ZoteroSemanticSearch:
                         self._records_held += 1
                         return None
                     unit["_index_levels"] = {SEARCH_ARTICLES}
+                    unit["extractor"] = MIGRATED_TEXT  # beside passages it did not write
                     current = True
             # The text always comes from Zotero's fulltext endpoint, even when
             # the stamp is local: plain update-db does not extract files itself.
@@ -5060,6 +5227,9 @@ class ZoteroSemanticSearch:
             # Only a record made from a text cache Zotero cut short; None
             # otherwise, as upsert merges (a rebuilt record loses the flag).
             metadata["text_truncated"] = True if item.get("text_truncated") else None
+            # What made the text, always present (upsert merges): a record
+            # rewritten from other text must not keep an older fingerprint.
+            metadata["extractor"] = item.get("extractor") or None
             # Always present, "" when standalone: upsert merges, so a file that
             # lost its parent must say so.
             metadata["parent_hint"] = _parent_hint(item.get("owner_key"))
@@ -5126,17 +5296,21 @@ class ZoteroSemanticSearch:
                     group_id=data.get("group_id"),
                     owner_key=item.get("key"),
                     label=data.get("title", ""),
+                    extractor=ZOTERO_TEXT,
                 ))
         return units
 
     # --- reuse of vectors by file hash (#495) ---------------------------------
 
-    def _hash_sources(self, hashes: set[str], want_passages: bool) -> dict[str, list[str]]:
+    def _hash_sources(
+        self, hashes: set[str], want_passages: bool, metadata: dict[str, dict[str, Any]] | None = None
+    ) -> dict[str, list[str]]:
         """``{file_hash: [keys of indexed attachments with those bytes]}``, copyable ones only.
 
         With passages wanted a source counts only if its passages are all
         there; a half-written source would give a copy with holes. A read
-        error means no reuse, never a failed run.
+        error means no reuse, never a failed run. ``metadata``, when given,
+        receives each source's stored metadata (for ``_reusable_for``).
         """
         finder = getattr(self.chroma_client, "find_by_file_hash", None)
         if finder is None or not hashes:
@@ -5145,9 +5319,14 @@ class ZoteroSemanticSearch:
             found = finder(sorted(hashes))
             keys = sorted({key for sources in found.values() for key in sources})
             usable = set(keys)
-            if want_passages and keys:
-                read = self.chroma_client.read_copy_sources(keys, passages=True, vectors=False, documents=False)
-                usable = {key for key in keys if key in read and _complete_passages(read[key].get("passages"))}
+            if keys and (want_passages or metadata is not None):
+                read = self.chroma_client.read_copy_sources(
+                    keys, passages=want_passages, vectors=False, documents=False
+                )
+                if want_passages:
+                    usable = {key for key in keys if key in read and _complete_passages(read[key].get("passages"))}
+                if metadata is not None:
+                    metadata.update({key: read[key]["article"]["metadata"] or {} for key in keys if key in read})
         except Exception as e:
             logger.warning(f"Could not look up identical files in the index ({e}); embedding them normally.")
             return {}
@@ -5174,22 +5353,43 @@ class ZoteroSemanticSearch:
             self._run_hash_first = {}
         for start in range(0, len(candidates), _SCAN_SLICE):
             part = candidates[start:start + _SCAN_SLICE]
-            indexed = self._hash_sources({u["file_hash"] for u in part}, want_passages) if look_in_index else {}
+            source_meta: dict[str, dict[str, Any]] = {}
+            indexed = (
+                self._hash_sources({u["file_hash"] for u in part}, want_passages, source_meta)
+                if look_in_index else {}
+            )
             for unit in part:
                 unit["_reuse_checked"] = True
                 key, value = unit["key"], unit["file_hash"]
-                if key in indexed.get(value, ()):
+                # Its own record with these bytes, complete or not: the file is
+                # unchanged (a touch, a restored backup).
+                own = source_meta.get(key)
+                own_same = own is not None and own.get("file_hash") == value
+                if own_same and not _provenance_current(unit, own):
+                    # Read by another parser: the re-read rules hold, as for an
+                    # unchanged stamp.
+                    if self._automatic_run:
+                        unit["_held"] = True
+                        self._count_reread_held(bool(own.get("extractor")))
+                        continue
+                    unit["_reread"] = True
+                # Only text the unit's extractor made from these bytes is the
+                # unit's text to copy from another file.
+                sources = [k for k in indexed.get(value, ()) if _reusable_for(unit, source_meta.get(k, {}))]
+                # Within a run, a copy needs the same extractor too.
+                run_key = f"{value}|{unit.get('extractor') or ''}"
+                if own_same and not unit.get("_reread") and key in indexed.get(value, ()):
                     # Its own record has these bytes (and, with passages
                     # wanted, all its passages): only the stamp moved, as when
                     # a backup is restored. Nothing to parse or embed.
                     unit["refresh_only"] = True
-                elif source := next((k for k in indexed.get(value, ()) if k != key), None):
+                elif source := next((k for k in sources if k != key), None):
                     unit["reuse_from"] = source
-                elif (first := self._run_hash_first.get(value)) and first != key:
+                elif (first := self._run_hash_first.get(run_key)) and first != key:
                     unit["reuse_from"] = first
                     unit["reuse_deferred"] = True
                 else:
-                    self._run_hash_first[value] = key
+                    self._run_hash_first[run_key] = key
 
     def _copied_records(
         self, entry: dict[str, Any], source: dict[str, Any] | None, want_passages: bool
@@ -5203,6 +5403,10 @@ class ZoteroSemanticSearch:
         article = (source or {}).get("article")
         if not article or article["embedding"] is None or (article["metadata"] or {}).get("file_hash") != entry["file_hash"]:
             return None
+        source_meta = article["metadata"] or {}
+        if not _reusable_for(entry, source_meta):
+            # Rewritten by another extractor since the run planned the copy.
+            return None
         passages = (source or {}).get("passages") or []
         if want_passages and not _complete_passages(passages):
             return None
@@ -5213,6 +5417,9 @@ class ZoteroSemanticSearch:
         # The copy is as cut short as its source; None otherwise, as upsert
         # merges (a flag the key's earlier record had must not survive).
         metadata["text_truncated"] = True if (article["metadata"] or {}).get("text_truncated") else None
+        # The text is the source's, and so is what made it. An entry from a
+        # manifest written before fingerprints claims nothing.
+        metadata["extractor"] = source_meta.get("extractor") if "extractor" in entry else None
         # A manifest written before hints existed has no owner: no hint then.
         hinted = "owner_key" in entry
         if hinted:
@@ -5284,6 +5491,96 @@ class ZoteroSemanticSearch:
             existing |= had
         return copied, unresolved, written, existing
 
+    def _same_bytes(self, target: Any, stored: dict[str, Any] | None) -> bool:
+        """Whether ``stored`` (a record's metadata) has the hash of ``target``'s file as it is now.
+
+        Read from the hash cache, which holds the file's hash at its stamp once
+        a run has hashed it; a file not hashed yet is read. Any error is "no".
+        """
+        from . import file_hash
+
+        recorded = (stored or {}).get("file_hash")
+        if not recorded or target.ft_cache:
+            return False
+        try:
+            return recorded == file_hash.get_file_hash(
+                target.key, target.path, target.file_stamp, config_path=self.config_path
+            )
+        except Exception:
+            return False
+
+    def _count_reread_held(self, named: bool) -> None:
+        """Count one unchanged file an automatic run left for an explicit one to read again."""
+        if self._reread_held is None:
+            self._reread_held = {"changed": 0, "unknown": 0}
+        self._reread_held["changed" if named else "unknown"] += 1
+
+    def _mark_reconcilable(self, units: list[dict[str, Any]]) -> None:
+        """Mark the re-read units whose new records have the documents the index has.
+
+        Such a unit gets ``reconcile``: the ``(id, metadata)`` of every record
+        it would write. Its documents and vectors are kept and only the
+        metadata is updated (``_reconcile_units``), with no embedding. The
+        comparison covers every stored record of the key, the passages
+        included, so a changed or missing passage, a surplus one, or a failed
+        read sends the unit to the normal write.
+        """
+        rereads = [
+            unit for unit in units
+            if unit.get("_reread") and unit.get("text") and not unit.get("reuse_from") and not unit.get("refresh_only")
+        ]
+        for start in range(0, len(rereads), 200):
+            part = rereads[start:start + 200]
+            try:
+                stored = self.chroma_client.read_copy_sources(
+                    [unit["key"] for unit in part], passages=True, vectors=False, documents=True
+                )
+            except Exception as e:
+                logger.debug(f"Could not read {len(part)} record(s) to compare: {e}")
+                continue
+            for unit in part:
+                have = stored.get(unit["key"])
+                if not have:
+                    continue
+                try:
+                    built = self._build_item_records(unit, chunking=self._chunking_enabled, article=True)
+                except Exception:
+                    continue
+                docs = {have["article"]["id"]: have["article"]["document"]}
+                docs.update({p["id"]: p["document"] for p in have.get("passages") or []})
+                if built and docs == {r["id"]: r["document"] for r in built}:
+                    unit["reconcile"] = [(r["id"], r["metadata"]) for r in built]
+
+    def _reconcile_units(self, units: list[dict[str, Any]], stats: dict[str, Any]) -> None:
+        """Write the metadata of the units ``_mark_reconcilable`` marked; nothing is embedded.
+
+        The passages go first and the attachment record last, so a record that
+        names the new extractor always has passages that match it. A unit
+        whose update fails stays as it was, and the next explicit run reads it
+        again.
+        """
+        done = 0
+        for start in range(0, len(units), 200):
+            part = units[start:start + 200]
+            passages = [(i, m) for u in part for i, m in u["reconcile"] if i != u["key"]]
+            articles = [(i, m) for u in part for i, m in u["reconcile"] if i == u["key"]]
+            try:
+                with self._chroma_call_lock:
+                    if passages:
+                        self.chroma_client.update_metadatas(
+                            [i for i, _m in passages], [m for _i, m in passages]
+                        )
+                    self.chroma_client.update_metadatas(
+                        [i for i, _m in articles], [m for _i, m in articles]
+                    )
+            except Exception as e:
+                logger.warning(f"Could not update the records of {len(part)} file(s) read again: {e}")
+                continue
+            done += len(part)
+        stats["reconciled_unchanged"] += done
+        stats["processed_items"] += done
+        stats["updated_items"] += done
+
     def _refresh_units(self, units: list[dict[str, Any]], stats: dict[str, Any]) -> list[dict[str, Any]]:
         """Move the stamp (and date) of records whose file is unchanged; returns the units not refreshed.
 
@@ -5335,7 +5632,10 @@ class ZoteroSemanticSearch:
     @staticmethod
     def _reuse_entry(unit: dict[str, Any]) -> dict[str, Any]:
         """The part of a unit a copy needs, in the form the batch manifest keeps."""
-        return {k: unit.get(k) for k in ("key", "reuse_from", "group_id", "date_modified", "file_stamp", "file_hash", "owner_key")}
+        return {
+            k: unit.get(k)
+            for k in ("key", "reuse_from", "group_id", "date_modified", "file_stamp", "file_hash", "owner_key", "extractor")
+        }
 
     def _prepare_index_records(self, items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
         """Prepare ChromaDB records without embedding or writing them."""
@@ -5719,6 +6019,7 @@ class ZoteroSemanticSearch:
             "reused_from_hash": {"attachments": 0, "records": 0},
             # Files touched but byte-identical: only their stamp was updated.
             "refreshed_unchanged": 0,
+            "reconciled_unchanged": 0,
             "errors": 0,
             "start_time": start_time.isoformat(),
             "duration": None,
@@ -5766,6 +6067,7 @@ class ZoteroSemanticSearch:
             self._library_keys_seen = None
             self._automatic_run = automatic
             self._records_held = 0
+            self._reread_held = {"changed": 0, "unknown": 0}
             self._standalone_held = 0
             self._extra_files_held = 0
             self._standalone_covered = False
@@ -6187,6 +6489,15 @@ class ZoteroSemanticSearch:
                     "once to index them (automatic updates leave this to you)",
                     self._extra_files_held,
                 )
+            reread = self._reread_held or {}
+            if held_reread := reread.get("changed", 0) + reread.get("unknown", 0):
+                stats["reread_files_held"] = dict(reread)
+                logger.info(
+                    "%d unchanged file(s) were indexed with another text extractor (or an unknown one); "
+                    "run `zotero-mcp update-db --fulltext` to read them again (automatic updates leave "
+                    "this to you; files whose text is unchanged are not embedded again)",
+                    held_reread,
+                )
             if self._records_held:
                 stats["attachment_records_held"] = self._records_held
                 logger.info(
@@ -6205,6 +6516,12 @@ class ZoteroSemanticSearch:
             self._mark_reusable(all_items, look_in_index=not force_full_rebuild)
             refresh = [unit for unit in all_items if unit.get("refresh_only")]
             all_items = [unit for unit in all_items if not unit.get("refresh_only")]
+            # Files read again whose text is what the index has: their
+            # metadata is updated, nothing is embedded.
+            reconcile = [unit for unit in all_items if unit.get("reconcile")]
+            all_items = [unit for unit in all_items if not unit.get("reconcile")]
+            if reconcile:
+                self._reconcile_units(reconcile, stats)
             left_textless = 0
             if refresh:
                 failed = self._refresh_units(refresh, stats)
@@ -6239,6 +6556,7 @@ class ZoteroSemanticSearch:
             stats["total_items"] = (
                 len(all_items) + len(reuse_units)
                 + stats["reused_from_hash"]["attachments"] + stats["refreshed_unchanged"]
+                + stats["reconciled_unchanged"]
             )
             logger.info(f"Found {stats['total_items']} items to process")
             if waiting := self.update_config.get("gaps_waiting_for_text"):
@@ -6341,6 +6659,7 @@ class ZoteroSemanticSearch:
             stats["total_items"] = (
                 total + len(reuse_units)
                 + stats["reused_from_hash"]["attachments"] + stats["refreshed_unchanged"]
+                + stats["reconciled_unchanged"]
             )
             try:
                 sys.stderr.write(f"\nIndexing {total} items...\n\n")
@@ -6584,6 +6903,8 @@ class ZoteroSemanticSearch:
                     summary += f", {purged} stale note/annotation records removed"
                 if stats["refreshed_unchanged"]:
                     summary += f", {stats['refreshed_unchanged']} unchanged (stamp refreshed)"
+                if stats["reconciled_unchanged"]:
+                    summary += f", {stats['reconciled_unchanged']} read again with the same text (not re-embedded)"
                 if reused := stats["reused_from_hash"]["attachments"]:
                     summary += (
                         f", {reused} reused from identical files "

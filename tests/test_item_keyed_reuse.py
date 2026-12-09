@@ -552,6 +552,7 @@ def test_batch_submits_the_first_of_identical_files_and_imports_the_copies(home,
             "file_stamp": "1:100",
             "file_hash": "h1",
             "owner_key": "ITEM0002",
+            "extractor": None,
         }
     ]
     assert stats["batch_reuse_entries"] == 1

@@ -128,7 +128,9 @@ def put_cached_text(
     """
     root = get_fulltext_cache_root(config_path)
     entry = {
-        "hash": _hash_key(f"{attachment_key}:{mtime_ns}:{size}"),
+        # The profile is in the name too: an interrupted overwrite can then
+        # never pair one profile's index entry with another profile's text.
+        "hash": _hash_key(f"{attachment_key}:{mtime_ns}:{size}:{profile or ''}"),
         "mtime_ns": mtime_ns,
         "size": size,
         "source": source,
