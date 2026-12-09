@@ -96,7 +96,7 @@ but not follow a sub-command: `get --json metadata KEY` parses and
  - `<annotation_key>`
  - `--text`
  - `--comment`
- - `--color`
+ - `--color` -- Hex, or a Zotero color name: yellow, red, green, blue, purple, magenta, orange, gray
  - `--rect` -- Move or resize an area box: x,y,width,height, normalized 0-1
  - `--page` -- Move an area box to this page
  - `--add-tags` -- Tags to add (comma-separated, or a JSON array if a name has a comma)
