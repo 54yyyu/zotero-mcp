@@ -57,7 +57,7 @@ export async function openTarget(win: any, target: string | ZoteroRef): Promise<
   if (ref.attachmentKey) {
     const att = Zotero.Items.getByLibraryAndKey(ref.libraryID, ref.attachmentKey);
     if (!att) throw new Error(t("open.noAttachment"));
-    const location: Record<string, unknown> | undefined = ref.annotationKey ? { annotationID: ref.annotationKey } : ref.page ? { pageLabel: ref.page } : undefined;
+    const location: Record<string, unknown> | undefined = ref.annotationKey ? { annotationID: ref.annotationKey } : ref.page ? { pageNumber: ref.page } : undefined;
     if (!ref.quote) { await Zotero.Reader.open(att.id, location); return; }
     // A quote: an open reader just focuses (no page jump first), then flashes the words; never fails.
     const loaded = () => Zotero.Reader._readers.find((r: any) => r.itemID === att.id && !r._isTabClosed);
