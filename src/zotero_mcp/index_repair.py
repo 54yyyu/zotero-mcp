@@ -17,6 +17,7 @@ to ``<dir>.broken-<timestamp>``, when the new one is swapped in.
 
 from __future__ import annotations
 
+import gc
 import io
 import json
 import logging
@@ -586,6 +587,10 @@ def repair_index(
             )
         del target
         release_chroma_clients()
+        # The old index's vector files are memory-mapped by `sources` (see _open_hnsw).
+        # Windows cannot rename a directory that holds a mapped file, so let go of them first.
+        sources = source = None
+        gc.collect()
         broken_dir = persist_dir.with_name(f"{persist_dir.name}.broken-{stamp}")
         try:
             os.rename(persist_dir, broken_dir)
