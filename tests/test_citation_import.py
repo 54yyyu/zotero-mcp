@@ -262,6 +262,50 @@ class TestAuthorParsing:
             ("Ludwig, Jr.", "van Beethoven"), ("Jane", "Doe"),
         ]
 
+    @pytest.mark.parametrize("raw, last, first", [
+        ("Agrawal, Rakesh", "Agrawal", "Rakesh"),
+        ("Agatha Christie", "Christie", "Agatha"),
+        ("Incropera, Frank P.", "Incropera", "Frank P."),
+        ("Corpuz, Ana", "Corpuz", "Ana"),
+        ("Plch, Jan", "Plch", "Jan"),
+        ("Councilman, William T.", "Councilman", "William T."),
+        ("Newman, S.A.", "Newman", "S.A."),
+        ("Newman, Jr., S.A.", "Newman", "S.A., Jr."),
+        ("S.A. Newman", "Newman", "S.A."),
+        ("Wilson, AG", "Wilson", "AG"),
+        ("Co Westerik", "Westerik", "Co"),
+        ("Nguyen, Co", "Nguyen", "Co"),
+        ("{Aguilar, Maria}", "Aguilar", "Maria"),
+    ])
+    def test_person_whose_name_resembles_a_legal_form(self, raw, last, first):
+        """Agrawal is not an AG, nor are the initials S.A. a company."""
+        (c,) = _parse_bibtex_author_list(raw)
+        assert c == {"creatorType": "author", "firstName": first, "lastName": last}
+
+    @pytest.mark.parametrize("name", [
+        "Siemens AG", "BASF AG, Ludwigshafen", "Apple, Inc.", "Acme Corp.", "Nestlé S.A.", "Danone S.A.S.",
+        "Cemex, S.A. de C.V.", "Ford Motor Co", "Tiffany & Co.", "Barclays PLC", "Bell Labs", "British Council",
+        "Microsoft Corporation", "Corporación Andina de Fomento", "U.S. Army Corps of Engineers",
+        "Environmental Protection Agency", "Agence France-Presse", "U.S. Department of Agriculture",
+        "National Institutes of Health", "Karolinska Institutet", "Universiteit Leiden",
+        "{Telefónica, S.A.}",
+    ])
+    def test_organization_stays_one_name(self, name):
+        assert _parse_bibtex_author_list(name) == [{"creatorType": "author", "name": name.strip("{}")}]
+
+    def test_person_like_a_legal_form_survives_full_import(self):
+        bib = (
+            "@book{k, author = {Agrawal, Rakesh and Siemens AG}, editor = {Newman, S.A.},\n"
+            "  translator = {Agnes Heller}, title = {T}, year = {2020}}"
+        )
+        item = bibtex_entry_to_zotero(parse_bibtex(bib)[0], make_template)
+        assert item["creators"] == [
+            {"creatorType": "author", "firstName": "Rakesh", "lastName": "Agrawal"},
+            {"creatorType": "author", "name": "Siemens AG"},
+            {"creatorType": "editor", "firstName": "S.A.", "lastName": "Newman"},
+            {"creatorType": "translator", "firstName": "Agnes", "lastName": "Heller"},
+        ]
+
     def test_accented_author_survives_full_import(self):
         bib = r"@article{k, author = {M{\"u}ller, Hans and {\'E}mile Zola}, title = {T}, year = {2020}}"
         item = bibtex_entry_to_zotero(parse_bibtex(bib)[0], make_template)
