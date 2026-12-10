@@ -94,7 +94,12 @@ class HuggingFaceEmbeddingFunction(BaseEmbeddingFunction):
         """Truncate using the model's own tokenizer."""
         tokenizer = getattr(self.model, 'tokenizer', None)
         if tokenizer is not None:
-            encoded = tokenizer.encode(text, add_special_tokens=False)
+            encoded = tokenizer.encode(
+                text,
+                add_special_tokens=False,
+                truncation=True,
+                max_length=max_tokens + 1,
+            )
             if len(encoded) > max_tokens:
                 encoded = encoded[:max_tokens]
                 text = tokenizer.decode(encoded)
