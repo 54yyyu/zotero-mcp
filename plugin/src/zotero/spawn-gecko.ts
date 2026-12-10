@@ -1,6 +1,6 @@
 // Spawner for Gecko: Subprocess.sys.mjs underneath. agent/ is handed this instead of node:child_process.
 import type { Proc, Spawner } from "../types.ts";
-import { cmdLine, shimTarget, windowsEnvFrom, windowsPathSearch } from "../agent/windows.ts";
+import { cmdLine, shimTarget, windowsEnvFrom, windowsPathSearch, windowsSearchEnv } from "../agent/windows.ts";
 
 const FALLBACK_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
@@ -148,7 +148,7 @@ async function windowsShim(sp: any, shim: string, args: string[], env: Record<st
     const target = shimTarget(await IOUtils.readUTF8(shim));
     if (target) {
       const file = PathUtils.join(PathUtils.parent(shim)!, ...target.split("\\"));
-      return /\.exe$/i.test(file) ? [file, args] : [await sp.pathSearch("node.exe", env), [file, ...args]];
+      return /\.exe$/i.test(file) ? [file, args] : [await sp.pathSearch("node.exe", windowsSearchEnv(env)), [file, ...args]];
     }
   } catch { /* not readable, or no node on PATH: cmd.exe below */ }
   return cmdLine(Services.env.get("ComSpec") || system32("cmd.exe"), shim, args);
@@ -157,7 +157,7 @@ async function windowsShim(sp: any, shim: string, args: string[], env: Record<st
 export function createGeckoSpawner(): Spawner {
   async function launch(command: string, args: string[], opts: { cwd?: string; env: Record<string, string> }) {
     const sp = Subprocess();
-    let exe = /[\\/]/.test(command) ? command : await sp.pathSearch(command, opts.env);
+    let exe = /[\\/]/.test(command) ? command : await sp.pathSearch(command, isWindows() ? windowsSearchEnv(opts.env) : opts.env);
     if (isWindows() && /\.(cmd|bat)$/i.test(exe)) [exe, args] = await windowsShim(sp, exe, args, opts.env);
     return sp.call({ command: exe, arguments: args, environment: opts.env, environmentAppend: false, workdir: opts.cwd, stderr: "pipe" });
   }
