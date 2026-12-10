@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.1] - 2026-12-10
+
+### Fixed
+
+- Startup work the CLI kicks off is fully detached (`DEVNULL` on every stream, a new session on macOS, `CREATE_NO_WINDOW` on Windows), so `zotero-mcp version` and the MCP handshake return immediately and nothing blocks on a slow background step. The same applies after `zotero-mcp update`.
+
 ## [0.18.0] - 2026-12-09
 
 ### Upgrading: the semantic index
