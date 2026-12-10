@@ -101,4 +101,18 @@ describe("windows: non-ASCII user profile env and binary lookup (#921)", () => {
     assert.equal(codex, `${unicodeHome}\\AppData\\Roaming\\npm\\codex.cmd`);
     assert.ok(seenPaths[0]!.includes(`${unicodeHome}\\.local\\bin`));
   });
+
+  it("windowsPathSearch searches past PATH entries that Gecko's pathSearch throws on (#949)", async () => {
+    // As in Zotero: PathUtils.join rejects the first entry that is not an absolute directory, ending the search.
+    const search = async (candidate: string, env: Record<string, string>): Promise<string> => {
+      for (const dir of env.PATH!.split(";")) {
+        if (!/^[A-Za-z]:\\[^"/]*$/.test(dir)) throw new Error("PathUtils.join: PathUtils does not support empty paths");
+        if (dir === "C:\\Program Files\\nodejs" && candidate === "node.exe") return `${dir}\\${candidate}`;
+      }
+      throw new Error("not found");
+    };
+    const path = 'C:\\Windows;;.; ;"C:/Program Files/nodejs";';
+
+    assert.equal(await windowsPathSearch(search, "node", { PATH: path }), "C:\\Program Files\\nodejs\\node.exe");
+  });
 });
