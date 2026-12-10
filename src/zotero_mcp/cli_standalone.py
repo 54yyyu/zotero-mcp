@@ -1416,6 +1416,8 @@ def _parse_pages(value):
                 continue
             if "-" in part:
                 lo, hi = (int(x) for x in part.split("-", 1))
+                if hi < lo:  # an empty range would drop these pages from the list without a word
+                    raise ValueError(part)
                 pages.update(range(lo, hi + 1))
             else:
                 pages.add(int(part))

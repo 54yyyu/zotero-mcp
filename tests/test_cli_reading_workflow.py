@@ -224,7 +224,7 @@ class TestArgumentHelpers:
     def test_pages(self, value, expected):
         assert _parse_pages(value) == expected
 
-    @pytest.mark.parametrize("value", ["0", "x", "3-", ""])
+    @pytest.mark.parametrize("value", ["0", "x", "3-", "", "9-6", "1,9-6", "6-3,7"])
     def test_bad_pages(self, value):
         with pytest.raises(CliError):
             _parse_pages(value)
