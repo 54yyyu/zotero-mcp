@@ -64,6 +64,18 @@ export function windowsEnvFrom(rawSetOutput: string, reader: EnvReader): Record<
 }
 
 /**
+ * `env` with a PATH that `Subprocess.pathSearch` can walk: it throws on an empty or relative entry (#949), which
+ * Windows and `where.exe` ignore, and it wants unquoted, backslashed directories.
+ */
+export function windowsSearchEnv(env: Record<string, string>): Record<string, string> {
+  const dirs = (env["PATH"] ?? "")
+    .split(";")
+    .map((dir) => dir.trim().replace(/^"(.*)"$/, "$1").replace(/\//g, "\\"))
+    .filter((dir) => /^([A-Za-z]:\\|\\\\)/.test(dir));
+  return { ...env, PATH: dirs.join(";") };
+}
+
+/**
  * Resolve `name` via a Unicode-safe native path search (Gecko's `Subprocess.pathSearch`),
  * probing `.exe`/`.cmd`/`.bat`/`.com` so extensionless npm shims are skipped (#921).
  */
@@ -83,9 +95,10 @@ export async function windowsPathSearch(
     const exts = pathext.length > 0 ? [...new Set([...pathext, ...DEFAULT_WINDOWS_EXTS])] : [...DEFAULT_WINDOWS_EXTS];
     for (const ext of exts) candidates.push(`${name}${ext}`);
   }
+  const searchEnv = windowsSearchEnv(env);
   for (const candidate of candidates) {
     try {
-      const found = await search(candidate, env);
+      const found = await search(candidate, searchEnv);
       if (found && WINDOWS_EXECUTABLE.test(found)) return found;
     } catch { /* not found under this extension */ }
   }
