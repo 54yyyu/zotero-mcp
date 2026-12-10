@@ -499,7 +499,9 @@ class TestModelAwareTokenizer:
 
         result = ef.truncate("some long text", max_tokens=10)
 
-        mock_tokenizer.encode.assert_called_once_with("some long text", add_special_tokens=False)
+        mock_tokenizer.encode.assert_called_once_with(
+            "some long text", add_special_tokens=False, truncation=True, max_length=11
+        )
         mock_tokenizer.decode.assert_called_once_with(list(range(10)))
         assert result == "truncated text"
 
