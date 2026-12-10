@@ -824,11 +824,12 @@ def test_a_second_round_ranks_only_the_hits_not_ranked_before(monkeypatch, tmp_p
 
     out = s.search("q", limit=2)
 
-    # Round 1: 8 candidates (limit x 4). Round 2 saw 13; 8 were ranked, 5 are new.
-    assert reranker.sizes == [8, 5], "hits ranked in round 1 were ranked again"
+    # Round 1: 2 capped passages of PARA0001. Round 2 adds PARB0001; the 2 ranked
+    # passages of PARA0001 keep their scores and only PARB0001 is sent.
+    assert reranker.sizes == [2, 1], "hits ranked in round 1 were ranked again"
     assert _keys(out) == ["PARB0001", "PARA0001"], "the new hit scored 50 and must lead the old ones"
     assert out["results"][0]["rerank_score"] == 50.0
-    assert out["results"][1]["rerank_score"] == 11.0
+    assert out["results"][1]["rerank_score"] == 1.0
 
 
 def test_a_reranked_article_search_asks_for_what_0_17_did(monkeypatch, tmp_path):
@@ -845,15 +846,19 @@ def test_a_reranked_article_search_asks_for_what_0_17_did(monkeypatch, tmp_path)
 
 
 def test_post_filter_reranks_only_bounded_survivors(monkeypatch, tmp_path):
-    # 100 non-matching passages, then 60 matching passages of ONE owner: the
-    # search stays short of limit=2 owners and runs all three rounds (8, 32,
-    # 128 candidates); the last round has 28 survivors.
+    # 100 non-matching passages, then 60 matching passages across distinct owners:
+    # rounds 1 and 2 (8, 32 candidates) find no survivors; round 3 (128) finds 28
+    # survivors and caps what goes to the re-ranker at `bound`.
     hits = [_hit(f"ATT{n:03d}#0", item_key=f"ATT{n:03d}") for n in range(100)]
-    hits += [_hit(f"ATTKEEP#{n}", item_key="ATTKEEP", chunk_index=n, n_chunks=60) for n in range(60)]
+    hits += [_hit(f"ATTK{n:02d}#0", item_key=f"ATTK{n:02d}", chunk_index=0, n_chunks=1) for n in range(60)]
     zot = [_regular(f"PAR{n:03d}") for n in range(100)] + [
         _attachment(f"ATT{n:03d}", f"PAR{n:03d}") for n in range(100)
     ]
-    zot += [_regular("PARKEEP1", tags=["keep"]), _attachment("ATTKEEP", "PARKEEP1")]
+    zot += [
+        x
+        for n in range(60)
+        for x in (_regular(f"PARKEEP{n:02d}", tags=["keep"]), _attachment(f"ATTK{n:02d}", f"PARKEEP{n:02d}"))
+    ]
     s, _ = _search(monkeypatch, tmp_path, hits, zot)
     s._reranker_config = {"enabled": True, "candidate_multiplier": 3}
     s._reranker = reranker = _RecordingReranker()
@@ -864,7 +869,7 @@ def test_post_filter_reranks_only_bounded_survivors(monkeypatch, tmp_path):
     bound = 2 * max(4, 3)
     # Rounds 1 and 2 had no survivors, so nothing was sent to re-rank there.
     assert reranker.sizes == [bound]
-    assert _keys(out) == ["PARKEEP1"]
+    assert len(_keys(out)) == 2
     assert out["rerank"]["candidates"] == bound
 
 

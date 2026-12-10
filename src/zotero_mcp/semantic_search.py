@@ -96,6 +96,9 @@ SEARCH_PASSAGES = "passages"
 PREFILTER_MAX_KEYS = 5000
 #: A post-filtered search queries at most this many times, ×4 candidates each.
 FILTER_QUERY_ROUNDS = 3
+#: Cap on passages from one item sent to a re-ranker so one long book does
+#: not fill the re-rank budget and crowd other papers out.
+RERANK_MAX_PASSAGES_PER_ITEM = 2
 #: Zotero's cap on keys per ``itemKey`` parameter.
 _ITEMKEY_BATCH = 50
 #: Keys per zotero.sqlite lookup, well under SQLite's bound-parameter limit.
@@ -1157,6 +1160,33 @@ def _drop_missing_documents(results: dict) -> int:
             "the index while this server was running.", dropped,
         )
     return dropped
+
+
+def _cap_results_per_item(results: dict, max_per_item: int) -> None:
+    """Keep at most ``max_per_item`` nearest hits per item before re-ranking."""
+    ids = (results.get("ids") or [[]])[0]
+    if not ids:
+        return
+    metadatas = (results.get("metadatas") or [[]])[0] or []
+    counts: dict[str, int] = {}
+    keep: list[int] = []
+    for i, record_id in enumerate(ids):
+        meta = metadatas[i] if i < len(metadatas) and isinstance(metadatas[i], dict) else {}
+        group = (
+            meta.get("parent_key")
+            or meta.get("parent_hint")
+            or meta.get("item_key")
+            or record_id.split("#", 1)[0]
+        )
+        seen = counts.get(group, 0)
+        if seen < max_per_item:
+            counts[group] = seen + 1
+            keep.append(i)
+    if len(keep) < len(ids):
+        for key in ("ids", "distances", "documents", "metadatas"):
+            column = results.get(key)
+            if column and column[0]:
+                column[0] = [column[0][i] for i in keep]
 
 
 def _collect_hits(chroma_results: dict) -> list[dict[str, Any]]:
@@ -8345,6 +8375,19 @@ class ZoteroSemanticSearch:
                     )
                     enough = len({h["owner_key"] for h in survivors}) >= limit
                     if reranker and survivors:
+                        # Cap passages per owner (nearest first) so one long book
+                        # does not fill `fresh[:rerank_bound]` and crowd other
+                        # papers out of the re-ranker.
+                        per_owner: dict[str, int] = {}
+                        capped: list[dict[str, Any]] = []
+                        for hit in survivors:
+                            owner = hit["owner_key"]
+                            count = per_owner.get(owner, 0)
+                            if count < RERANK_MAX_PASSAGES_PER_ITEM:
+                                per_owner[owner] = count + 1
+                                capped.append(hit)
+                        survivors = capped
+
                         # A record ranked in an earlier round keeps its score
                         # and is not sent again; only new ones are ranked, at
                         # most `rerank_bound` of them, nearest first.
@@ -8478,8 +8521,9 @@ class ZoteroSemanticSearch:
 
         rerank_info: dict[str, Any] | None = None
         if reranker and results.get("documents") and results["documents"][0]:
-            # Rank every candidate at either level: collapsing to `limit`
-            # owners happens in enrichment, after trashed hits are dropped.
+            _cap_results_per_item(results, RERANK_MAX_PASSAGES_PER_ITEM)
+            # Rank every surviving candidate: collapsing to `limit` owners
+            # happens in enrichment, after trashed hits are dropped.
             ranked_indices, scores, rerank_info = self._rerank(query, results["documents"][0], reranker)
             for key in ["ids", "distances", "documents", "metadatas"]:
                 if results.get(key) and results[key][0]:
