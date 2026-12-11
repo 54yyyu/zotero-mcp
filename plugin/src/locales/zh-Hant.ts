@@ -191,6 +191,7 @@ const zhHant: Catalog = {
   "settings.chat.thinkingHint": "在每則回答上方顯示一列可展開的「思考」。",
   "settings.chat.tools": "展開工具步驟",
   "settings.chat.toolsHint": "不必點選即可查看每個步驟的輸入與輸出。",
+  "quota.label": "Codex 剩餘額度",
   "settings.chat.usage": "顯示 token 用量與費用",
   "settings.chat.usageHint": "在每則回答下方顯示一小行資訊。預設為關閉。",
   "settings.chat.openAtStart": "Zotero 啟動時開啟面板",

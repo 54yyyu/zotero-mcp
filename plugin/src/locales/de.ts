@@ -191,6 +191,7 @@ const de: Catalog = {
   "settings.chat.thinkingHint": "Eine eingeklappte Zeile „Nachgedacht“ über jeder Antwort.",
   "settings.chat.tools": "Werkzeugschritte aufklappen",
   "settings.chat.toolsHint": "Zeigt Eingabe und Ausgabe jedes Schritts ohne Klick.",
+  "quota.label": "Verbleibendes Codex-Kontingent",
   "settings.chat.usage": "Tokens und Kosten anzeigen",
   "settings.chat.usageHint": "Eine kleine Zeile unter jeder Antwort. Standardmäßig aus.",
   "settings.chat.openAtStart": "Seitenleiste beim Start von Zotero öffnen",
