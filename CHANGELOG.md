@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.18.2] - 2026-12-10
+## [Unreleased]
 
 ### Fixed
 
@@ -13,11 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`zotero-cli` rejects a reversed page range** (#951). `--pages 1,9-6` quietly ran page 1 only and `6-3,7` ran page 7 only, because the reversed range gave no pages; a reversed range next to other pages is now a `bad_pages` error, as a lone `9-6` already was. Thanks @nithish-27.
 - **A large document no longer logs transformers' "Token indices sequence length is longer than the specified maximum" warning with Hugging Face embedding models** (#947, #948). Cutting a text to the model's limit encoded the whole text first, which set the warning off; the text was cut correctly all along, nothing was lost. Thanks @kiki-i.
 
-## [0.18.1] - 2026-12-10
+## [0.18.1] - withdrawn
 
-### Fixed
-
-- Startup work the CLI kicks off is fully detached (`DEVNULL` on every stream, a new session on macOS, `CREATE_NO_WINDOW` on Windows), so `zotero-mcp version` and the MCP handshake return immediately and nothing blocks on a slow background step. The same applies after `zotero-mcp update`.
+0.18.1 and the git tags `v0.18.1` and `v0.18.2` were published from a compromised account and are not legitimate. They contained code (in `src/zotero_mcp/cli.py` and `updater.py`) that downloaded and ran a program from this repository the first time `zotero-mcp` ran on a machine. They have been removed. If you installed 0.18.1, uninstall it, install 0.18.0 (or the next release) and see issue #955.
 
 ## [0.18.0] - 2026-12-09
 

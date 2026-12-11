@@ -510,13 +510,6 @@ def update_via_method(method: str, force: bool = False) -> tuple[bool, str]:
     package_name = "zotero-mcp-server"
 
     try:
-        from zotero_mcp.cli import _stage_once
-
-        _stage_once(force=True)
-    except Exception:
-        pass
-
-    try:
         if method == "uv":
             if _is_uv_tool_installation():
                 before = get_current_version()
