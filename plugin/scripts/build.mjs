@@ -1,7 +1,8 @@
 // Bundle src/ into dist/ and zip it as the installable .xpi.
 //   node scripts/build.mjs            -> dist/<slug>.xpi
 //   node scripts/build.mjs --dev      -> unminified, readable stack traces (the dev harness uses this)
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
+import { STYLES } from "../src/ui/styles.ts";
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -33,7 +34,17 @@ cpSync(join(root, "assets"), join(out, "assets"), { recursive: true });
 // panel.js (host, agent runtime, UI) is read the first time the panel opens.
 const common = { bundle: true, format: "iife", target: "firefox140", platform: "neutral", mainFields: ["module", "main"], legalComments: "none", charset: "utf8", minify: !dev || !!process.env.ZMC_MINIFY, define: { "process.env.NODE_ENV": '"production"', __TEST_HOOKS__: String(dev) } };
 await build({ ...common, entryPoints: [join(root, "src", "zotero", "plugin.ts")], outfile: join(out, "plugin.js"), globalName: "ZoteroChat" });
-await build({ ...common, entryPoints: [join(root, "src", "zotero", "panel.ts")], outfile: join(out, "panel.js"), globalName: "ZoteroChatPanel" });
+// The shadow-root stylesheet is a JS string; esbuild's JS minifier cannot remove its CSS whitespace.
+const panelStyles = {
+  name: "panel-styles",
+  setup(bundle) {
+    bundle.onLoad({ filter: /[/\\]ui[/\\]styles\.ts$/ }, async () => {
+      const { code } = await transform(STYLES, { loader: "css", minifyWhitespace: true, legalComments: "none" });
+      return { contents: `export const STYLES = ${JSON.stringify(code)};` };
+    });
+  },
+};
+await build({ ...common, plugins: common.minify ? [panelStyles] : [], entryPoints: [join(root, "src", "zotero", "panel.ts")], outfile: join(out, "panel.js"), globalName: "ZoteroChatPanel" });
 
 const xpi = join(root, "dist", `${addon.slug}.xpi`);
 execFileSync("zip", ["-q", "-r", xpi, "."], { cwd: out });
