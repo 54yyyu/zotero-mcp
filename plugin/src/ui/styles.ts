@@ -356,6 +356,8 @@ const BASE = `
 .zmc .radio__tx { display: flex; flex-direction: column; min-width: 0; } .zmc .radio__d { font-size: var(--fs-2); color: var(--ink-muted); line-height: 1.4; }
 .zmc .pe { display: grid; gap: var(--s2); padding: var(--s3); margin-bottom: var(--s2); border: 1px solid var(--rule); border-radius: var(--r2); background: var(--paper-raised); }
 .zmc .fields { display: grid; gap: var(--s4); margin-top: var(--s3); }
+.zmc :is(.set__agent-tabs, .custom__actions) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.zmc .set__agent-tabs .seg__opt { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zmc .field { display: grid; gap: var(--s2); }
 .zmc .field__l { font-weight: 500; }
 .zmc .select { position: relative; }
