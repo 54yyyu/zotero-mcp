@@ -195,14 +195,9 @@ export interface Catalog {
   effort?: string;
 }
 
-export interface CodexQuotaWindow {
-  window: "5h" | "weekly";
-  remainingPercent: number;
-  resetAt?: number;
-}
-
 export interface CodexQuota {
-  windows: CodexQuotaWindow[];
+  fiveHour: number;
+  weekly: number;
 }
 
 export interface AgentRuntime {

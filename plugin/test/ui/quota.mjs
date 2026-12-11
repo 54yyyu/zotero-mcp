@@ -1,126 +1,74 @@
-// Codex subscription limits in the composer: node test/ui/quota.mjs (build first: node scripts/preview.mjs).
+// Run after building the preview with node scripts/preview.mjs.
 import assert from "node:assert/strict";
 import { launch, openPanel } from "./lib.mjs";
 
 const browser = await launch("chromium");
 try {
   const page = await openPanel(browser, { params: { backend: "codex", nohistory: 1 } });
-  try {
-    await page.waitForSelector(".ctools .quota");
-    assert.equal(await page.locator(".quota").innerText(), "5h 77% · 1w 55%");
-    assert.equal(await page.locator(".quota").evaluate((el) => el.scrollWidth <= el.clientWidth), true, "the compact quota is not clipped at the default panel width");
-    assert.match(await page.locator(".quota").getAttribute("title"), /Codex[\s\S]*5 hours[\s\S]*One week[\s\S]*Resets/);
-    assert.deepEqual(await page.locator(".quota").evaluate((el) => [el.previousElementSibling?.className, el.nextElementSibling?.className]), ["ctools__fill", "ctools__fill"]);
-    const initialReads = await page.evaluate(() => window.__zmc.sim.quotaReads);
-    await page.waitForTimeout(150);
-    assert.equal(await page.evaluate(() => window.__zmc.sim.quotaReads), initialReads, "there is no polling");
+  const button = page.locator(".ctools .quota");
+  const reads = () => page.evaluate(() => window.__zmc.sim.quotaReads);
+  const settings = (patch) => page.evaluate((patch) => window.__zmc.sim.setSettingsElsewhere(patch), patch);
+  const auth = (mode) => page.evaluate((mode) => {
+    const { host, sim } = window.__zmc;
+    sim.setSettingsElsewhere({ auth: { ...host.getSettings().auth, codex: mode } });
+  }, mode);
+  await button.waitFor({ state: "attached" });
+  assert.equal(await button.isHidden(), true);
+  assert.equal(await reads(), 0, "opening the default Codex panel never reads quota");
 
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    const toggle = page.getByRole("switch", { name: /Show Codex usage limits/ });
-    assert.equal(await toggle.isChecked(), true);
-    await toggle.click();
-    await page.waitForFunction(() => window.__zmc.host.getSettings().showCodexQuota === false);
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await page.waitForFunction(() => window.__zmc.shadow.querySelector(".quota")?.hidden === true);
-    assert.equal(await page.evaluate(() => window.__zmc.sim.quotaReads), initialReads, "turning the setting off does not read the endpoint");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const toggle = page.getByRole("switch", { name: "Codex quota left" });
+  assert.equal(await toggle.isChecked(), false);
+  await toggle.click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await button.waitFor();
+  assert.equal(await reads(), 0, "opt-in only reveals the button");
 
-    await page.evaluate(() => window.__zmc.sim.setSettingsElsewhere({ showCodexQuota: true }));
-    await page.waitForFunction(() => window.__zmc.shadow.querySelector(".quota")?.textContent === "5h 77% · 1w 55%");
-    const enabledReads = await page.evaluate(() => window.__zmc.sim.quotaReads);
-    assert.equal(enabledReads, initialReads + 1);
+  await button.focus();
+  await button.press("Enter");
+  await button.filter({ hasText: "5h 77% · 7d 55%" }).waitFor();
+  assert.equal(await reads(), 1);
+  assert.match(await button.getAttribute("title"), /Codex quota left/);
+  assert.equal(await button.evaluate(el => el.firstChild.scrollWidth <= el.firstChild.clientWidth), true);
 
-    await page.evaluate(() => {
-      const host = window.__zmc.host;
-      window.__zmc.sim.setSettingsElsewhere({ auth: { ...host.getSettings().auth, codex: "api-key" } });
-    });
-    await page.waitForFunction(() => window.__zmc.shadow.querySelector(".quota")?.hidden === true);
-    await page.waitForTimeout(100);
-    assert.equal(await page.evaluate(() => window.__zmc.sim.quotaReads), enabledReads, "API-key users never start a quota read");
-
-    await page.evaluate(() => {
-      const host = window.__zmc.host;
-      window.__zmc.sim.setSettingsElsewhere({ auth: { ...host.getSettings().auth, codex: "subscription" } });
-    });
-    await page.waitForFunction(() => window.__zmc.shadow.querySelector(".quota")?.textContent === "5h 77% · 1w 55%");
-    const subscriptionReads = await page.evaluate(() => window.__zmc.sim.quotaReads);
-    assert.equal(subscriptionReads, enabledReads + 1);
-
-    await page.evaluate(() => window.__zmc.sim.setSettingsElsewhere({ backend: "pi" }));
-    await page.waitForFunction(() => window.__zmc.shadow.querySelector(".quota")?.hidden === true);
-    await page.waitForTimeout(100);
-    assert.equal(await page.evaluate(() => window.__zmc.sim.quotaReads), subscriptionReads, "other agents never start a Codex quota read");
-
-    await page.evaluate(() => {
-      window.__quotaOriginal = window.__zmc.host.runtime.codexQuota.bind(window.__zmc.host.runtime);
-      window.__zmc.host.runtime.codexQuota = () => new Promise((resolve, reject) => {
-        window.__quotaResolve = resolve;
-        window.__quotaReject = reject;
-      });
-      window.__zmc.sim.setSettingsElsewhere({ backend: "codex" });
-    });
-    await page.waitForFunction(() => window.__zmc.shadow.querySelector(".quota")?.textContent === "…");
-    assert.equal(await page.locator(".quota").getAttribute("title"), "Loading…");
-    await page.evaluate(() => window.__quotaResolve({ windows: [{ window: "5h", remainingPercent: 77 }, { window: "weekly", remainingPercent: 55 }] }));
-    await page.waitForFunction(() => window.__zmc.shadow.querySelector(".quota")?.textContent === "5h 77% · 1w 55%");
-
-    await page.getByRole("button", { name: /5h 77% · 1w 55%.*Refresh usage limits/ }).click();
-    assert.equal(await page.locator(".quota").isDisabled(), true);
-    assert.equal(await page.locator(".quota").innerText(), "5h 77% · 1w 55%", "refresh keeps the last good values visible");
-    await page.evaluate(() => window.__quotaReject(new Error("CLI offline")));
-    await page.waitForFunction(() => window.__zmc.shadow.querySelector(".quota")?.textContent === "Quota unavailable");
-    assert.match(await page.locator(".quota").getAttribute("title"), /Failed: CLI offline[\s\S]*Refresh usage limits/);
-    assert.equal(await page.locator(".quota").isDisabled(), false);
-
-    await page.evaluate(() => { window.__zmc.host.runtime.codexQuota = window.__quotaOriginal; });
-    await page.locator(".quota").click();
-    await page.waitForFunction(() => window.__zmc.shadow.querySelector(".quota")?.textContent === "5h 77% · 1w 55%");
-
-    await page.setViewportSize({ width: 300, height: 760 });
-    assert.equal(await page.locator(".ctools").evaluate((el) => el.scrollWidth <= el.clientWidth), true, "the narrow toolbar does not overflow horizontally");
-    await page.setViewportSize({ width: 420, height: 760 });
-
-    await page.evaluate(() => {
-      window.__quotaResolvers = [];
-      window.__zmc.host.runtime.codexQuota = () => new Promise((resolve) => { window.__quotaResolvers.push(resolve); });
-    });
-    await page.locator(".quota").click();
-    await page.evaluate(() => window.__zmc.sim.setSettingsElsewhere({ backend: "pi" }));
-    await page.waitForFunction(() => window.__zmc.shadow.querySelector(".quota")?.hidden === true);
-    await page.evaluate(() => window.__zmc.sim.setSettingsElsewhere({ backend: "codex" }));
-    await page.waitForFunction(() => window.__quotaResolvers.length === 2);
-    await page.evaluate(() => window.__quotaResolvers[1]({ windows: [{ window: "5h", remainingPercent: 77 }, { window: "weekly", remainingPercent: 55 }] }));
-    await page.waitForFunction(() => window.__zmc.shadow.querySelector(".quota")?.textContent === "5h 77% · 1w 55%");
-    await page.evaluate(() => window.__quotaResolvers[0]({ windows: [{ window: "5h", remainingPercent: 12 }, { window: "weekly", remainingPercent: 34 }] }));
-    await page.waitForTimeout(100);
-    assert.equal(await page.locator(".quota").innerText(), "5h 77% · 1w 55%", "a late answer from the old agent cannot replace the current agent's limits");
-
-    const german = await openPanel(browser, { params: { backend: "codex", nohistory: 1, lang: "de-DE" } });
-    try {
-      await german.setViewportSize({ width: 361, height: 760 });
-      await german.waitForSelector(".ctools .quota");
-      await german.evaluate(() => {
-        window.__zmc.sim.statuses = window.__zmc.sim.statuses.map((status) => status.id === "codex" ? { ...status, available: true, reason: undefined } : status);
-      });
-      await german.locator(".pick--model").click();
-      await german.waitForSelector(".ctools .pick--mode:not([hidden])");
-      await german.locator(".pick--model").click();
-      await german.evaluate(() => {
-        window.__zmc.shadow.querySelector(".cmeter").hidden = false;
-        window.__zmc.host.runtime.codexQuota = () => new Promise((resolve, reject) => { window.__germanQuotaReject = reject; });
-      });
-      await german.locator(".quota").click();
-      await german.evaluate(() => window.__germanQuotaReject(new Error("CLI offline")));
-      await german.waitForFunction(() => window.__zmc.shadow.querySelector(".quota")?.textContent === "Kontingent nicht verfügbar");
-      assert.equal(await german.locator(".ctools").evaluate((el) => el.scrollWidth <= el.clientWidth), true, "a long localized error shrinks instead of overflowing at 361px");
-      assert.equal(await german.locator(".quota").evaluate((el) => el.scrollWidth > el.clientWidth), true, "the long localized error is visually truncated");
-    } finally {
-      await german.context().close();
-    }
-    assert.deepEqual(page.errors, []);
-    console.log("PASS Codex subscription quota display, setting, authentication filtering and refresh");
-  } finally {
-    await page.context().close();
+  for (const width of [300, 361]) {
+    await page.setViewportSize({ width, height: 760 });
+    assert.ok(await page.locator(".ctools").evaluate(el => el.scrollWidth <= el.clientWidth), "toolbar fits at " + width);
   }
+  await auth("api-key");
+  await button.waitFor({ state: "hidden" });
+  await auth("subscription");
+  await button.filter({ hasText: "Codex quota left" }).waitFor();
+  await settings({ backend: "pi" });
+  await button.waitFor({ state: "hidden" });
+  await settings({ backend: "codex" });
+  await button.waitFor();
+  assert.equal(await reads(), 1, "switching agent or auth never requests quota");
+
+  await page.evaluate(() => {
+    const { runtime } = window.__zmc.host;
+    window.originalQuota = runtime.codexQuota;
+    window.pendingQuota = [];
+    runtime.codexQuota = () => new Promise((resolve, reject) => window.pendingQuota.push({ resolve, reject }));
+  });
+  await button.click();
+  assert.ok(await button.isDisabled());
+  await settings({ showCodexQuota: false });
+  await button.waitFor({ state: "hidden" });
+  await settings({ showCodexQuota: true });
+  await button.click();
+  await page.evaluate(() => window.pendingQuota[0].resolve({ fiveHour: 1, weekly: 2 }));
+  assert.equal(await button.isDisabled(), true, "stale requests cannot unlock the current read");
+  assert.doesNotMatch(await button.innerText(), /1%/);
+  await page.evaluate(() => window.pendingQuota[1].reject(new Error("CLI offline")));
+  await button.filter({ hasText: "Try again" }).waitFor();
+  assert.match(await button.getAttribute("title"), /CLI offline/);
+  await page.evaluate(() => { window.__zmc.host.runtime.codexQuota = window.originalQuota; });
+  await button.click();
+  await button.filter({ hasText: "5h 77% · 7d 55%" }).waitFor();
+  assert.equal(await reads(), 2, "retry runs a fresh read");
+  assert.deepEqual(page.errors, []);
+  console.log("PASS opt-in quota, click-only reads, keyboard, auth, backend, retry, stale response and narrow widths");
 } finally {
   await browser.close();
 }

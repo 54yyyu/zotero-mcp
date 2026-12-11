@@ -354,9 +354,7 @@ class Panel {
     if (this.applyLanguage()) this.relabel();
     this.onHealth();
     this.applyBehavior();
-    const current = this.chat.backend;
-    const settings = this.host.getSettings();
-    this.quota.setEnabled(settings.showCodexQuota && current === "codex" && settings.auth[current] === "subscription");
+    this.updateQuota();
     const key = this.readAgentKey();
     if (key !== this.agentKey) {
       this.agentKey = key;
@@ -526,10 +524,14 @@ class Panel {
     env.win.setTimeout(run, 120);
   }
 
+  private updateQuota(): void {
+    const s = this.host.getSettings();
+    this.quota.setEnabled(s.showCodexQuota && this.chat.backend === "codex" && s.auth.codex === "subscription");
+  }
+
   private render(): void {
     const c = this.chat;
-    const settings = this.host.getSettings();
-    this.quota.setEnabled(settings.showCodexQuota && c.backend === "codex" && settings.auth[c.backend] === "subscription");
+    this.updateQuota();
     const empty = c.tr.messages.length === 0;
     if (this.emptyShown !== empty) { this.emptyShown = empty; this.paintEmpty(); }
     if (!this.titleInput) { // an open rename edit is not clobbered by a repaint

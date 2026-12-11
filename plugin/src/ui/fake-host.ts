@@ -327,7 +327,7 @@ export class FakeHost implements PanelHost {
     this.runtime = {
       codexQuota: async () => {
         sim.quotaReads++;
-        return { windows: [{ window: "5h", remainingPercent: 77, resetAt: Date.now() + 2 * 60 * 60 * 1000 }, { window: "weekly", remainingPercent: 55, resetAt: Date.now() + 4 * 24 * 60 * 60 * 1000 }] };
+        return { fiveHour: 77, weekly: 55 };
       },
       detect: async () => { await sleep(10); return this.statuses(); },
       catalog: async (b) => {

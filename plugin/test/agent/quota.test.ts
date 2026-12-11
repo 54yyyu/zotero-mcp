@@ -54,12 +54,7 @@ test("Codex quota reads the official subscription rate limits and maps both wind
 
   const quota = await runtime.codexQuota();
 
-  assert.deepEqual(quota, {
-    windows: [
-      { window: "5h", remainingPercent: 77, resetAt: 1_800_000_000_000 },
-      { window: "weekly", remainingPercent: 55, resetAt: 1_800_500_000_000 },
-    ],
-  });
+  assert.deepEqual(quota, { fiveHour: 77, weekly: 55 });
   assert.deepEqual(frames.map((frame) => frame.method), ["initialize", "initialized", "account/rateLimits/read"]);
   assert.deepEqual(frames[0]?.params, {
     clientInfo: { name: "zotero-chat", title: "Zotero Chat", version: "1" },
@@ -124,7 +119,7 @@ test("Codex quota uses the installed bundled Codex when the system CLI is older"
 
   const quota = await runtime.codexQuota();
 
-  assert.equal(quota.windows[0]?.remainingPercent, 80);
+  assert.equal(quota.fiveHour, 80);
   assert.deepEqual(spawned, { command: "C:\\bin\\node.exe", args: ["C:\\bridge\\codex.js", "app-server"] });
   assert.equal(server.killed(), 1);
 });

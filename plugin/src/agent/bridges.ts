@@ -84,18 +84,6 @@ export async function systemCodexForChats(spawner: Spawner, env: Record<string, 
   }
 }
 
-export interface CodexCommand {
-  command: string;
-  args: string[];
-  system: boolean;
-}
-
-/** The same system/bundled choice for chats and direct Codex app-server reads. */
-export async function selectCodex(spawner: Spawner, env: Record<string, string>, node: string, cli: string | null, bundled: { entry: string; version: string }): Promise<CodexCommand> {
-  const own = await systemCodexForChats(spawner, env, node, cli, bundled);
-  return own ? { command: own, args: [], system: true } : { command: node, args: [bundled.entry], system: false };
-}
-
 const inflight = new Map<string, Promise<BridgeLocation>>();
 
 interface EnsureBridgeOpts {

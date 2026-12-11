@@ -46,12 +46,12 @@ test("mode help: friendly text for known ids, the catalog's words otherwise", ()
   for (const c of Object.values(CATALOGS)) for (const m of c.modes) assert.ok(modeHelp(m), `${m.id} has help`);
 });
 
-test("Codex subscription limits are shown by default and the switch survives saved settings", async () => {
-  assert.equal(withDefaults({}).showCodexQuota, true);
-  assert.equal(withDefaults({ showCodexQuota: false }).showCodexQuota, false);
+test("Codex subscription limits are off by default and the switch survives saved settings", async () => {
+  assert.equal(withDefaults({ backend: "codex" }).showCodexQuota, false);
+  assert.equal(withDefaults({ showCodexQuota: true }).showCodexQuota, true);
   const h = host();
-  await h.setSettings(setFlag("showCodexQuota", false));
-  assert.equal(h.getSettings().showCodexQuota, false);
+  await h.setSettings(setFlag("showCodexQuota", true));
+  assert.equal(h.getSettings().showCodexQuota, true);
   assert.equal(h.getSettings().showUsage, false, "the new switch does not change answer usage metadata");
 });
 
