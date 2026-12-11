@@ -58,7 +58,7 @@ export const RESERVED = new Set(["zotero-cli", "create-skill"]);
 export const CREATE_SKILL = "create-skill";
 
 export function nameProblem(name: string, taken: string[] = []): string | null {
-  if (!name) return t("skills.err.noName");
+  if (!name) return t("common.nameRequired");
   if (name.length > 64 || !NAME_RE.test(name)) return t("skills.err.badName");
   if (RESERVED.has(name)) return t("skills.err.reserved", { name });
   if (taken.includes(name)) return t("skills.err.taken", { name });

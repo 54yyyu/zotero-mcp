@@ -12,6 +12,7 @@
 import type { AgentSession, BackendId, ChatEvent, ModeOption, ModelOption, PermissionOption, PromptInput, StartOpts, ToolKind, ToolStatus, Usage } from "../types.ts";
 import type { AcpClient, InitializeResult } from "./acp.ts";
 import type { BackendSpec } from "./backends.ts";
+import { isCustomBackend } from "../custom-agent.ts";
 import { withBrief } from "./brief.ts";
 import { JsonRpcError, MethodNotFound, ResumeError } from "./jsonrpc.ts";
 import { t } from "../i18n.ts";
@@ -315,7 +316,7 @@ export class AcpAgentSession implements AgentSession {
         // Replayed history arrives as session/update notifications before this resolves; no turn is
         // running, so none of it is emitted. A custom agent that does not advertise loadSession gets no session/load (it
         // might never answer it): the chat goes on in a fresh session. The built-in bridges are measured and keep their path.
-        if (spec.id === "custom" && !init.agentCapabilities?.loadSession) throw new ResumeError("the agent cannot load a saved session");
+        if (isCustomBackend(spec.id) && !init.agentCapabilities?.loadSession) throw new ResumeError("the agent cannot load a saved session");
         try {
           res = asObj(await client.request("session/load", { sessionId: opts.resumeSessionId, cwd: opts.cwd, mcpServers: [], ...meta })) ?? {};
         } catch (e) {
