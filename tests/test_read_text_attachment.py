@@ -152,7 +152,8 @@ def test_only_a_text_attachment_opens_the_reader(library, key):
 
 
 def test_a_linked_markdown_file_is_recognised(library):
-    assert read_pdf_mod._text_attachment("LINKED", ITEMS["LINKED"]) == (str(library.files["LINKED"]), "Linked Markdown")
+    assert read_pdf_mod._text_attachment("LINKED", ITEMS["LINKED"]) == (
+        str(library.files["LINKED"]), "Linked Markdown", False)
 
 
 def test_not_in_local_mode_nothing_changes(library, monkeypatch):
