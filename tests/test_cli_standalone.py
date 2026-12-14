@@ -1,5 +1,6 @@
 """Tests for the standalone CLI module (zotero-cli entry point)."""
 
+import json
 from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
@@ -723,6 +724,35 @@ class TestCmdAttach:
         assert kwargs["item_key"] == "ABCD2345"
         assert kwargs["url"] == "https://example.org/dataset/42"
         assert kwargs["title"] is None  # attach_link's default: the URL
+
+    @pytest.mark.parametrize("json_mode", [False, True])
+    def test_web_link_missing_library_id_is_an_error(self, monkeypatch, capsys, json_mode):
+        monkeypatch.setenv("ZOTERO_LOCAL", "false")
+        monkeypatch.setenv("ZOTERO_API_KEY", "test-key")
+        monkeypatch.delenv("ZOTERO_LIBRARY_ID", raising=False)
+        argv = ["zotero-cli", "attach", "ABCD2345", "--url", "https://example.org/data", "--link"]
+        if json_mode:
+            argv.append("--json")
+
+        with (
+            patch("sys.argv", argv),
+            patch("zotero_mcp.cli_standalone.setup_zotero_environment"),
+            patch("zotero_mcp.client._current_override", return_value={}),
+            pytest.raises(SystemExit) as exc,
+        ):
+            main()
+
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        if json_mode:
+            result = json.loads(captured.out)
+            assert result["ok"] is False
+            assert result["command"] == "attach"
+            assert result["error"]["code"] == "tool_error"
+            assert "ZOTERO_LIBRARY_ID" in result["error"]["message"]
+        else:
+            assert captured.out == ""
+            assert "ZOTERO_LIBRARY_ID" in captured.err
 
     def test_url_of_another_scheme_reaches_attach_link_as_typed(self):
         # Which schemes make a link is attach_link's rule, not the parser's.

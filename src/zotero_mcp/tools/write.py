@@ -5315,7 +5315,7 @@ def attach_link(
     try:
         _read_zot, write_zot = _helpers._get_write_client(ctx)
     except ValueError as e:
-        return str(e)
+        return f"Error: {e}"
 
     try:
         try:
