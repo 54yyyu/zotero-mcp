@@ -2088,10 +2088,26 @@ def _guess_content_type(filename):
     }.get(ext) or mimetypes.guess_type(filename)[0]
 
 
-def _webdav_first_attach(write_zot, filename, file_path, parent_key, ctx, content_type=None):
+def _stored_attachment_template(write_zot, filename, parent_key, content_type, title, source_url):
+    """Build a fresh item for a stored copy, including WebDAV and two-step uploads."""
+    if source_url:
+        # Use the same template on both backends. Local Zotero lacks /items/new.
+        template = copy.deepcopy(_ATTACHMENT_TEMPLATES["imported_url"])
+        template["url"] = source_url
+    else:
+        template = item_template_for(write_zot, "attachment", "imported_file")
+    template.update(title=title or filename, filename=filename, parentItem=parent_key)
+    if content_type:
+        template["contentType"] = content_type
+    return template
+
+
+def _webdav_first_attach(
+    write_zot, filename, file_path, parent_key, ctx, content_type=None, *, title=None, source_url=None
+):
     """Create attachment shell + WebDAV upload when WebDAV is configured; else return None.
 
-    Returns a user-facing suffix or None (caller falls back to attachment_both).
+    Returns a user-facing suffix or None for the regular upload path.
     ``content_type``, when given, is written to the attachment shell's
     ``contentType`` field so Zotero renders and opens the file correctly
     (e.g. ``application/pdf``).
@@ -2107,12 +2123,7 @@ def _webdav_first_attach(write_zot, filename, file_path, parent_key, ctx, conten
     if not _webdav.is_webdav_configured():
         return None
 
-    template = item_template_for(write_zot, "attachment", "imported_file")
-    template["title"] = filename
-    template["filename"] = filename
-    template["parentItem"] = parent_key
-    if content_type:
-        template["contentType"] = content_type
+    template = _stored_attachment_template(write_zot, filename, parent_key, content_type, title, source_url)
     result = write_zot.create_items([template])
     if not (isinstance(result, dict) and result.get("success")):
         return " (WARNING: could not create attachment shell)"
@@ -2216,7 +2227,9 @@ def _assert_upload_capable(write_zot):
         raise ValueError(write_unavailable_message("file attachments"))
 
 
-def _two_step_attach(write_zot, filename, file_path, parent_key, ctx, content_type=None):
+def _two_step_attach(
+    write_zot, filename, file_path, parent_key, ctx, content_type=None, *, title=None, source_url=None
+):
     """Create the attachment item, then upload its bytes; verify md5 landed.
 
     Fallback for the case in #403 where ``attachment_both()`` fails
@@ -2227,12 +2240,7 @@ def _two_step_attach(write_zot, filename, file_path, parent_key, ctx, content_ty
     ``(None, reason)`` on failure, cleaning up the orphaned shell so a
     failed upload doesn't leave a fileless attachment behind.
     """
-    template = item_template_for(write_zot, "attachment", "imported_file")
-    template["title"] = filename
-    template["filename"] = filename
-    template["parentItem"] = parent_key
-    if content_type:
-        template["contentType"] = content_type
+    template = _stored_attachment_template(write_zot, filename, parent_key, content_type, title, source_url)
 
     result = write_zot.create_items([template])
     if not (isinstance(result, dict) and result.get("success")):
@@ -2311,7 +2319,7 @@ def _cloud_only_note(write_zot) -> str:
 
 
 def _attach_and_verify(
-    write_zot, filename, file_path, parent_key, ctx, content_type=None
+    write_zot, filename, file_path, parent_key, ctx, content_type=None, *, title=None, source_url=None
 ):
     """Upload *file_path* onto *parent_key*, confirming the file landed.
 
@@ -2326,18 +2334,25 @@ def _attach_and_verify(
     """
     _assert_upload_capable(write_zot)
 
-    attach_result = attach_files(
-        write_zot,
-        [(filename, file_path)],
-        parentid=parent_key,
-    )
+    if source_url:
+        # attachment_both always creates imported_file. Give Zupload the
+        # imported_url template and a path to read, just as attach_files does
+        # for local uploads. It sends only the basename to Zotero.
+        attachment = _stored_attachment_template(
+            write_zot, filename, parent_key, content_type, title, source_url
+        )
+        attachment["filename"] = os.path.abspath(file_path)
+        attach_result = write_zot.upload_attachments([attachment], parentid=parent_key)
+    else:
+        attach_result = attach_files(write_zot, [(title or filename, file_path)], parentid=parent_key)
     reason = _describe_attach_failure(attach_result)
     if reason is None:
         return True, _cloud_only_note(write_zot), _extract_attachment_key(attach_result)
 
     ctx.info(f"attachment upload failed ({reason}); retrying as create + upload")
     attachment_key, fallback_reason = _two_step_attach(
-        write_zot, filename, file_path, parent_key, ctx, content_type=content_type
+        write_zot, filename, file_path, parent_key, ctx, content_type=content_type,
+        title=title, source_url=source_url,
     )
     if attachment_key is None:
         return False, f"{reason}; two-step retry also failed: {fallback_reason}", None

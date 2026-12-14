@@ -6898,6 +6898,22 @@ def _create_child(target_zot, payload) -> tuple[bool, str | None]:
     return False, str(res.get("failed", {}).get("0") if isinstance(res, dict) else res)
 
 
+def _copy_source_url(data: dict) -> str | None:
+    """Keep a download URL as metadata only, without sharing recognized credentials."""
+    if data.get("linkMode") != "imported_url":
+        return None
+    url = _utils.redact_signed_attachment_url(data).get("url")
+    if not isinstance(url, str):
+        return None
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme in ("http", "https") and parsed.hostname and parsed.username is None:
+            return url
+    except ValueError:
+        pass
+    return None
+
+
 def _copy_attachment(child, target_zot, target_key, tags, file_clients, ctx) -> tuple[str, str | None]:
     """Copy one child attachment. Returns (display name, failure reason or None)."""
     child_key = child.get("key")
@@ -6915,6 +6931,11 @@ def _copy_attachment(child, target_zot, target_key, tags, file_clients, ctx) -> 
         return f"{title}", f"{link_mode} attachments are not copied"
 
     filename = data.get("filename") or f"{child_key}.pdf"
+    source_url = _copy_source_url(data)
+    # Some attachments use the download address itself as their title.
+    # Don't reintroduce a withheld URL through the title.
+    if not data.get("title") or (not source_url and title == data.get("url")):
+        title = filename
     local_client, web_client = file_clients
     try:
         with tempfile.TemporaryDirectory() as tmp:
@@ -6930,12 +6951,13 @@ def _copy_attachment(child, target_zot, target_key, tags, file_clients, ctx) -> 
             # Storage is refused with a 413 on an account over its quota.
             suffix = _helpers._webdav_first_attach(
                 target_zot, filename, str(download.path), target_key, ctx,
+                title=title, source_url=source_url,
                 content_type=data.get("contentType") or _helpers._guess_content_type(filename),
             )
             if suffix is None:
                 ok, suffix, _new_key = _helpers._attach_and_verify(
                     target_zot, filename, str(download.path), target_key, ctx,
-                    content_type=data.get("contentType"),
+                    content_type=data.get("contentType"), title=title, source_url=source_url,
                 )
             elif suffix.lstrip().startswith("(WARNING"):
                 ok = False
