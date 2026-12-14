@@ -928,6 +928,22 @@ class TestAttachWebLink:
         assert "already present" in result and "LINK0001" in result
         assert "Dataset" in result  # the title it keeps
 
+    def test_failed_duplicate_check_does_not_create_a_link(self, monkeypatch, dummy_ctx):
+        class Timeout(FakeZoteroForAttach):
+            def children(self, item_key, **kwargs):
+                raise TimeoutError("listing children timed out")
+
+        fake = Timeout()
+        _patch_write_client(monkeypatch, fake)
+
+        result = write.attach_link(
+            item_key="ITEM1", url="https://example.org/dataset/42", ctx=dummy_ctx
+        )
+
+        assert fake.created == []
+        assert result.startswith("Error")
+        assert "listing children timed out" in result
+
     def test_another_url_or_a_stored_copy_does_not_block(self, monkeypatch, dummy_ctx):
         fake = FakeZoteroForAttach()
         fake._children["ITEM1"] = [

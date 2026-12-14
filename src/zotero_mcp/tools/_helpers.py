@@ -2372,12 +2372,14 @@ def _find_child_attachment(write_zot, parent_key, filename=None, file_md5=None, 
     Paginates past the API's default page size and ignores trashed children
     (``deleted`` flag), so a match beyond the first page isn't missed and a
     trashed attachment doesn't count as "already attached".
-    Non-fatal: errors while listing children count as "no match", so attach
-    flows degrade to re-uploading rather than failing outright.
+    Listing errors propagate for ``link_url`` so a failed check cannot create a
+    duplicate link. File attachments treat listing errors as no match.
     """
     try:
         kids = _paginate(write_zot.children, parent_key)
     except Exception:
+        if link_url is not None:
+            raise
         return None
     for kid in kids:
         data = kid.get("data", {}) or {}
