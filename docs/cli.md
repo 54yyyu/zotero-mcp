@@ -147,6 +147,11 @@ zotero-cli db status
 zotero-cli get libraries
 zotero-cli duplicates find
 
+# Copy to another library (the source is left as it is)
+zotero-cli copy --item-keys ABC123,DEF456 --target-library-id 1234567
+zotero-cli copy --source-collection COLL01 --target-collection COLL02 --target-library-id 1234567 --if-exists file
+zotero-cli copy --item-keys ABC123 --source-library-id 1234567 --no-attachments   # from a group into the active library
+
 # Reading PDFs — find the section first, then read only those pages
 zotero-cli outline ABC123
 zotero-cli read ABC123 --find "robustness check"          # ranked pages with short snippets, not whole pages
@@ -199,6 +204,8 @@ TXT files and images. Symlinks and Windows `.lnk` shortcuts are rejected. Unknow
 file types use `application/octet-stream`; storage does not imply preview or
 full-text indexing support. `--url` remains PDF-only. `add` keeps its existing
 document-import formats and parses `.json` / `.bib` as citation data.
+
+`copy` copies items, with their child notes, tags and attachments, into another library; `--no-notes`, `--no-attachments` and `--no-tags` leave those out. Name a library by its ID: `0` or `user` for the personal library, otherwise a group ID from `zotero-cli library list`. A side you do not name is the active library, so at least one of `--target-library-id` and `--source-library-id` is needed. `--source-collection` copies a collection's direct entries into `--target-collection`, which must already exist in the target library. An item the target already has, matched by DOI, ISBN or URL, is skipped by default; unlike `add`, `--if-exists file` has to be asked for. The command runs the function behind the MCP tool `zotero_copy_items_between_libraries` and needs no toolset enabled. [Copy references to a group collection](tools.md#copy-references-to-a-group-collection-libraries-copy) says what is matched and what is not copied.
 
 For metadata without a dedicated `edit` flag, repeat `--field NAME=VALUE` using Zotero's field names. Values stay strings; only the first `=` separates the name from the value, and `--field extra=` clears Extra. Generic assignments override matching named flags; the last assignment to the same name wins. Fields use the same item-type schema validation as other edits: unknown names fail, and fields unavailable on the item's type are reported as skipped.
 

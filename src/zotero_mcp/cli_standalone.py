@@ -1327,6 +1327,41 @@ def cmd_library(args):
         sys.exit(1)
 
 
+def cmd_copy(args):
+    """Copy items, or one collection's direct entries, to another library.
+
+    The MCP server keeps this tool in a toolset that is off by default, to
+    spare every request its schema. A command costs nothing until it is run,
+    so the CLI always has it.
+    """
+    item_keys = _split_csv(args.item_keys)
+    # The tool refuses each of these too, in its own parameter names and only
+    # once it is loaded. Here they are usage errors, named by flag.
+    if item_keys and args.source_collection:
+        _fail(args, "copy", "pass --item-keys or --source-collection, not both", "bad_args")
+    if not item_keys and not args.source_collection:
+        _fail(args, "copy", "pass --item-keys KEY[,KEY...] or --source-collection KEY", "bad_args")
+    if args.source_collection and not args.target_collection:
+        _fail(args, "copy", "--source-collection needs --target-collection KEY, an existing "
+                            "collection in the target library", "bad_args")
+    if args.target_library_id is None and args.source_library_id is None:
+        _fail(args, "copy", "pass --target-library-id or --source-library-id: with neither, "
+                            "both sides are the active library", "bad_args")
+
+    setup_zotero_environment()
+    _s, _r, _a, write_mod, _c = _import_tools()
+    _out(args, "copy", text=write_mod.copy_items_between_libraries(
+        item_keys=item_keys,
+        target_library_id=args.target_library_id, target_library_type=args.target_library_type,
+        source_library_id=args.source_library_id, source_library_type=args.source_library_type,
+        copy_notes=not args.no_notes, copy_attachments=not args.no_attachments,
+        copy_tags=not args.no_tags, if_exists=args.if_exists,
+        source_collection_key=args.source_collection,
+        target_collection_key=args.target_collection,
+        ctx=_ctx(args),
+    ))
+
+
 def cmd_outline(args):
     setup_zotero_environment()
     search_mod, retrieval, annotations, write_mod, _client = _import_tools()
@@ -2143,6 +2178,37 @@ def build_parser(*, argv: list[str] | None = None) -> argparse.ArgumentParser:
     lib_p.add_argument("--library-id")
     lib_p.add_argument("--library-type", choices=["user", "group"], default="group")
 
+    # copy -- items, or one collection's direct entries, to another library
+    cp_p = sub.add_parser("copy", help="Copy items with their notes, tags and attachments "
+                                       "to another library")
+    cp_p.add_argument("--item-keys", help="Comma-separated keys of the items to copy")
+    cp_p.add_argument("--source-collection", metavar="KEY",
+                      help="Copy this collection's direct entries instead of --item-keys "
+                           "(not its subcollections); needs --target-collection")
+    cp_p.add_argument("--target-collection", metavar="KEY",
+                      help="File the copies in this existing collection of the target library")
+    cp_p.add_argument("--target-library-id", metavar="ID",
+                      help="Library to copy into: 0 or user for the personal library, else a "
+                           "group ID from `zotero-cli library list` (default: the active library)")
+    cp_p.add_argument("--target-library-type", choices=["user", "group"],
+                      help="Default: worked out from --target-library-id")
+    cp_p.add_argument("--source-library-id", metavar="ID",
+                      help="Library to copy from, named the same way, or with "
+                           "--source-library-type feed a feed's library ID from "
+                           "`zotero-cli get feeds` (default: the active library)")
+    cp_p.add_argument("--source-library-type", choices=["user", "group", "feed"],
+                      help="Default: worked out from --source-library-id")
+    cp_p.add_argument("--if-exists", dest="if_exists",
+                      choices=["skip", "file", "duplicate"], default="skip",
+                      help="When the target already has the item (same DOI, ISBN or URL): "
+                           "'skip' (default) leaves it untouched; 'file' adds its missing "
+                           "tags and files it in --target-collection; 'duplicate' copies "
+                           "it anyway")
+    cp_p.add_argument("--no-notes", action="store_true", help="Leave out child notes")
+    cp_p.add_argument("--no-attachments", action="store_true",
+                      help="Leave out child attachments")
+    cp_p.add_argument("--no-tags", action="store_true", help="Leave out tags")
+
     # outline
     out_p = sub.add_parser("outline", help="Get PDF outline/table of contents")
     out_p.add_argument("item_key")
@@ -2265,6 +2331,7 @@ _CMD_MAP = {
     "duplicates": cmd_duplicates,
     "db": cmd_db,
     "library": cmd_library,
+    "copy": cmd_copy,
     "outline": cmd_outline,
     "layout": cmd_layout,
     "read": cmd_read,
