@@ -1500,12 +1500,26 @@ def cmd_read(args):
 
 
 def cmd_attach(args):
+    link = getattr(args, "link", False)
+    title = getattr(args, "title", None)
+    # --url with --link is a web link: an address and a title, no stored file.
+    web_link = bool(args.url) and link and not args.file
+    if title is not None and not web_link:
+        _fail(args, "attach", "--title names a web link (--url with --link); "
+                              "use --filename to name a file", "bad_args")
+    if web_link and args.filename:
+        _fail(args, "attach", "--filename names a stored file; a web link "
+                              "(--url with --link) takes --title", "bad_args")
     setup_zotero_environment()
     _s, _r, _a, write_mod, _c = _import_tools()
+    if web_link:
+        _out(args, "attach", text=write_mod.attach_link(
+            item_key=args.item_key, url=args.url, title=title, ctx=_ctx(args)))
+        return
     _out(args, "attach", text=write_mod.attach_file(
         item_key=args.item_key, file_path=args.file, url=args.url,
         filename=args.filename,
-        link_mode="linked" if getattr(args, "link", False) else "import",
+        link_mode="linked" if link else "import",
         ctx=_ctx(args),
     ))
 
@@ -2171,14 +2185,18 @@ def build_parser(*, argv: list[str] | None = None) -> argparse.ArgumentParser:
                                     "(default: a new temporary directory)")
 
     # attach
-    at_p = sub.add_parser("attach", help="Attach a file or link a URL to an item")
+    at_p = sub.add_parser("attach", help="Attach a file, a PDF from a URL, or a web link to an item")
     at_p.add_argument("item_key")
     at_p.add_argument("--file", help="Path to a local file to upload (or to link in place, with --link)")
-    at_p.add_argument("--url", help="URL to attach as a link")
+    at_p.add_argument("--url", help="URL of a PDF to download and store (or, with --link, a URL to attach "
+                                    "as a web link, such as https://... or zotero://...)")
     at_p.add_argument("--filename", help="Override the stored filename")
+    at_p.add_argument("--title", help="With --url --link: the web link's title (default: the URL)")
     at_p.add_argument("--link", action="store_true",
-                      help="With --file: link the file where it is instead of uploading a copy "
-                           "(Zotero's 'Add Link to File'; uses no cloud storage)")
+                      help="Link instead of storing a copy. With --file: link the file where it is "
+                           "(Zotero's 'Add Link to File'; uses no cloud storage). With --url: attach "
+                           "the URL itself as a web link (Zotero's 'Attach Web Link'); nothing is "
+                           "downloaded. For a local file use --file, not a file: URL")
 
     # delete
     del_p = sub.add_parser("delete", help="Delete an item, collection or annotation")

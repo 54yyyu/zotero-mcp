@@ -2361,11 +2361,13 @@ def _file_md5(path):
         return None
 
 
-def _find_child_attachment(write_zot, parent_key, filename=None, file_md5=None):
+def _find_child_attachment(write_zot, parent_key, filename=None, file_md5=None, link_url=None):
     """First child of ``parent_key`` stored as ``filename`` or hashing to ``file_md5``.
 
     ``filename`` also matches a linked-file child by the last component of its
-    ``path``. Either criterion matching returns the child dict; ``None`` criteria are
+    ``path``. ``link_url`` matches a web link (``linkMode`` 'linked_url') to exactly
+    that URL, and no other kind: a file downloaded from the address is not a link
+    to it. Any criterion matching returns the child dict; ``None`` criteria are
     skipped (a child without an ``md5`` field never matches ``file_md5=None``).
     Paginates past the API's default page size and ignores trashed children
     (``deleted`` flag), so a match beyond the first page isn't missed and a
@@ -2388,6 +2390,12 @@ def _find_child_attachment(write_zot, parent_key, filename=None, file_md5=None):
         if filename is not None and _path_basename(data.get("path")) == filename:
             return kid
         if file_md5 is not None and data.get("md5") == file_md5:
+            return kid
+        if (
+            link_url is not None
+            and data.get("linkMode") == "linked_url"
+            and data.get("url") == link_url
+        ):
             return kid
     return None
 

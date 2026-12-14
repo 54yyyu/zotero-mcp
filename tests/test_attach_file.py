@@ -5,10 +5,10 @@ import mimetypes
 import os
 
 import pytest
-from conftest import DummyContext, FakeZotero, skip_on_windows
+from conftest import DummyContext, FakeLocalZotero, FakeZotero, skip_on_windows
 
 from zotero_mcp import server
-from zotero_mcp.tools import _helpers
+from zotero_mcp.tools import _helpers, write
 from zotero_mcp.utils import EXPOSE_LOCAL_PATHS_ENV_VAR
 
 
@@ -148,6 +148,31 @@ class TestFindChildAttachment:
         ]
         assert (
             _helpers._find_child_attachment(zot, "ITEM1", filename="paper.pdf")
+            is None
+        )
+
+    def test_matches_a_web_link_by_its_url(self):
+        zot = FakeZotero()
+        link = {"key": "LINK1", "data": {"linkMode": "linked_url", "url": "https://example.org/data"}}
+        zot._children["ITEM1"] = [
+            {"key": "ATT1", "data": {"linkMode": "imported_url", "url": "https://example.org/data",
+                                     "filename": "data.pdf"}},
+            {"key": "LINK0", "data": {"linkMode": "linked_url", "url": "https://example.org/other"}},
+            link,
+        ]
+        assert (
+            _helpers._find_child_attachment(zot, "ITEM1", link_url="https://example.org/data")
+            is link
+        )
+
+    def test_a_trashed_web_link_does_not_match(self):
+        zot = FakeZotero()
+        zot._children["ITEM1"] = [
+            {"key": "LINK1", "data": {"linkMode": "linked_url", "url": "https://example.org/data",
+                                      "deleted": 1}}
+        ]
+        assert (
+            _helpers._find_child_attachment(zot, "ITEM1", link_url="https://example.org/data")
             is None
         )
 
@@ -715,6 +740,281 @@ class TestAttachFileLinked:
             item_key="ITEM1", file_path="/tmp/a.pdf", link_mode="symlink", ctx=dummy_ctx
         )
         assert "link_mode must be" in result
+
+
+# ---------------------------------------------------------------------------
+# attach_link: a web link (records the address, fetches nothing). Reached from
+# `zotero-cli attach --url URL --link`; zotero_attach_file does not offer it.
+# ---------------------------------------------------------------------------
+
+
+def _forbid_fetching(monkeypatch):
+    """Fail the test if the URL is requested: a web link is only recorded."""
+
+    def fetched(pdf_url, ctx):
+        raise AssertionError(f"a web link must not be fetched: {pdf_url}")
+
+    monkeypatch.setattr("zotero_mcp.tools._helpers._guarded_pdf_get", fetched)
+
+
+class TestAttachWebLink:
+    def test_creates_a_linked_url_child_and_returns_its_key(self, monkeypatch, dummy_ctx):
+        fake = FakeZoteroForAttach()
+        _patch_write_client(monkeypatch, fake)
+        _forbid_fetching(monkeypatch)
+
+        result = write.attach_link(
+            item_key="ITEM1", url="https://example.org/dataset/42", ctx=dummy_ctx
+        )
+
+        assert fake.attachments == []  # nothing uploaded
+        (created,) = fake.created
+        assert created["itemType"] == "attachment"
+        assert created["linkMode"] == "linked_url"
+        assert created["url"] == "https://example.org/dataset/42"
+        assert created["title"] == "https://example.org/dataset/42"  # the default
+        assert created["parentItem"] == "ITEM1"
+        assert "Web link attached" in result
+        assert "KEY0000" in result
+
+    def test_title_is_used_as_given(self, monkeypatch, dummy_ctx):
+        fake = FakeZoteroForAttach()
+        _patch_write_client(monkeypatch, fake)
+
+        result = write.attach_link(
+            item_key="ITEM1",
+            url="https://example.org/dataset/42",
+            title="  Code/data repository  ",  # a title, not a file name: the slash stays
+            ctx=dummy_ctx,
+        )
+
+        (created,) = fake.created
+        assert created["title"] == "Code/data repository"
+        assert "Code/data repository" in result and "https://example.org/dataset/42" in result
+
+    def test_template_is_the_web_link_one_not_the_pdf_helpers(self, monkeypatch, dummy_ctx):
+        """The local API has no /items/new, so the template is the verbatim
+        linked_url one. Nothing says PDF: the target can be any page."""
+        fake = FakeLocalZotero()
+        _patch_write_client(monkeypatch, fake)
+
+        write.attach_link(item_key="ITEM1", url="https://example.org/video", ctx=dummy_ctx)
+
+        (created,) = fake.created
+        assert created["linkMode"] == "linked_url"
+        assert created["contentType"] == ""
+        assert created["title"] == "https://example.org/video"
+        assert "path" not in created and "filename" not in created
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://192.168.1.20/share/supplementary-video.mp4",  # a private network
+            "http://localhost:8080/notebook",
+            "https://example.org/login?next=/dataset",  # behind a sign-in, not a PDF
+            # Zotero's rule: any scheme it does not name is a link.
+            "zotero://select/library/items/ABCD2345",
+            "ftp://example.org/data.zip",
+            "onenote:https://example.org/notebooks/lab.one",
+            "obsidian://open?vault=notes&file=smith-2020",
+            "doi:10.1000/182",
+        ],
+    )
+    def test_a_url_of_any_other_scheme_is_linked_without_a_request(self, url, monkeypatch, dummy_ctx):
+        fake = FakeZoteroForAttach()
+        _patch_write_client(monkeypatch, fake)
+        _forbid_fetching(monkeypatch)
+
+        result = write.attach_link(item_key="ITEM1", url=url, ctx=dummy_ctx)
+
+        assert not result.startswith("Error")
+        assert [c["url"] for c in fake.created] == [url]
+
+    def test_scheme_is_matched_in_any_case_and_stored_in_lower_case(self, monkeypatch, dummy_ctx):
+        # Zotero's own check takes a lower-case scheme only; the rest is kept as typed.
+        fake = FakeZoteroForAttach()
+        fake._children["ITEM2"] = [
+            {"key": "LINK0001", "data": {"linkMode": "linked_url", "url": "https://EXAMPLE.ORG/Data"}}
+        ]
+        _patch_write_client(monkeypatch, fake)
+
+        write.attach_link(item_key="ITEM1", url="HTTPS://EXAMPLE.ORG/Data", ctx=dummy_ctx)
+        again = write.attach_link(item_key="ITEM2", url="HTTPS://EXAMPLE.ORG/Data", ctx=dummy_ctx)
+
+        assert [c["url"] for c in fake.created] == ["https://EXAMPLE.ORG/Data"]
+        assert "already present" in again and "LINK0001" in again
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            "data:text/html,<p>hi</p>",
+            "chrome://settings",
+            "resource://gre/modules/",
+            "mailto:someone@example.org",
+        ],
+    )
+    def test_refuses_the_schemes_zotero_refuses(self, url, monkeypatch, dummy_ctx):
+        fake = FakeZoteroForAttach()
+        _patch_write_client(monkeypatch, fake)
+
+        result = write.attach_link(item_key="ITEM1", url=url, ctx=dummy_ctx)
+
+        assert result.startswith("Error: ") and "cannot be attached as a web link" in result
+        assert url.split(":")[0].lower() in result
+        assert fake.created == []
+
+    @pytest.mark.parametrize("url", ["file:///etc/passwd", "FILE:///C:/papers/smith-2020.pdf"])
+    def test_a_file_url_is_sent_to_the_linked_file_mode(self, url, monkeypatch, dummy_ctx):
+        fake = FakeZoteroForAttach()
+        _patch_write_client(monkeypatch, fake)
+
+        result = write.attach_link(item_key="ITEM1", url=url, ctx=dummy_ctx)
+
+        assert result.startswith("Error: ")
+        assert "--file PATH --link" in result
+        assert fake.created == []
+
+    @pytest.mark.parametrize(
+        "url,reason",
+        [
+            ("", "scheme"),
+            ("   ", "scheme"),
+            ("example.org/dataset", "scheme"),
+            ("//example.org/dataset", "scheme"),
+            ("C:\\papers\\smith-2020.pdf", "scheme"),  # one letter is a drive, as in Zotero
+            ("1ttp://example.org", "scheme"),
+            ("https://", "no host"),
+            ("http:///dataset", "no host"),
+            ("https://example.org/a b", "whitespace"),
+            ("zotero://select/library/items/ABCD2345 extra", "whitespace"),
+            ("https://example.org/a\nb", "whitespace"),
+        ],
+    )
+    def test_refuses_what_is_not_a_url(self, url, reason, monkeypatch, dummy_ctx):
+        fake = FakeZoteroForAttach()
+        _patch_write_client(monkeypatch, fake)
+
+        result = write.attach_link(item_key="ITEM1", url=url, ctx=dummy_ctx)
+
+        assert result.startswith("Error: ") and reason in result
+        assert fake.created == []
+
+    def test_repeat_does_not_add_a_second_link(self, monkeypatch, dummy_ctx):
+        fake = FakeZoteroForAttach()
+        fake._children["ITEM1"] = [
+            {
+                "key": "LINK0001",
+                "data": {
+                    "itemType": "attachment",
+                    "linkMode": "linked_url",
+                    "title": "Dataset",
+                    "url": "https://example.org/dataset/42",
+                },
+            }
+        ]
+        _patch_write_client(monkeypatch, fake)
+
+        result = write.attach_link(
+            item_key="ITEM1",
+            url=" https://example.org/dataset/42 ",
+            title="Another title",  # the same URL is the same link, whatever it is called
+            ctx=dummy_ctx,
+        )
+
+        assert fake.created == []
+        assert not result.startswith("Error")
+        assert "already present" in result and "LINK0001" in result
+        assert "Dataset" in result  # the title it keeps
+
+    def test_another_url_or_a_stored_copy_does_not_block(self, monkeypatch, dummy_ctx):
+        fake = FakeZoteroForAttach()
+        fake._children["ITEM1"] = [
+            {"key": "LINK0001", "data": {"linkMode": "linked_url",
+                                         "url": "https://example.org/dataset/41"}},
+            # A PDF downloaded from the same address is a file, not a link to it.
+            {"key": "ATCH0009", "data": {"linkMode": "imported_url", "filename": "42.pdf",
+                                         "url": "https://example.org/dataset/42"}},
+            {"key": "LINK0002", "data": {"linkMode": "linked_url", "deleted": 1,
+                                         "url": "https://example.org/dataset/42"}},
+        ]
+        _patch_write_client(monkeypatch, fake)
+
+        result = write.attach_link(
+            item_key="ITEM1", url="https://example.org/dataset/42", ctx=dummy_ctx
+        )
+
+        assert len(fake.created) == 1
+        assert "Web link attached" in result
+
+    def test_available_when_local_paths_are_hidden(self, monkeypatch, dummy_ctx):
+        # The setting hides local paths; a web link holds none.
+        fake = FakeZoteroForAttach()
+        _patch_write_client(monkeypatch, fake)
+        monkeypatch.setenv(EXPOSE_LOCAL_PATHS_ENV_VAR, "false")
+
+        result = write.attach_link(
+            item_key="ITEM1", url="https://example.org/dataset/42", ctx=dummy_ctx
+        )
+
+        assert len(fake.created) == 1
+        assert "Web link attached" in result
+
+    def test_rejects_attachment_key_with_parent_hint(self, monkeypatch, dummy_ctx):
+        fake = FakeZoteroForAttach()
+        fake._items = [
+            {"key": "ATT1", "data": {"itemType": "attachment", "parentItem": "PARENT99"}}
+        ]
+        _patch_write_client(monkeypatch, fake)
+
+        result = write.attach_link(
+            item_key="ATT1", url="https://example.org/dataset/42", ctx=dummy_ctx
+        )
+
+        assert "itemType 'attachment'" in result and "PARENT99" in result
+        assert fake.created == []
+
+    def test_item_not_found(self, monkeypatch, dummy_ctx):
+        class NotFound(FakeZoteroForAttach):
+            def item(self, item_key, **kwargs):
+                raise RuntimeError("404")
+
+        fake = NotFound()
+        _patch_write_client(monkeypatch, fake)
+
+        result = write.attach_link(
+            item_key="NOPE", url="https://example.org/dataset/42", ctx=dummy_ctx
+        )
+
+        assert result.startswith("Error") and "not found" in result
+        assert fake.created == []
+
+    def test_a_refused_create_is_an_error_not_a_key(self, monkeypatch, dummy_ctx):
+        class Refuses(FakeZoteroForAttach):
+            def create_items(self, items, **kwargs):
+                return {"success": {}, "successful": {}, "failed": {"0": {"code": 400}}}
+
+        _patch_write_client(monkeypatch, Refuses())
+
+        result = write.attach_link(
+            item_key="ITEM1", url="https://example.org/dataset/42", ctx=dummy_ctx
+        )
+
+        assert result.startswith("Error")
+        assert "Web link attached" not in result
+
+    def test_local_only_mode_message(self, monkeypatch, dummy_ctx):
+        def raise_local(ctx):
+            raise ValueError("Cannot perform write operations in local-only mode.")
+
+        monkeypatch.setattr("zotero_mcp.tools._helpers._get_write_client", raise_local)
+
+        result = write.attach_link(
+            item_key="ITEM1", url="https://example.org/dataset/42", ctx=dummy_ctx
+        )
+
+        assert "local-only mode" in result
 
 
 # ---------------------------------------------------------------------------

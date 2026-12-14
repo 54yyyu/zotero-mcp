@@ -5224,6 +5224,144 @@ def _attach_linked_file(write_zot, item_key, display_name, file_path, ctx):
     )
 
 
+def _attachment_parent_error(write_zot, item_key):
+    """Why ``item_key`` cannot take a child attachment, or None when it can."""
+    try:
+        item = write_zot.item(item_key)
+    except Exception as e:
+        return f"Error: Item '{item_key}' not found ({e})."
+    item_data = item.get("data", {}) or {}
+    item_type = item_data.get("itemType")
+    if item_type in ("attachment", "note", "annotation"):
+        parent = item_data.get("parentItem")
+        hint = f" Use its parent item key '{parent}' instead." if parent else ""
+        return (
+            f"Error: '{item_key}' has itemType '{item_type}', not a "
+            f"regular item — attachments must go on the parent item.{hint}"
+        )
+    return None
+
+
+# Zotero's own "Attach Web Link" (Zotero.Attachments.linkFromURL) takes any URL
+# that starts with a scheme of two or more characters, so that a Windows drive
+# letter is not read as one, except the schemes below.
+_LINK_SCHEME_RE = re.compile(r"^([a-z][a-z0-9+.-]+):", re.IGNORECASE)
+_LINK_REFUSED_SCHEMES = frozenset({"javascript", "data", "chrome", "resource", "mailto"})
+
+
+def _checked_link_url(url: str) -> str:
+    """``url`` as a web link will store it, or ValueError.
+
+    The rule is Zotero's (see above), so ``zotero://``, ``ftp:`` or
+    ``onenote:`` links are as valid as ``https://`` ones. Four things differ:
+
+    * the scheme is matched in any case and stored in lower case, the only
+      form Zotero's own check accepts (schemes are case-insensitive);
+    * ``file:`` is refused: a local file has a link mode of its own;
+    * ``http`` and ``https`` need a host, without which nothing can open;
+    * whitespace inside the URL is refused, since a URL cannot hold any
+      and it usually means two arguments ran together. Whitespace around it
+      is dropped.
+    """
+    url = (url or "").strip()
+    match = _LINK_SCHEME_RE.match(url)
+    if not match:
+        raise ValueError("url must start with a scheme, such as https://.")
+    scheme = match.group(1).lower()
+    if scheme == "file":
+        raise ValueError(
+            "a file: URL is not a web link. To link a local file, use "
+            "--file PATH --link."
+        )
+    if scheme in _LINK_REFUSED_SCHEMES:
+        raise ValueError(f"'{scheme}:' URLs cannot be attached as a web link.")
+    if re.search(r"\s", url):
+        raise ValueError("url contains whitespace. Write a space as %20.")
+    url = scheme + url[len(scheme):]
+    if scheme in ("http", "https"):
+        try:
+            host = urlparse(url).hostname
+        except ValueError:
+            host = None
+        if not host:
+            raise ValueError(f"url has no host: {url}")
+    return url
+
+
+@with_zotero_api_lock
+def attach_link(
+    item_key: str,
+    url: str,
+    title: str | None = None,
+    *,
+    ctx: Context,
+) -> str:
+    """Attach ``url`` to an EXISTING regular item as a web link.
+
+    Mirrors Zotero's "Attach Web Link": a child attachment with
+    linkMode='linked_url' that records the address under ``title`` (the URL
+    itself when none is given). Nothing is requested, so the target may be
+    anything that opens: a page that is not a PDF, one behind a sign-in, a
+    host on a private network, a link into another application. That is why
+    there is no SSRF guard here and why hiding local paths does not disable
+    it. ``_checked_link_url`` says which URLs are taken.
+
+    Idempotent: an item that already has a web link to exactly this URL keeps
+    it, whatever its title, and nothing is added. A link in the trash does not
+    count, and neither does a file stored from the same address.
+
+    Called by ``zotero-cli attach --url URL --link``. It is not an MCP tool.
+    """
+    try:
+        _read_zot, write_zot = _helpers._get_write_client(ctx)
+    except ValueError as e:
+        return str(e)
+
+    try:
+        try:
+            url = _checked_link_url(url)
+        except ValueError as e:
+            return f"Error: {e}"
+
+        parent_error = _attachment_parent_error(write_zot, item_key)
+        if parent_error:
+            return parent_error
+
+        title = (title or "").strip()
+        existing = _helpers._find_child_attachment(write_zot, item_key, link_url=url)
+        if existing is not None:
+            data = existing.get("data", {}) or {}
+            existing_key = existing.get("key") or data.get("key")
+            key_note = f" (key `{existing_key}`)" if existing_key else ""
+            existing_title = data.get("title") or ""
+            # Say which title stays when the caller asked for another one.
+            title_note = (
+                f" It keeps its title '{existing_title}'."
+                if title and existing_title and existing_title != title
+                else ""
+            )
+            return (
+                f"Web link already present on `{item_key}`: {url}{key_note} — "
+                f"not added again.{title_note}"
+            )
+
+        ctx.info(f"Attaching web link to {item_key}: {url}")
+        template = _helpers.item_template_for(write_zot, "attachment", "linked_url")
+        template["url"] = url
+        template["title"] = title or url
+        template["parentItem"] = item_key
+        result = write_zot.create_items([template])
+        if not (isinstance(result, dict) and result.get("success")):
+            return f"Error: failed to create web link: {result}"
+        key = next(iter(result["success"].values()))
+        named = f"{title} ({url})" if title else url
+        return f"Web link attached to `{item_key}`: {named} (key `{key}`) — nothing downloaded."
+
+    except Exception as e:
+        ctx.error(f"Error attaching web link: {e}")
+        return f"Error attaching web link: {e}"
+
+
 @mcp.tool(
     name="zotero_attach_file",
     description=(
@@ -5269,19 +5407,9 @@ def attach_file(
             return "Error: link_mode='linked' needs file_path, not url."
 
         # Validate the parent item before touching any file.
-        try:
-            item = write_zot.item(item_key)
-        except Exception as e:
-            return f"Error: Item '{item_key}' not found ({e})."
-        item_data = item.get("data", {}) or {}
-        item_type = item_data.get("itemType")
-        if item_type in ("attachment", "note", "annotation"):
-            parent = item_data.get("parentItem")
-            hint = f" Use its parent item key '{parent}' instead." if parent else ""
-            return (
-                f"Error: '{item_key}' has itemType '{item_type}', not a "
-                f"regular item — attachments must go on the parent item.{hint}"
-            )
+        parent_error = _attachment_parent_error(write_zot, item_key)
+        if parent_error:
+            return parent_error
 
         if filename:
             # Strip any path components from a caller-supplied name.

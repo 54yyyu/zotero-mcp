@@ -660,20 +660,33 @@ class TestCmdAdd:
 
 
 class TestCmdAttach:
-    """`attach --link` reaches attach_file(link_mode="linked"); without it the
-    upload default is untouched. Autospec means a kwarg the tool lacks fails here."""
+    """`attach --link` reaches attach_file(link_mode="linked"), or attach_link
+    when the source is a URL; without it the upload default is untouched.
+    Autospec means a kwarg the tool lacks fails here."""
 
-    def _run(self, argv):
+    def _write_mock(self, argv):
         mock_write = MagicMock()
         mock_write.attach_file = create_autospec(
             write_tools.attach_file, return_value="ok")
+        mock_write.attach_link = create_autospec(
+            write_tools.attach_link, return_value="ok")
         args = build_parser().parse_args(["attach", *argv])
         with patch("zotero_mcp.cli_standalone.setup_zotero_environment"):
             with patch("zotero_mcp.cli_standalone._import_tools",
                        return_value=(MagicMock(), MagicMock(), MagicMock(),
                                      mock_write, MagicMock())):
                 cmd_attach(args)
+        return mock_write
+
+    def _run(self, argv):
+        mock_write = self._write_mock(argv)
+        mock_write.attach_link.assert_not_called()
         return mock_write.attach_file.call_args.kwargs
+
+    def _run_link(self, argv):
+        mock_write = self._write_mock(argv)
+        mock_write.attach_file.assert_not_called()
+        return mock_write.attach_link.call_args.kwargs
 
     def test_default_still_uploads(self):
         kwargs = self._run(["ABCD2345", "--file", "/tmp/paper.pdf"])
@@ -696,3 +709,66 @@ class TestCmdAttach:
         parser = build_parser()
         assert parser.parse_args(["attach", "ABCD2345", "--file", "x.pdf"]).link is False
         assert parser.parse_args(["attach", "ABCD2345", "--file", "x.pdf", "--link"]).link is True
+
+    def test_url_alone_still_downloads_a_copy(self):
+        kwargs = self._run(["ABCD2345", "--url", "https://example.org/paper.pdf",
+                            "--filename", "smith-2020.pdf"])
+        assert kwargs["link_mode"] == "import"
+        assert kwargs["url"] == "https://example.org/paper.pdf"
+        assert kwargs["file_path"] is None
+        assert kwargs["filename"] == "smith-2020.pdf"
+
+    def test_url_with_link_attaches_a_web_link(self):
+        kwargs = self._run_link(["ABCD2345", "--url", "https://example.org/dataset/42", "--link"])
+        assert kwargs["item_key"] == "ABCD2345"
+        assert kwargs["url"] == "https://example.org/dataset/42"
+        assert kwargs["title"] is None  # attach_link's default: the URL
+
+    def test_url_of_another_scheme_reaches_attach_link_as_typed(self):
+        # Which schemes make a link is attach_link's rule, not the parser's.
+        kwargs = self._run_link(["ABCD2345", "--url", "zotero://select/library/items/WXYZ2345", "--link"])
+        assert kwargs["url"] == "zotero://select/library/items/WXYZ2345"
+
+    def test_title_names_the_web_link(self):
+        kwargs = self._run_link(["ABCD2345", "--url", "https://example.org/dataset/42", "--link",
+                                 "--title", "Dataset landing page"])
+        assert kwargs["title"] == "Dataset landing page"
+
+    @pytest.mark.parametrize("argv,flag", [
+        # A title belongs to a web link: a stored or linked file is named with --filename.
+        (["--file", "/tmp/paper.pdf", "--title", "Smith 2020"], "--title"),
+        (["--file", "/tmp/paper.pdf", "--link", "--title", "Smith 2020"], "--title"),
+        (["--url", "https://example.org/paper.pdf", "--title", "Smith 2020"], "--title"),
+        # A web link stores no file to name.
+        (["--url", "https://example.org/dataset/42", "--link", "--filename", "data"], "--filename"),
+    ])
+    def test_naming_flag_for_the_other_kind_is_a_usage_error(self, argv, flag, capsys):
+        with pytest.raises(SystemExit) as exc:
+            self._write_mock(["ABCD2345", *argv])
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert err.startswith("Error: ") and flag in err
+
+    def test_usage_error_writes_nothing(self):
+        mock_write = MagicMock()
+        args = build_parser().parse_args(
+            ["attach", "ABCD2345", "--file", "/tmp/paper.pdf", "--title", "Smith 2020"])
+        with patch("zotero_mcp.cli_standalone.setup_zotero_environment"):
+            with patch("zotero_mcp.cli_standalone._import_tools",
+                       return_value=(MagicMock(), MagicMock(), MagicMock(),
+                                     mock_write, MagicMock())):
+                with pytest.raises(SystemExit):
+                    cmd_attach(args)
+        mock_write.attach_file.assert_not_called()
+        mock_write.attach_link.assert_not_called()
+
+    def test_help_says_what_each_combination_does(self, capsys):
+        with pytest.raises(SystemExit) as exc:
+            build_parser().parse_args(["attach", "--help"])
+        assert exc.value.code == 0
+        text = " ".join(capsys.readouterr().out.split())
+        assert "URL to attach as a link" not in text  # --url alone downloads a PDF
+        assert "PDF to download" in text
+        assert "web link" in text and "zotero://" in text
+        assert "--title" in text
+        assert "Add Link to File" in text and "Attach Web Link" in text
