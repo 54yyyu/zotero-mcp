@@ -36,7 +36,7 @@ Optional extras: `[pdf]` for page layout, page images, outlines and EPUB annotat
 | Mode | What the user must do | Reads | Writes |
 |---|---|---|---|
 | Local | Set `ZOTERO_LOCAL=true` and make `zotero.sqlite` available to the CLI. For local API reads, start Zotero and enable *Settings → Advanced → Allow other applications on this computer to communicate with Zotero*. | ✓ | ✗ |
-| Local + write (Zotero 10+) | With Zotero running and its local API enabled, run `zotero-mcp authorize-local` once and click **Always Allow** in the dialog Zotero shows. | ✓ | ✓ to the running Zotero |
+| Local + write (Zotero 10+) | With Zotero running and its local API enabled, run `zotero-mcp authorize-local` once and click **Always Allow** in the dialog Zotero shows. | ✓ | ✓ to the running Zotero; with `ZOTERO_API_KEY` and `ZOTERO_LIBRARY_ID` also set, via web API while Zotero is closed |
 | Hybrid (older Zotero) | Local, plus `ZOTERO_API_KEY` and `ZOTERO_LIBRARY_ID` | ✓ local | ✓ via web API |
 | Web | `ZOTERO_API_KEY`, `ZOTERO_LIBRARY_ID` (and `ZOTERO_LIBRARY_TYPE=group` for a group library) | ✓ | ✓ |
 

@@ -95,3 +95,52 @@ def test_create_note_html_passthrough_has_no_markdown_warning(monkeypatch):
 
     assert "Successfully created note" in result
     assert "Markdown" not in result
+
+
+
+def test_create_note_with_zotero_closed_goes_to_the_web_api(monkeypatch):
+    """The parent check asked the local API, which refuses the connection when
+    Zotero is closed, so the note failed as "No item found" before the web API
+    was tried. zotero.sqlite would not do either: an item just added through
+    the web API reaches it only when Zotero syncs."""
+    import pytest
+
+    from zotero_mcp import client as _client
+
+    web = FakeZotero()
+    monkeypatch.setenv("ZOTERO_LOCAL", "true")
+    monkeypatch.setenv("ZOTERO_LOCAL_API_KEY", "k")
+    monkeypatch.setattr(_client, "local_server_listening", lambda timeout=None: False)
+    monkeypatch.setattr(_client, "get_web_zotero_client", lambda: web)
+    monkeypatch.setattr(_client, "get_zotero_client", lambda: pytest.fail("asked the local API"))
+
+    result = server.create_note(
+        item_key="ITEM0001",
+        note_title="",
+        note_text="Body",
+        tags=None,
+        ctx=DummyContext(),
+    )
+
+    assert "Successfully created note for \"Parent Item\"" in result
+    assert web.created[0]["parentItem"] == "ITEM0001"
+
+
+def test_create_note_with_a_local_key_checks_the_parent_through_the_local_api(monkeypatch):
+    """The store the note goes to, which is always current; a zotero.sqlite
+    snapshot can predate an item created a moment earlier."""
+    import pytest
+
+    from zotero_mcp import client as _client
+
+    local = FakeZotero()
+    monkeypatch.setenv("ZOTERO_LOCAL", "true")
+    monkeypatch.setattr(_client, "get_local_write_client", lambda: local)
+    monkeypatch.setattr(_client, "get_zotero_client", lambda: pytest.fail("built a second client"))
+
+    result = server.create_note(
+        item_key="ITEM0001", note_title="", note_text="Body", tags=None, ctx=DummyContext()
+    )
+
+    assert "Successfully created note for \"Parent Item\"" in result
+    assert local.created[0]["parentItem"] == "ITEM0001"

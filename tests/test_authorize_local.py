@@ -237,6 +237,18 @@ class TestCapabilitiesTool:
         assert "**Mode:** hybrid" in result
         assert "zotero_authorize_local_writes" in result
 
+    def test_says_zotero_is_closed_rather_than_too_old(self, local_mode, monkeypatch):
+        _server_supports_local_writes()
+        monkeypatch.setattr(_client, "local_server_listening", lambda timeout=None: False)
+        monkeypatch.setenv("ZOTERO_LOCAL_API_KEY", "k")
+        monkeypatch.setenv("ZOTERO_API_KEY", "webkey")
+        monkeypatch.setenv("ZOTERO_LIBRARY_ID", "123")
+        result = server.write_capabilities(ctx=DummyContext())
+        assert "**Mode:** hybrid" in result
+        assert "Zotero running: no" in result
+        assert "Zotero 10" not in result
+        assert "zotero_authorize_local_writes" not in result
+
     def test_never_leaks_the_key(self, local_mode):
         _client.store_local_write_credentials("super-secret", "srv-1", remember=True)
         assert "super-secret" not in server.write_capabilities(ctx=DummyContext())

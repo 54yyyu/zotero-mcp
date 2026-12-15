@@ -339,3 +339,30 @@ class TestWriteCapabilities:
     def test_reports_single_use_keys(self, local_mode):
         _client.store_local_write_credentials("k", "srv", remember=False)
         assert _client.get_write_capabilities()["local_key_remember"] is False
+
+
+class TestWriteCapabilitiesWithZoteroClosed:
+    """The report follows resolve_write_client, which sends writes to the web
+    API while nothing listens on 127.0.0.1:23119."""
+
+    @pytest.fixture(autouse=True)
+    def zotero_closed(self, local_mode, monkeypatch):
+        monkeypatch.setattr(_client, "local_server_listening", lambda timeout=None: False)
+        monkeypatch.setenv("ZOTERO_LOCAL_API_KEY", "k")
+
+    def test_hybrid_when_web_credentials_can_take_the_write(self, monkeypatch):
+        monkeypatch.setenv("ZOTERO_API_KEY", "webkey")
+        monkeypatch.setenv("ZOTERO_LIBRARY_ID", "123")
+        caps = _client.get_write_capabilities()
+        assert (caps["mode"], caps["zotero_running"]) == ("hybrid", False)
+
+    def test_local_when_nothing_else_can_write(self):
+        assert _client.get_write_capabilities()["mode"] == "local"
+
+    def test_no_connection_without_the_probe(self, monkeypatch):
+        """probe=False runs while an error is being formatted."""
+        def _connect(timeout=None):
+            raise AssertionError("connected")
+
+        monkeypatch.setattr(_client, "local_server_listening", _connect)
+        assert _client.get_write_capabilities(probe=False)["zotero_running"] is None

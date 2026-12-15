@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -288,6 +289,9 @@ def _pyzotero_httpx() -> ModuleType:
 # time out about five seconds into a modal dialog nobody could answer that fast.
 _LOCAL_READ_TIMEOUT = 30.0
 _LOCAL_WRITE_TIMEOUT = 120.0
+# A loopback connect is answered at once either way on Linux and macOS;
+# Windows retries a refused one for about two seconds, so this caps that wait.
+_LOCAL_LISTEN_TIMEOUT = 1.0
 # Kept under FastMCP's ~60s client timeout so the MCP tool reports a real
 # outcome instead of the transport dying first.
 _LOCAL_AUTHORIZE_TIMEOUT = 55.0
@@ -622,6 +626,23 @@ def local_server_unreachable() -> bool:
     return _local_probe_cache.get("reachable") is False
 
 
+def local_server_listening(timeout: float = _LOCAL_LISTEN_TIMEOUT) -> bool:
+    """Whether anything accepts a connection on 127.0.0.1:23119 right now.
+
+    The write path asks this before every write, so it is never cached:
+    Zotero can be quit or started at any point in a long session, and the
+    probe above keeps a positive answer for good. It is a bare TCP connect
+    rather than the probe's GET /api/ because the kernel completes the
+    handshake while Zotero's main thread is busy, so a slow Zotero is not
+    mistaken for a closed one, and a closed one is refused at once.
+    """
+    try:
+        with socket.create_connection(("127.0.0.1", 23119), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def get_local_write_credentials() -> tuple[str | None, str | None, str | None]:
     """Return (api_key, server_id, source) for local writes.
 
@@ -815,10 +836,13 @@ def get_write_capabilities(probe: bool = True) -> dict[str, Any]:
     key, server_id, source = get_local_write_credentials()
     has_web = bool(os.getenv("ZOTERO_LIBRARY_ID") and os.getenv("ZOTERO_API_KEY"))
     probed_id = probe_local_server_id() if (probe and local_mode) else None
+    # None when not asked: probe=False promises no network.
+    zotero_running = local_server_listening() if (probe and local_mode) else None
 
+    # The same order as tools._helpers.resolve_write_client, which owns it.
     if not local_mode:
         mode = "web" if has_web else "none"
-    elif key and _local_write_enabled():
+    elif key and _local_write_enabled() and (zotero_running is not False or not has_web):
         mode = "local"
     elif has_web:
         mode = "hybrid"
@@ -830,6 +854,7 @@ def get_write_capabilities(probe: bool = True) -> dict[str, Any]:
         "local_mode": local_mode,
         "local_write_enabled": _local_write_enabled(),
         "server_supports_local_writes": bool(probed_id),
+        "zotero_running": zotero_running,
         "server_id": probed_id or server_id,
         "has_local_key": bool(key),
         "local_key_source": source,
