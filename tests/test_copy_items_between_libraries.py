@@ -777,7 +777,7 @@ class TestCopiedFileGoesToWebDAVFirst:
     @pytest.mark.parametrize("target_fixture", ["fake_zot", "fake_local_zot"])
     def test_copy_preserves_download_metadata(self, request, target_fixture, dummy_ctx):
         target = request.getfixturevalue(target_fixture)
-        url = "https://example.org/files/1?format=pdf"
+        url = "https://example.org/files/1?format=pdf&topic=token#page=2"
         child = self._child(
             title="Supplementary Information", linkMode="imported_url", url=url,
             relations={"dc:relation": ["http://zotero.org/groups/1/items/OTHER001"]},
@@ -808,6 +808,11 @@ class TestCopiedFileGoesToWebDAVFirst:
     @pytest.mark.parametrize("url", [
         "https://example.org/paper.pdf?X-Amz-Signature=secret",
         "https://example.org/paper.pdf?sv=1&sig=secret",
+        "https://example.org/paper.pdf?token=secret",
+        "https://example.org/paper.pdf?format=pdf&access_token=secret",
+        "https://example.org/paper.pdf?Access%5FToken=secret",
+        "https://example.org/paper.pdf#token=secret",
+        "https://example.org/paper.pdf#state=1&access_token=secret",
         "https://user:secret@example.org/paper.pdf",
         "file:///private/paper.pdf",
         "https://[bad-host",
@@ -825,13 +830,17 @@ class TestCopiedFileGoesToWebDAVFirst:
         assert "url" not in item
         assert child["data"].get("url") == url
 
-    def test_withheld_url_is_not_copied_as_the_title(self, fake_zot, dummy_ctx):
-        url = "https://example.org/paper.pdf?X-Amz-Signature=secret"
+    @pytest.mark.parametrize("url", [
+        "https://example.org/paper.pdf?X-Amz-Signature=secret",
+        "https://example.org/paper.pdf?access_token=secret",
+    ])
+    def test_withheld_url_is_not_copied_as_the_title(self, fake_local_zot, dummy_ctx, url):
         child = self._child(linkMode="imported_url", title=url, url=url)
-        _, reason = _copy_attachment(child, fake_zot, "PARENT01", [], (None, None), dummy_ctx)
+        _, reason = _copy_attachment(child, fake_local_zot, "PARENT01", [], (None, None), dummy_ctx)
         assert reason is None
-        [(pairs, _)] = fake_zot.attached
-        assert pairs[0][0] == "paper.pdf"
+        [([item], _)] = fake_local_zot.uploaded
+        assert item["title"] == "paper.pdf"
+        assert "url" not in item
 
     def test_retry_preserves_title_and_source_url(self, fake_local_zot, dummy_ctx, monkeypatch):
         url = "https://example.org/supplement.pdf"

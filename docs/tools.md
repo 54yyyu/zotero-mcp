@@ -165,12 +165,14 @@ direct bibliographic entries and their child notes. Set `copy_attachments=false`
 to omit child attachments. The collection hierarchy and standalone notes or
 attachments are outside this copy operation.
 
-Stored files keep their display titles. For `imported_url` attachments the copy
-keeps the HTTP or HTTPS source URL and link mode, using the stored file without
-fetching the URL again. A missing or non-web URL, embedded user information or
-recognized signing parameters make the copy an `imported_file` without a URL.
-This keeps recognized download credentials out of the destination library.
-An empty title or one equal to the omitted URL defaults to the filename.
+For `imported_url` attachments the copy keeps the HTTP or HTTPS source URL and
+link mode, using the stored file without fetching the URL again.
+Missing or non-web URLs, embedded user information and recognized signing
+parameters cause the copy to use `imported_file` without a URL.
+The same applies to `token` and `access_token` parameters in the query or fragment.
+Other private URLs may still reach members of the destination library.
+Stored files keep their display titles unless the title is empty or matches an
+omitted URL, in which case the filename becomes the title.
 
 Matching uses DOI, ISBN or URL. Set `if_exists="file"` to add an item that
 already has a match in the group to the destination collection instead of

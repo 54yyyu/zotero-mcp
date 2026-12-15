@@ -14,7 +14,7 @@ import tempfile
 import time as _time
 import xml.etree.ElementTree as ET
 from typing import Literal, NamedTuple
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import parse_qsl, unquote, urljoin, urlparse
 
 import requests
 from pyzotero.zotero_errors import TooManyRequestsError, TooManyRetriesError
@@ -6907,11 +6907,16 @@ def _copy_source_url(data: dict) -> str | None:
         return None
     try:
         parsed = urlparse(url)
-        if parsed.scheme in ("http", "https") and parsed.hostname and parsed.username is None:
-            return url
+        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+            return None
     except ValueError:
-        pass
-    return None
+        return None
+    # A copy can reach other readers. Check token parameters in both parts
+    # because the entire URL, including the fragment, is stored as metadata.
+    for part in (parsed.query, parsed.fragment):
+        if any(name.casefold() in {"token", "access_token"} for name, _ in parse_qsl(part, keep_blank_values=True)):
+            return None
+    return url
 
 
 def _copy_attachment(child, target_zot, target_key, tags, file_clients, ctx) -> tuple[str, str | None]:
