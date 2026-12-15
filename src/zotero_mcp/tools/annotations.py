@@ -1259,11 +1259,20 @@ def create_note(
         ctx.info(f"Creating note for item {item_key}")
         # Normalize tags (LLMs often pass JSON strings instead of lists)
         tags = _helpers._normalize_str_list_input(tags, "tags") if tags is not None else []
-        zot = _client.get_zotero_client()
-
-        # First verify the parent item exists
         try:
-            parent = zot.item(item_key)
+            read_zot, write_zot, _mode = _helpers.resolve_write_client(
+                op_description="creating notes"
+            )
+            err = None
+        except ValueError as e:
+            read_zot, write_zot, err = _client.get_zotero_client(), None, f"Error: {e}"
+
+        # First verify the parent item exists, through the client the write's
+        # own reads use. With Zotero closed that is the web API, which already
+        # has an item added there a moment ago; zotero.sqlite has it only once
+        # Zotero has synced, and the local API would refuse the connection.
+        try:
+            parent = read_zot.item(item_key)
             parent_title = parent["data"].get("title", "Untitled Item")
         except Exception:
             return f"Error: No item found with key: {item_key}"
@@ -1289,7 +1298,6 @@ def create_note(
             "tags": [{"tag": tag} for tag in (tags or [])]
         }
 
-        write_zot, err = _get_note_write_client("creating notes")
         if err:
             # Nothing can write through the API. On a Zotero build without the
             # local write endpoints and without web credentials, the connector
