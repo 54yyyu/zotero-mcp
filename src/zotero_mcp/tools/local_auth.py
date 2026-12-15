@@ -147,10 +147,13 @@ def write_capabilities(*, ctx: Context) -> str:
 
     if caps["local_mode"]:
         supported = caps["server_supports_local_writes"]
-        lines.append(
-            f"- Running Zotero supports local writes: "
-            f"{'yes' if supported else 'no (needs Zotero 10 or newer)'}"
-        )
+        if caps["zotero_running"] is False:
+            lines.append("- Zotero running: no (nothing listening on 127.0.0.1:23119)")
+        else:
+            lines.append(
+                f"- Running Zotero supports local writes: "
+                f"{'yes' if supported else 'no (needs Zotero 10 or newer)'}"
+            )
         if caps["has_local_key"]:
             remember = caps["local_key_remember"]
             validity = {
@@ -183,6 +186,13 @@ def write_capabilities(*, ctx: Context) -> str:
                 "- Set ZOTERO_API_KEY and ZOTERO_LIBRARY_ID for web API writes "
                 "(this Zotero has no local write API)."
             )
+    elif (caps["mode"] == "hybrid" and caps["zotero_running"] is False
+          and caps["has_local_key"] and caps["local_write_enabled"]):
+        lines += [
+            "",
+            "Zotero is closed, so writes go through the web API. Once it is "
+            "running again they go to it directly, with the key held.",
+        ]
     elif caps["mode"] == "hybrid" and caps["server_supports_local_writes"]:
         lines += [
             "",
