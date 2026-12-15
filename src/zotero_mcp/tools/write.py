@@ -6913,10 +6913,24 @@ def _copy_source_url(data: dict) -> str | None:
         return None
     # A copy can reach other readers. Check token parameters in both parts
     # because the entire URL, including the fragment, is stored as metadata.
-    for part in (parsed.query, parsed.fragment):
-        if any(name.casefold() in {"token", "access_token"} for name, _ in parse_qsl(part, keep_blank_values=True)):
+    # A hash route ("#/download?token=...") keeps its parameters after a "?"
+    # in the fragment, and some servers also separate parameters with ";".
+    for part in (parsed.query, parsed.fragment, parsed.fragment.partition("?")[2]):
+        pairs = parse_qsl(part.replace(";", "&"), keep_blank_values=True)
+        if any(name.casefold() in {"token", "access_token"} for name, _ in pairs):
             return None
     return url
+
+
+_URL_IN_TEXT_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+
+
+def _mentions_withheld_url(text: str) -> bool:
+    """True when *text* contains a URL that ``_copy_source_url`` would not copy."""
+    return any(
+        _copy_source_url({"itemType": "attachment", "linkMode": "imported_url", "url": url}) is None
+        for url in _URL_IN_TEXT_RE.findall(text)
+    )
 
 
 def _copy_attachment(child, target_zot, target_key, tags, file_clients, ctx) -> tuple[str, str | None]:
@@ -6937,9 +6951,13 @@ def _copy_attachment(child, target_zot, target_key, tags, file_clients, ctx) -> 
 
     filename = data.get("filename") or f"{child_key}.pdf"
     source_url = _copy_source_url(data)
-    # Some attachments use the download address itself as their title.
-    # Don't reintroduce a withheld URL through the title.
-    if not data.get("title") or (not source_url and title == data.get("url")):
+    # Some attachments use the download address itself as their title, or
+    # mention one in it. Don't reintroduce a withheld URL through the title.
+    if (
+        not data.get("title")
+        or (not source_url and title == data.get("url"))
+        or _mentions_withheld_url(title)
+    ):
         title = filename
     local_client, web_client = file_clients
     try:

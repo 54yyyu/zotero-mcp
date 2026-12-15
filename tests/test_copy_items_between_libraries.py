@@ -813,6 +813,9 @@ class TestCopiedFileGoesToWebDAVFirst:
         "https://example.org/paper.pdf?Access%5FToken=secret",
         "https://example.org/paper.pdf#token=secret",
         "https://example.org/paper.pdf#state=1&access_token=secret",
+        "https://app.example.org/#/download?token=secret",
+        "https://example.org/paper.pdf#!/view?access_token=secret",
+        "https://example.org/paper.pdf?format=pdf;token=secret",
         "https://user:secret@example.org/paper.pdf",
         "file:///private/paper.pdf",
         "https://[bad-host",
@@ -841,6 +844,20 @@ class TestCopiedFileGoesToWebDAVFirst:
         [([item], _)] = fake_local_zot.uploaded
         assert item["title"] == "paper.pdf"
         assert "url" not in item
+
+    @pytest.mark.parametrize("title, expected", [
+        ("Downloaded from https://example.org/paper.pdf?X-Amz-Signature=secret", "paper.pdf"),
+        ("https://example.org/paper.pdf?token=secret ", "paper.pdf"),
+        ("(https://user:secret@example.org/paper.pdf)", "paper.pdf"),
+        ("Mirror: https://example.org/paper.pdf", "Mirror: https://example.org/paper.pdf"),
+    ])
+    def test_title_containing_a_withheld_url_falls_back_to_filename(
+        self, fake_zot, dummy_ctx, title, expected
+    ):
+        _, reason = _copy_attachment(self._child(title=title), fake_zot, "PARENT01", [], (None, None), dummy_ctx)
+        assert reason is None
+        [([(display_title, _path)], _parent)] = fake_zot.attached
+        assert display_title == expected
 
     def test_retry_preserves_title_and_source_url(self, fake_local_zot, dummy_ctx, monkeypatch):
         url = "https://example.org/supplement.pdf"
