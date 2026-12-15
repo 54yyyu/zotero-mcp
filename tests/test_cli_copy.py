@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 from conftest import FakeZotero
+from pyzotero.zotero_errors import TooManyRequestsError
 
 from zotero_mcp import cli_standalone
 from zotero_mcp import client as _client
@@ -131,6 +132,12 @@ _USAGE_ERRORS = [
     # both inputs
     (["--item-keys", "K1", "--source-collection", "SRCCOLL1",
       "--target-collection", "DSTCOLL1", *_TARGET], "not both"),
+    # An empty shell variable must not turn an item selection into a whole collection.
+    (["--item-keys", "", "--source-collection", "SRCCOLL1",
+      "--target-collection", "DSTCOLL1", *_TARGET], "not both"),
+    (["--item-keys", " , ", "--source-collection", "SRCCOLL1",
+      "--target-collection", "DSTCOLL1", *_TARGET], "not both"),
+    (["--item-keys", "K1", "--source-collection", "", *_TARGET], "not both"),
     # neither input
     (_TARGET, "--item-keys"),
     # --item-keys that names no key is the same as none
@@ -239,9 +246,9 @@ class TestThroughTheRealTool:
         return source_zot, target_zot
 
     @staticmethod
-    def _copy(*argv):
+    def _copy(*argv, keys="SRC00001"):
         args = build_parser().parse_args(
-            ["copy", "--item-keys", "SRC00001", "--source-library-id", "0",
+            ["copy", "--item-keys", keys, "--source-library-id", "0",
              "--target-library-id", "6069773", *argv])
         _CMD_MAP[args.command](args)
 
@@ -269,3 +276,70 @@ class TestThroughTheRealTool:
         assert exc.value.code == 1
         assert "Invalid target_collection_key" in capsys.readouterr().err
         assert target_zot.created == []
+
+    def test_all_missing_exits_nonzero_and_keeps_the_markdown_report(self, libraries, capsys):
+        expected = write_tools.copy_items_between_libraries(
+            item_keys=["MISSING1"], source_library_id="0", target_library_id="6069773", ctx=CLIContext(),
+        )
+        with pytest.raises(SystemExit) as exc:
+            self._copy(keys="MISSING1")
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == expected + "\n"
+        assert "MISSING1" in captured.err and "not found" in captured.err
+
+    def test_partial_failure_keeps_the_created_key_in_the_json_error(self, libraries, capsys):
+        _, target = libraries
+        with pytest.raises(SystemExit) as exc:
+            self._copy("--json", keys="SRC00001,MISSING1")
+        assert exc.value.code == 1
+        assert len(target.created) == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["ok"] is False and payload["error"]["code"] == "tool_error"
+        report = payload["error"]["message"]
+        assert "**Target Key:** `KEY0000`" in report
+        assert "MISSING1" in report and "not found" in report
+
+    def test_a_child_failure_preserves_the_parent_result(self, libraries, capsys):
+        source, target = libraries
+        source._children = {"SRC00001": [{
+            "key": "CHILD001", "data": {"itemType": "attachment", "linkMode": "linked_file",
+                                         "title": "Local file", "parentItem": "SRC00001"},
+        }]}
+        with pytest.raises(SystemExit) as exc:
+            self._copy("--json")
+        assert exc.value.code == 1
+        assert len(target.created) == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["ok"] is False
+        report = payload["error"]["message"]
+        assert "**Target Key:** `KEY0000`" in report and "linked_file" in report
+
+    def test_a_rate_limit_reports_the_unattempted_keys(self, libraries, monkeypatch, capsys):
+        _, target = libraries
+
+        def limited(items):
+            raise TooManyRequestsError("slow down")
+
+        monkeypatch.setattr(target, "create_items", limited)
+        with pytest.raises(SystemExit) as exc:
+            self._copy("--json", keys="SRC00001,NEXT0001")
+        assert exc.value.code == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["ok"] is False
+        report = payload["error"]["message"]
+        assert "Stopped early" in report and "Not attempted:** `NEXT0001`" in report
+
+    def test_skipping_a_match_is_success_even_with_error_text_in_the_title(
+        self, libraries, monkeypatch, capsys
+    ):
+        source, target = libraries
+        source._items[0]["data"]["title"] = "Error: Stopped early. **Not copied:** example"
+        monkeypatch.setattr(_helpers, "find_existing_items", lambda *a, **kw: [{"key": "MATCH001"}])
+        self._copy("--json")
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["ok"] is True
+        assert "**Status:** Skipped" in payload["data"]["text"]
+        assert "Error: Stopped early" in payload["data"]["text"]
+        assert target.created == []

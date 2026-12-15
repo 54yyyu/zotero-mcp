@@ -133,7 +133,7 @@ def _json_mode(args) -> bool:
     return bool(getattr(args, "json_out", False))
 
 
-def _out(args, command: str, *, data=None, text: str | None = None) -> None:
+def _out(args, command: str, *, data=None, text: str | None = None, failed: bool = False) -> None:
     """Emit one command's result in whichever shape the caller asked for.
 
     In markdown mode this is `print(text)` and nothing more. In JSON mode the
@@ -144,7 +144,7 @@ def _out(args, command: str, *, data=None, text: str | None = None) -> None:
     branch on `ok`, and never has to guess whether a field was extracted
     reliably.
     """
-    failed = data is None and text is not None and _reports_failure(text)
+    failed = failed or (data is None and text is not None and _reports_failure(text))
     _flush_errors(args, text if failed else None, text)
     if failed:
         # Most tools return their failures as prose rather than raising. Left
@@ -1334,11 +1334,11 @@ def cmd_copy(args):
     spare every request its schema. A command costs nothing until it is run,
     so the CLI always has it.
     """
-    item_keys = _split_csv(args.item_keys)
-    # The tool refuses each of these too, in its own parameter names and only
-    # once it is loaded. Here they are usage errors, named by flag.
-    if item_keys and args.source_collection:
+    # Check presence before splitting. An empty key list must never select
+    # the whole collection when both flags were supplied.
+    if args.item_keys is not None and args.source_collection is not None:
         _fail(args, "copy", "pass --item-keys or --source-collection, not both", "bad_args")
+    item_keys = _split_csv(args.item_keys)
     if not item_keys and not args.source_collection:
         _fail(args, "copy", "pass --item-keys KEY[,KEY...] or --source-collection KEY", "bad_args")
     if args.source_collection and not args.target_collection:
@@ -1350,7 +1350,7 @@ def cmd_copy(args):
 
     setup_zotero_environment()
     _s, _r, _a, write_mod, _c = _import_tools()
-    _out(args, "copy", text=write_mod.copy_items_between_libraries(
+    report = write_mod.copy_items_between_libraries(
         item_keys=item_keys,
         target_library_id=args.target_library_id, target_library_type=args.target_library_type,
         source_library_id=args.source_library_id, source_library_type=args.source_library_type,
@@ -1359,7 +1359,9 @@ def cmd_copy(args):
         source_collection_key=args.source_collection,
         target_collection_key=args.target_collection,
         ctx=_ctx(args),
-    ))
+    )
+    # Early refusals are plain strings. A batch report carries its outcome.
+    _out(args, "copy", text=report, failed=getattr(report, "failed", False))
 
 
 def cmd_outline(args):
