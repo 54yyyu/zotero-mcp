@@ -1905,6 +1905,10 @@ def _stream_pdf_download(resp, filepath: str, deadline: float = _PDF_DOWNLOAD_DE
             f.write(chunk)
 
 
+#: Characters a Windows file name cannot hold, and path separators.
+_UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
 def _url_resolves_to_public_host(url: str) -> bool:
     """Return ``True`` only if ``url`` is http(s) and its host resolves
     entirely to globally-routable IP addresses.
@@ -2002,7 +2006,10 @@ def _download_and_attach_pdf(write_zot, item_key, pdf_url, doi, ctx, expected_pa
             return None
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            filename = f"{doi.replace('/', '_')}.pdf"
+            # A DOI suffix may hold any printable character: SICI DOIs have
+            # < > :, which Windows refuses in a file name, and a backslash is
+            # a path separator there.
+            filename = f"{_UNSAFE_FILENAME_CHARS.sub('_', doi)}.pdf"
             filepath = os.path.join(tmpdir, filename)
             _stream_pdf_download(pdf_resp, filepath)
 
