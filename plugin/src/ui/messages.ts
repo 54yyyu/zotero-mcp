@@ -156,7 +156,10 @@ class AssistantView {
 
 function chipRow(chips: ChipSummary[], actions: MsgActions): HTMLElement {
   return h("div.ubub__chips", null, chips.map((c) =>
-    h("button.chip.chip--sm", { type: "button", title: c.text ? `${c.label}: ${c.text.slice(0, 300)}` : c.label, ...(c.kind === "image" ? { disabled: true } : { onclick: () => actions.open(c.ref) }) },
+    h(c.ref.libraryID ? "button.chip.chip--sm" : "span.chip.chip--sm", {
+      title: c.text ? `${c.label}: ${c.text.slice(0, 300)}` : c.label,
+      ...(c.ref.libraryID ? { type: "button", onclick: () => actions.open(c.ref) } : {}),
+    },
       h("span.chip__i", null, icon(CHIP_ICON[c.kind] ?? "item")), h("span.chip__t", null, c.label))));
 }
 
@@ -203,6 +206,7 @@ export class Feed {
     this.jump = h("button.jump", { type: "button", hidden: true, "aria-label": t("feed.jump"), title: t("feed.jumpTip"), onclick: () => this.toBottom(true) }, icon("down"));
     this.live = h("div.sr", { role: "status", "aria-live": "polite" });
     this.el = h("div.feedwrap", null, this.scroller, this.jump, this.live);
+    this.inner.addEventListener("contextmenu", (e) => this.selectionMenu(e));
     this.scroller.addEventListener("scroll", () => this.take(scrolled(this.follow, this.scroller)));
     // The scroll event comes a frame late, and a token rendered in that gap would snap a reader back down. Intent to read
     // upward (wheel up, PageUp, Home, arrow up, a finger dragging down) lets go of the bottom at once; only coming back
@@ -320,6 +324,53 @@ export class Feed {
       return { msg: m, el: asst.el, asst };
     }
     return { msg: m, el: m.role === "user" ? userView(m, this.actions) : noticeView(m, this.actions) };
+  }
+
+  private selectionMenu(e: MouseEvent): void {
+    const target = (e.target as Element).closest(".ubub__text, .msg--assistant .md");
+    if (!target) return;
+    // Chromium scopes selections to the shadow root. Gecko exposes them on the window.
+    const root = this.el.getRootNode() as ShadowRoot & { getSelection?(): Selection | null };
+    const selection = root.getSelection?.() ?? env.win.getSelection();
+    if (!selection || selection.isCollapsed || !this.inner.contains(selection.anchorNode)
+        || !this.inner.contains(selection.focusNode) || !selection.containsNode(target, true)) return;
+    // Gecko can return an empty string under a non-selectable host even when the range is highlighted.
+    const text = (selection.toString() || selection.getRangeAt(0).toString()).trim();
+    if (!text) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    // Capture the text before moving focus, which can clear the selection.
+    const close = () => {
+      menu.removeEventListener("focusout", onBlur);
+      menu.remove();
+    };
+    const onBlur = (event: FocusEvent) => { if (!menu.contains(event.relatedTarget as Node | null)) close(); };
+    const add = h("button.menu__item", { type: "button", onclick: () => {
+      close();
+      this.actions.quote(text);
+    } }, t("feed.addToConversation"));
+    const copy = h("button.menu__item", { type: "button", onclick: () => {
+      close();
+      this.actions.copy(text);
+    } }, t("common.copy"));
+    const menu = h("div.menu.selection-menu", {
+      onmousedown: (event: MouseEvent) => event.preventDefault(),
+      onkeydown: (event: KeyboardEvent) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          close();
+          this.scroller.focus();
+        }
+      },
+    }, add, copy);
+    menu.addEventListener("focusout", onBlur);
+    this.el.append(menu);
+    const bounds = this.el.getBoundingClientRect();
+    menu.style.left = Math.max(0, Math.min(e.clientX - bounds.left, bounds.width - menu.offsetWidth)) + "px";
+    menu.style.top = Math.max(0, Math.min(e.clientY - bounds.top, bounds.height - menu.offsetHeight)) + "px";
+    add.focus({ preventScroll: true });
   }
 
   private reset(): void {

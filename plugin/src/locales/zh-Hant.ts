@@ -497,6 +497,7 @@ const zhHant: Catalog = {
   "note.show": "在 Zotero 中顯示筆記",
   "note.readOnly": "此文獻庫為唯讀",
   // feed
+  "feed.addToConversation": "加入對話",
   "feed.label": "對話",
   "feed.jump": "跳到最新訊息",
   "feed.jumpTip": "跳到最新",

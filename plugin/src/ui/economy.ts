@@ -3,6 +3,7 @@
 // whenever it changes; unchanged, it becomes one short reminder line, and its image is never sent again.
 import type { ContextChip, PromptInput, Usage } from "../types.ts";
 import type { TranscriptState } from "./transcript.ts";
+import { isChatSelection } from "./context.ts";
 import { language, t } from "../i18n.ts";
 import type { Key } from "../i18n.ts";
 
@@ -27,7 +28,7 @@ export function planContext(chips: ContextChip[], sent: Map<string, string>): Co
   // A selected annotation whose text is the live selection says it once, with its key.
   const norm = (t = "") => t.replace(/\s+/g, " ").trim();
   const annotated = new Set(chips.filter((c) => c.kind === "annotation" && c.text).map((c) => norm(c.text)));
-  return chips.filter((c) => !(c.kind === "selection" && annotated.has(norm(c.text)))).map((c) => {
+  return chips.filter((c) => !(c.kind === "selection" && !isChatSelection(c) && annotated.has(norm(c.text)))).map((c) => {
     const h = chipHash(c);
     if (sent.get(c.id) === h) return { ...c, repeat: true };
     sent.set(c.id, h);

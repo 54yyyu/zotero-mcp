@@ -1,11 +1,20 @@
 // The context chips on the next message: what the host says the user is looking at (auto), chips the user
 // pinned so they survive focus changes, chips the user dismissed until that item leaves focus, and chips
-// added by hand with `@` or `+`.
+// added by hand with `@`, `+` or the conversation's selection menu.
 import type { ChipSummary, ContextChip, PanelHost } from "../types.ts";
 import { t } from "../i18n.ts";
+import { nextId } from "./dom.ts";
+
+/** Each explicit selection goes with the next message, even when the user picks the same text again. */
+export const chatSelection = (text: string): ContextChip => ({
+  id: nextId("chat:"), kind: "selection", label: t("chip.selection"), auto: false, pinned: false, ref: { libraryID: 0 }, text,
+});
+
+export const isChatSelection = (c: ChipSummary): boolean => c.kind === "selection" && c.ref.libraryID === 0;
 
 export const summary = (c: ContextChip): ChipSummary => ({
-  id: c.id, kind: c.kind, label: c.kind === "selection" ? t("chip.selection") : c.label, ref: c.ref, ...(c.text ? { text: c.text.slice(0, 2000) } : {}),
+  id: c.id, kind: c.kind, label: c.kind === "selection" ? t("chip.selection") : c.label, ref: c.ref,
+  ...(c.text ? { text: isChatSelection(c) ? c.text : c.text.slice(0, 2000) } : {}),
 });
 
 export class ChipState {

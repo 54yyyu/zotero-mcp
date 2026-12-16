@@ -497,6 +497,7 @@ const de: Catalog = {
   "note.show": "Notiz in Zotero anzeigen",
   "note.readOnly": "Diese Bibliothek ist schreibgeschützt",
   // feed
+  "feed.addToConversation": "Zur Unterhaltung hinzufügen",
   "feed.label": "Unterhaltung",
   "feed.jump": "Zur neuesten Nachricht springen",
   "feed.jumpTip": "Zur neuesten springen",

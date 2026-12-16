@@ -146,6 +146,10 @@ plain Markdown (a name, a one-line description, then the steps), see [skills/](s
 Skills tell your agent what to do, and it acts with your permissions: only add skills you trust or wrote. The panel never
 downloads one.
 
+## Attach text from an earlier message
+
+Select text in your message or an agent reply, right-click it and choose **Add to conversation**. A **Text Selection** chip appears above your draft, just like a selection from a PDF. Hover over the chip to preview the text or click **×** to remove it. When you send your follow-up, the chip stays with that message. This also works in chats reopened from history.
+
 ## While the agent works
 
 One small indicator says what the agent is doing: Thinking (in the thinking row, which you can open to read along), Searching your library (or the web), Reading page 7, Working, Writing the answer, or Waiting for your OK when a permission card needs you. A grid of dots in your accent colour moves in a different pattern for each. The line changes at most every 0.4 s, so it never flickers, and it is gone when the turn ends. With your system's "reduce motion" setting the dots stand still.

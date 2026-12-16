@@ -497,6 +497,7 @@ const ptBR: Catalog = {
   "note.show": "Mostrar a nota no Zotero",
   "note.readOnly": "esta biblioteca é somente leitura",
   // feed
+  "feed.addToConversation": "Adicionar à conversa",
   "feed.label": "Conversa",
   "feed.jump": "Ir para a última mensagem",
   "feed.jumpTip": "Ir para a última",

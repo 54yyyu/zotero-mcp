@@ -497,6 +497,7 @@ const fr: Catalog = {
   "note.show": "Afficher la note dans Zotero",
   "note.readOnly": "cette bibliothèque est en lecture seule",
   // feed
+  "feed.addToConversation": "Ajouter à la conversation",
   "feed.label": "Conversation",
   "feed.jump": "Aller au dernier message",
   "feed.jumpTip": "Aller au dernier",
