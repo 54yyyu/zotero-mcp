@@ -2,6 +2,7 @@
 import type { ContextChip, ZoteroRef } from "../types.ts";
 import { CONTEXT_TAG } from "../agent/index.ts";
 import { repeatLine } from "../ui/economy.ts";
+import { isChatSelection } from "../ui/context.ts";
 
 /** The block's own tag, opening or closing, however it is spelled. */
 const TAG = new RegExp(`<\\s*/?\\s*${CONTEXT_TAG}\\b(?:[^>\\n]{0,80}>)?`, "gi");
@@ -35,7 +36,9 @@ export function describeContext(chips: ContextChip[]): { text: string; images: {
         break;
       }
       case "selection":
-        focus.push(`- selected text${page(c.ref) ? ` (${page(c.ref)})` : ""}: ${quote(c.text ?? "")}`);
+        focus.push(isChatSelection(c)
+          ? `- selected text from this conversation: "${c.text ?? ""}"`
+          : `- selected text${page(c.ref) ? ` (${page(c.ref)})` : ""}: ${quote(c.text ?? "")}`);
         break;
       case "area":
         // an area annotation, or the whole page ("This page" in the + popup, no annotation)

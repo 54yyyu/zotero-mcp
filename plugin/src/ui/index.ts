@@ -10,7 +10,7 @@ import { imageChips, imageFiles } from "./images.ts";
 import { chatStats, contextFill, sentLine } from "./economy.ts";
 import type { Choices, SlashItem } from "./composer.ts";
 import { Chat } from "./chat.ts";
-import { ChipState } from "./context.ts";
+import { chatSelection, ChipState } from "./context.ts";
 import { BLOCKING, Health } from "./health.ts";
 import { Feed } from "./messages.ts";
 import { answerNote } from "./notes.ts";
@@ -108,7 +108,11 @@ class Panel {
     this.accountEl = h("span.stat__t");
     this.feed = new Feed({
       open: (t) => void this.open(t),
-      quote: (text) => this.composer.appendQuote(text),
+      quote: (text) => {
+        this.chips.add(chatSelection(text));
+        this.refreshChips();
+        this.composer.focus();
+      },
       copy: (t) => void copyText(t),
       retry: (id) => this.chat.retry(id),
       answer: (turn, pid, oid) => this.chat.answerPermission(turn, pid, oid),

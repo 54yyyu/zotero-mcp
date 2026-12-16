@@ -156,7 +156,10 @@ class AssistantView {
 
 function chipRow(chips: ChipSummary[], actions: MsgActions): HTMLElement {
   return h("div.ubub__chips", null, chips.map((c) =>
-    h("button.chip.chip--sm", { type: "button", title: c.text ? `${c.label}: ${c.text.slice(0, 300)}` : c.label, ...(c.kind === "image" ? { disabled: true } : { onclick: () => actions.open(c.ref) }) },
+    h(c.ref.libraryID ? "button.chip.chip--sm" : "span.chip.chip--sm", {
+      title: c.text ? `${c.label}: ${c.text.slice(0, 300)}` : c.label,
+      ...(c.ref.libraryID ? { type: "button", onclick: () => actions.open(c.ref) } : {}),
+    },
       h("span.chip__i", null, icon(CHIP_ICON[c.kind] ?? "item")), h("span.chip__t", null, c.label))));
 }
 
@@ -331,7 +334,8 @@ export class Feed {
     const selection = root.getSelection?.() ?? env.win.getSelection();
     if (!selection || selection.isCollapsed || !this.inner.contains(selection.anchorNode)
         || !this.inner.contains(selection.focusNode) || !selection.containsNode(target, true)) return;
-    const text = selection.toString().trim();
+    // Gecko can return an empty string under a non-selectable host even when the range is highlighted.
+    const text = (selection.toString() || selection.getRangeAt(0).toString()).trim();
     if (!text) return;
     e.preventDefault();
     e.stopPropagation();

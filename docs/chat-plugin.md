@@ -146,9 +146,9 @@ plain Markdown (a name, a one-line description, then the steps), see [skills/](s
 Skills tell your agent what to do, and it acts with your permissions: only add skills you trust or wrote. The panel never
 downloads one.
 
-## Quote an earlier message
+## Attach text from an earlier message
 
-Select text in your message or an agent reply, right-click it and choose **Add to conversation**. The panel appends an editable quote to your draft. Type your follow-up below the quote and send when ready. This also works when you reopen a chat from history.
+Select text in your message or an agent reply, right-click it and choose **Add to conversation**. A **Text Selection** chip appears above your draft, just like a selection from a PDF. Hover over the chip to preview the text or click **×** to remove it. When you send your follow-up, the chip stays with that message. This also works in chats reopened from history.
 
 ## While the agent works
 
