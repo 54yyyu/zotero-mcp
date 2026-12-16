@@ -1943,22 +1943,23 @@ def _url_resolves_to_public_host(url: str) -> bool:
     return True
 
 
-def _guarded_pdf_get(pdf_url, ctx):
+def _guarded_pdf_get(pdf_url, ctx, *, headers=None, timeout=30):
     """GET ``pdf_url`` with SSRF protection.
 
     Validates that the host resolves to public IPs, follows redirects
     manually (re-validating each hop), and returns the final ``requests``
     response, or ``None`` if any URL in the chain is rejected or there are
-    too many redirects.
+    too many redirects. Also used for web pages (``headers`` for their
+    ``Accept``): any URL that comes from the caller or a third party.
     """
     current = pdf_url
     for _ in range(_MAX_PDF_REDIRECTS + 1):
         if not _url_resolves_to_public_host(current):
-            ctx.info(f"PDF URL rejected by SSRF guard: {current}")
+            ctx.info(f"URL rejected by SSRF guard: {current}")
             return None
-        resp = requests.get(current, timeout=30, stream=True,
+        resp = requests.get(current, timeout=timeout, stream=True,
                             allow_redirects=False,
-                            headers={"User-Agent": _utils.USER_AGENT})
+                            headers=headers or {"User-Agent": _utils.USER_AGENT})
         if resp.status_code in _REDIRECT_STATUSES:
             location = resp.headers.get("Location")
             try:
