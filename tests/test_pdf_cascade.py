@@ -3,6 +3,7 @@ _try_arxiv_from_crossref, _try_semantic_scholar, _try_pmc, _download_and_attach_
 _try_attach_oa_pdf)."""
 
 import json
+import os
 
 import pytest
 import requests
@@ -878,3 +879,46 @@ class TestAThirdPartyUrlIsNotTrusted:
                                     page_pdf_url="https://example.com/a.pdf")
         assert len(zot.attachments) == 0
         assert "PDF attached" not in result
+
+
+class TestDownloadFileName:
+    """The download's file name comes from the DOI, and must be a Windows file name.
+
+    A DOI's suffix may hold any printable character. SICI DOIs carry ``<``,
+    ``>`` and ``:``, which Windows refuses in a file name (so their PDFs were
+    never attached), and a backslash is a path separator there, which let a
+    DOI name a file outside the temporary folder.
+    """
+
+    def _name_for(self, doi, monkeypatch, dummy_ctx):
+        import ntpath
+
+        from zotero_mcp.tools import _helpers
+
+        _allow_ssrf_guard(monkeypatch)
+        monkeypatch.setattr(requests, "get", lambda url, **kw: _FakeHTTPResponse(
+            200, content=b"%PDF-1.4" + b"x" * 2000, headers={"Content-Type": "application/pdf"}))
+        seen = []
+
+        def capture(resp, filepath):
+            seen.append(filepath)
+            raise RuntimeError("stop after naming the file")
+
+        monkeypatch.setattr(_helpers, "_stream_pdf_download", capture)
+        assert _download_and_attach_pdf(_AttachZotero(), "ITEM1", "https://x.com/f.pdf",
+                                        doi, dummy_ctx) is None
+        name = os.path.basename(seen[0])
+        assert ntpath.basename(name) == name
+        assert not set(name) & set('<>:"/\\|?*')
+        return name
+
+    def test_sici_doi(self, monkeypatch, dummy_ctx):
+        name = self._name_for("10.1002/(SICI)1097-4571(199806)49:8<693::AID-ASI4>3.0.CO;2-0",
+                              monkeypatch, dummy_ctx)
+        assert name.endswith(".pdf")
+
+    def test_backslashes_do_not_leave_the_folder(self, monkeypatch, dummy_ctx):
+        self._name_for("10.1234/..\\..\\..\\Users\\Public\\x", monkeypatch, dummy_ctx)
+
+    def test_plain_doi_keeps_its_name(self, monkeypatch, dummy_ctx):
+        assert self._name_for("10.1234/abc.5", monkeypatch, dummy_ctx) == "10.1234_abc.5.pdf"
