@@ -497,6 +497,7 @@ const ja: Catalog = {
   "note.show": "Zotero でメモを表示",
   "note.readOnly": "このライブラリは読み取り専用です",
   // feed
+  "feed.addToConversation": "会話に追加",
   "feed.label": "会話",
   "feed.jump": "最新のメッセージへ移動",
   "feed.jumpTip": "最新へ移動",

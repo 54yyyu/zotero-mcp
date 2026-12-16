@@ -351,6 +351,45 @@ await test("saving merges text deltas: far fewer writes than events", async (p) 
   assert.ok(w.includes("user") && w.includes("turn_end"));
 });
 
+await test("quote selected history into the draft before sending", async (p) => {
+  await p.locator('button[aria-label="History"]').click();
+  await p.locator(".hrow__main").first().click();
+  const draft = p.locator(".cin");
+  const add = p.getByRole("button", { name: "Add to conversation" });
+  const user = p.locator(".ubub__text").first();
+  await draft.fill("Explain this");
+  await user.click({ button: "right" });
+  assert.equal(await add.count(), 0);
+  const select = async (el) => {
+    await el.scrollIntoViewIfNeeded();
+    const text = await el.evaluate((node) => {
+      const sel = window.getSelection();
+      if (node.matches(".ubub__text")) sel.setBaseAndExtent(node.firstChild, 0, node.firstChild, 16);
+      else sel.selectAllChildren(node);
+      return sel.toString().trim();
+    });
+    await el.click({ button: "right", position: { x: 5, y: 8 } });
+    await add.waitFor({ timeout: 2000 });
+    return text;
+  };
+  await select(user);
+  await p.keyboard.press("Escape");
+  assert.equal(await add.count(), 0);
+  assert.equal(await draft.inputValue(), "Explain this");
+  const question = await select(user);
+  assert.equal(question, "Compare callback");
+  await add.click();
+  const answer = await select(p.locator(".msg--assistant .md p").first());
+  await add.click();
+  const expected = "Explain this\n\n> " + question + "\n\n> " + answer.replaceAll("\n", "\n> ");
+  assert.equal(await draft.inputValue(), expected + "\n\n");
+  assert.equal(await sim(p, () => window.__zmc.sim.prompts.length), 0);
+  await p.keyboard.type("Why?");
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(() => window.__zmc.sim.prompts.length === 1);
+  assert.ok((await sim(p, () => window.__zmc.sim.prompts[0].text)).endsWith(expected + "\n\nWhy?"));
+});
+
 await test("history: resume, continue, delete; new chat clears", async (p) => {
   await p.locator('button[aria-label="History"]').click();
   await p.waitForSelector(".hrow__main");

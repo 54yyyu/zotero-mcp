@@ -140,6 +140,15 @@ export class Composer {
   focus(): void { this.ta.focus(); }
   setText(t: string): void { this.ta.value = t; this.autosize(); this.syncSend(); if (!t.startsWith("/")) this.slash.close(); }
 
+  appendQuote(text: string): void {
+    const draft = this.ta.value;
+    const quote = text.replace(/^/gm, "> ");
+    const gap = !draft || draft.endsWith("\n\n") ? "" : draft.endsWith("\n") ? "\n" : "\n\n";
+    this.setText(draft + gap + quote + "\n\n");
+    this.focus();
+    this.ta.scrollTop = this.ta.scrollHeight;
+  }
+
   clearDraft(): void { this.setText(""); }
 
   /** How full the agent's context is: the ring whenever the backend says (hidden when it does not), a new-chat suggestion from FULL_AT. */

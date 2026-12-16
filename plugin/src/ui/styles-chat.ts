@@ -2,6 +2,7 @@
 export const CHAT_STYLES = `
 .zmc .feedwrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .zmc .feed { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.zmc .menu.selection-menu { inset: auto; width: max-content; max-width: 100%; max-height: 100%; }
 .zmc .feed:focus-visible { outline-offset: -2px; }
 .zmc .feed__inner { max-width: 46rem; margin: 0 auto; padding: var(--s4) var(--s4) var(--s5); display: flex; flex-direction: column; gap: var(--s5); min-height: 100%; }
 .zmc .feed__inner--empty { justify-content: center; }

@@ -108,6 +108,7 @@ class Panel {
     this.accountEl = h("span.stat__t");
     this.feed = new Feed({
       open: (t) => void this.open(t),
+      quote: (text) => this.composer.appendQuote(text),
       copy: (t) => void copyText(t),
       retry: (id) => this.chat.retry(id),
       answer: (turn, pid, oid) => this.chat.answerPermission(turn, pid, oid),
