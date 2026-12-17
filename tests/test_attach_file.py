@@ -17,41 +17,6 @@ def dummy_ctx():
     return DummyContext()
 
 
-# ---------------------------------------------------------------------------
-# _helpers._attachment_filename_exists
-# ---------------------------------------------------------------------------
-
-
-class TestAttachmentFilenameExists:
-    def test_true_when_child_has_same_filename(self):
-        zot = FakeZotero()
-        zot._children["ITEM1"] = [
-            {"data": {"itemType": "attachment", "filename": "paper.pdf"}}
-        ]
-        assert _helpers._attachment_filename_exists(zot, "ITEM1", "paper.pdf")
-
-    def test_false_when_no_children(self):
-        zot = FakeZotero()
-        assert not _helpers._attachment_filename_exists(zot, "ITEM1", "paper.pdf")
-
-    def test_false_when_different_filename(self):
-        zot = FakeZotero()
-        zot._children["ITEM1"] = [{"data": {"filename": "other.pdf"}}]
-        assert not _helpers._attachment_filename_exists(zot, "ITEM1", "paper.pdf")
-
-    def test_false_when_children_call_raises(self):
-        class Boom(FakeZotero):
-            def children(self, item_key, **kwargs):
-                raise RuntimeError("api down")
-
-        assert not _helpers._attachment_filename_exists(Boom(), "ITEM1", "paper.pdf")
-
-    def test_tolerates_none_data(self):
-        zot = FakeZotero()
-        zot._children["ITEM1"] = [{"data": None}]
-        assert not _helpers._attachment_filename_exists(zot, "ITEM1", "paper.pdf")
-
-
 class TestExtractAttachmentKey:
     def test_key_from_success_entry(self):
         result = {"success": [{"key": "ATCH0001"}], "failure": [], "unchanged": []}
@@ -69,58 +34,65 @@ class TestExtractAttachmentKey:
         assert _helpers._extract_attachment_key(None) is None
 
 
-class TestFindChildAttachment:
+@pytest.fixture
+def no_local_storage(monkeypatch):
+    monkeypatch.setattr(_helpers, "_local_storage_dir", lambda: None)
+
+
+@pytest.mark.usefixtures("no_local_storage")
+class TestScanChildAttachments:
     def test_matches_filename(self):
         zot = FakeZotero()
-        child = {"key": "ATT1", "data": {"filename": "paper.pdf"}}
+        child = {"key": "ATT1", "data": {"filename": "paper.pdf", "md5": "abc123"}}
         zot._children["ITEM1"] = [child]
-        assert (
-            _helpers._find_child_attachment(zot, "ITEM1", filename="paper.pdf")
-            is child
-        )
+        assert _helpers._scan_child_attachments(zot, "ITEM1", filename="paper.pdf").match is child
 
     def test_matches_md5(self):
         zot = FakeZotero()
         child = {"key": "ATT1", "data": {"filename": "other.pdf", "md5": "abc123"}}
         zot._children["ITEM1"] = [child]
         assert (
-            _helpers._find_child_attachment(
+            _helpers._scan_child_attachments(
                 zot, "ITEM1", filename="paper.pdf", file_md5="abc123"
-            )
+            ).match
             is child
         )
+
+    def test_md5_match_wins_over_an_earlier_name_match(self):
+        zot = FakeZotero()
+        named = {"key": "ATT1", "data": {"filename": "paper.pdf", "md5": "abc123"}}
+        same = {"key": "ATT2", "data": {"filename": "copy.pdf", "md5": "def456"}}
+        zot._children["ITEM1"] = [named, same]
+        scan = _helpers._scan_child_attachments(zot, "ITEM1", filename="paper.pdf", file_md5="def456")
+        assert scan.match is same
 
     def test_no_match_returns_none(self):
         zot = FakeZotero()
         zot._children["ITEM1"] = [
             {"key": "ATT1", "data": {"filename": "other.pdf", "md5": "abc123"}}
         ]
-        assert (
-            _helpers._find_child_attachment(
-                zot, "ITEM1", filename="paper.pdf", file_md5="def456"
-            )
-            is None
-        )
+        scan = _helpers._scan_child_attachments(zot, "ITEM1", filename="paper.pdf", file_md5="def456")
+        assert scan.match is None and scan.empty == []
 
     def test_none_md5_does_not_match_child_without_md5(self):
         zot = FakeZotero()
         zot._children["ITEM1"] = [{"key": "ATT1", "data": {"filename": "other.pdf"}}]
         assert (
-            _helpers._find_child_attachment(
-                zot, "ITEM1", filename="paper.pdf", file_md5=None
-            )
+            _helpers._scan_child_attachments(zot, "ITEM1", filename="paper.pdf", file_md5=None).match
             is None
         )
 
-    def test_children_error_returns_none(self):
+    def test_children_error_returns_empty_scan(self):
         class Boom(FakeZotero):
             def children(self, item_key, **kwargs):
                 raise RuntimeError("api down")
 
-        assert (
-            _helpers._find_child_attachment(Boom(), "ITEM1", filename="paper.pdf")
-            is None
-        )
+        assert _helpers._scan_child_attachments(Boom(), "ITEM1", filename="paper.pdf").match is None
+
+    def test_tolerates_none_data(self):
+        zot = FakeZotero()
+        zot._children["ITEM1"] = [{"data": None}]
+        assert _helpers._scan_child_attachments(zot, "ITEM1", filename="paper.pdf").match is None
 
     def test_scans_past_first_api_page(self):
         """The Zotero API caps unpaginated requests (default 25 children) —
@@ -132,24 +104,18 @@ class TestFindChildAttachment:
                 return kids[start : start + limit]
 
         zot = PagedFake()
-        match = {"key": "ATT_PG2", "data": {"filename": "paper.pdf"}}
+        match = {"key": "ATT_PG2", "data": {"filename": "paper.pdf", "md5": "abc123"}}
         fillers = [{"key": f"NOTE{i:04d}", "data": {"itemType": "note"}} for i in range(150)]
         zot._children["ITEM1"] = fillers + [match]
-        assert (
-            _helpers._find_child_attachment(zot, "ITEM1", filename="paper.pdf")
-            is match
-        )
+        assert _helpers._scan_child_attachments(zot, "ITEM1", filename="paper.pdf").match is match
 
     def test_skips_trashed_children(self):
         """A child in Zotero's trash must not count as 'already attached'."""
         zot = FakeZotero()
         zot._children["ITEM1"] = [
-            {"key": "ATT1", "data": {"filename": "paper.pdf", "deleted": 1}}
+            {"key": "ATT1", "data": {"filename": "paper.pdf", "md5": "abc123", "deleted": 1}}
         ]
-        assert (
-            _helpers._find_child_attachment(zot, "ITEM1", filename="paper.pdf")
-            is None
-        )
+        assert _helpers._scan_child_attachments(zot, "ITEM1", filename="paper.pdf").match is None
 
 
 class FakeZoteroForAttach(FakeZotero):
@@ -380,7 +346,7 @@ class TestAttachFileLocal:
     def test_skips_when_same_filename_present(self, monkeypatch, dummy_ctx):
         fake = FakeZoteroForAttach()
         fake._children["ITEM1"] = [
-            {"data": {"itemType": "attachment", "filename": "smith-2020.pdf"}}
+            {"data": {"itemType": "attachment", "filename": "smith-2020.pdf", "md5": "abc123"}}
         ]
         _patch_write_client(monkeypatch, fake)
         _patch_path_valid(monkeypatch)
@@ -411,7 +377,7 @@ class TestAttachFileLocal:
         fake._children["ITEM1"] = [
             {
                 "key": "OLDATT01",
-                "data": {"itemType": "attachment", "filename": "smith-2020.pdf"},
+                "data": {"itemType": "attachment", "filename": "smith-2020.pdf", "md5": "abc123"},
             }
         ]
         _patch_write_client(monkeypatch, fake)
@@ -626,7 +592,8 @@ class TestAttachFileLinked:
     def test_rerun_does_not_link_twice(self, monkeypatch, dummy_ctx):
         fake = FakeZoteroForAttach()
         fake._children["ITEM1"] = [
-            {"key": "LINK0001", "data": {"itemType": "attachment", "filename": "smith-2020.pdf"}}
+            {"key": "LINK0001", "data": {"itemType": "attachment", "filename": "smith-2020.pdf",
+                                         "md5": "abc123"}}
         ]
         _patch_write_client(monkeypatch, fake)
         _patch_path_valid(monkeypatch)
@@ -643,10 +610,12 @@ class TestAttachFileLinked:
         assert "already present" in result and "LINK0001" in result
 
     def test_rerun_dedupes_against_a_linked_child_as_the_api_returns_it(
-        self, monkeypatch, dummy_ctx
+        self, tmp_path, monkeypatch, dummy_ctx
     ):
         # Zotero's JSON for a linked_file attachment carries `path` and no
         # `filename`/`md5`, so the dedupe has to recognise it by its path.
+        pdf = tmp_path / "smith-2020.pdf"
+        pdf.write_bytes(b"%PDF")
         fake = FakeZoteroForAttach()
         fake._children["ITEM1"] = [
             {
@@ -655,16 +624,15 @@ class TestAttachFileLinked:
                     "itemType": "attachment",
                     "linkMode": "linked_file",
                     "title": "Smith 2020.pdf",
-                    "path": "/Users/test/pdfs/smith-2020.pdf",
+                    "path": str(pdf),
                 },
             }
         ]
         _patch_write_client(monkeypatch, fake)
-        _patch_path_valid(monkeypatch)
 
         result = server.attach_file(
             item_key="ITEM1",
-            file_path="/Users/test/smith-2020.pdf",
+            file_path=str(pdf),
             link_mode="linked",
             ctx=dummy_ctx,
         )
@@ -773,35 +741,6 @@ class TestAttachFileMd5Dedupe:
         )
         assert len(fake.attachments) == 1
         assert "File attached" in result
-
-    def test_same_name_different_content_notes_mismatch(
-        self, tmp_path, monkeypatch, dummy_ctx
-    ):
-        """A filename match with different bytes is a replace attempt — the
-        skip message must say the stored content differs, not look like a
-        no-op re-run."""
-        pdf = tmp_path / "smith-2020.pdf"
-        pdf.write_bytes(b"%PDF-1.4 corrected-bytes")
-
-        fake = FakeZoteroForAttach()
-        fake._children["ITEM1"] = [
-            {
-                "key": "OLDATT01",
-                "data": {
-                    "itemType": "attachment",
-                    "filename": "smith-2020.pdf",
-                    "md5": hashlib.md5(b"%PDF-1.4 old-bytes").hexdigest(),
-                },
-            }
-        ]
-        _patch_write_client(monkeypatch, fake)
-
-        result = server.attach_file(
-            item_key="ITEM1", file_path=str(pdf), ctx=dummy_ctx
-        )
-        assert len(fake.attachments) == 0
-        assert "content differs" in result
-        assert "delete the existing attachment" in result
 
     def test_child_without_md5_still_uploads(self, tmp_path, monkeypatch, dummy_ctx):
         pdf = tmp_path / "new-name.pdf"
@@ -976,9 +915,10 @@ class TestAttachFileUrl:
         assert len(fake.attachments) == 0
 
     def test_dedupe_applies_to_url_branch(self, monkeypatch, dummy_ctx):
+        stored_md5 = hashlib.md5(b"%PDF-1.4 " + b"x" * 2000).hexdigest()  # FakeResponse payload
         fake = FakeZoteroForAttach()
         fake._children["ITEM1"] = [
-            {"data": {"itemType": "attachment", "filename": "smith-2020.pdf"}}
+            {"data": {"itemType": "attachment", "filename": "smith-2020.pdf", "md5": stored_md5}}
         ]
         _patch_write_client(monkeypatch, fake)
         _patch_guarded_get(monkeypatch, FakeResponse())

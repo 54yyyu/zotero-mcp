@@ -3640,8 +3640,9 @@ class LocalZoteroReader:
         collections = self._fetch_item_collections(conn, item_ids)
         relations = self._fetch_relations(conn, item_ids)
         retractions = self._fetch_retractions(conn, item_ids)
+        storage_hashes = self._fetch_storage_hashes(conn, item_ids)
         labels = self.get_library_labels()
-        return [
+        items = [
             _row_to_full_api_item(
                 row,
                 fields.get(row["itemID"], {}),
@@ -3654,6 +3655,28 @@ class LocalZoteroReader:
             )
             for row in rows
         ]
+        for row, item in zip(rows, items):
+            if row["itemID"] in storage_hashes:
+                item["data"]["md5"] = storage_hashes[row["itemID"]]
+        return items
+
+    def _fetch_storage_hashes(self, conn: sqlite3.Connection, item_ids: list[int]) -> dict[int, str]:
+        """The synced file hash of each stored attachment that has one.
+
+        The API gives a stored attachment's ``md5`` from the same column, so
+        a caller can tell a file the server holds from an attachment whose
+        file never arrived, without this machine having downloaded it.
+        """
+        placeholders = ",".join("?" * len(item_ids))
+        try:
+            rows = conn.execute(
+                f"SELECT itemID, storageHash FROM itemAttachments"
+                f" WHERE storageHash IS NOT NULL AND itemID IN ({placeholders})",
+                item_ids,
+            ).fetchall()
+        except sqlite3.OperationalError:  # a schema without the column
+            return {}
+        return {row[0]: row[1] for row in rows}
 
     def get_full_items(
         self,
