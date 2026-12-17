@@ -386,6 +386,27 @@ class TestLinkedPathsAndNames:
 
         assert len(fake.created) == 1
 
+    def test_link_whose_target_cannot_be_opened_does_not_block(
+        self, tmp_path, remote, monkeypatch, dummy_ctx
+    ):
+        """The same case on every platform: the old path has the new path's text
+        once normalised, but the file system says it leads nowhere."""
+        pdf = tmp_path / "smith-2020.pdf"
+        pdf.write_bytes(b"%PDF")
+        old = str(tmp_path / "missing" / ".." / "smith-2020.pdf")
+        fake = FakeZoteroForAttach()
+        fake._children["ITEM1"] = [_linked("LINK0001", old)]
+        _patch_write_client(monkeypatch, fake)
+
+        def samefile(a, b):
+            raise FileNotFoundError(a)
+
+        monkeypatch.setattr(_helpers.os.path, "samefile", samefile)
+
+        server.attach_file(item_key="ITEM1", file_path=str(pdf), link_mode="linked", ctx=dummy_ctx)
+
+        assert len(fake.created) == 1
+
     def test_md5_match_wins_over_an_earlier_name_only_match(self, remote):
         zot = FakeZotero()
         linked = _linked("LINK0001", "/elsewhere/paper.pdf")  # unverifiable: a name-only match
