@@ -310,6 +310,17 @@ Passage chunking also indexes each item as several overlapping passages, in a se
 | `chunk_size` | `1500` | Target passage length in characters. |
 | `overlap` | `200` | Characters shared between neighbouring passages. |
 | `max_chunks_per_item` | `20` | Passages kept per file. Text past the last passage is not indexed. |
+| `strip_reference_lists` | `false` | Leave reference lists and bibliographies out of the passages. See below. |
+
+#### Leaving reference lists out
+
+A bibliography indexed as passages matches searches by the titles it lists, not by what the document says, so its passages crowd search results and cost index space and embedding calls. With `strip_reference_lists` on, the passages of each file are made from its text without the stretches that read as reference lists: stretches of about 2,000 characters or more (once trimmed to the last entry or cut at a heading, at least 1,750, or 1,000 when they hold an entry every 400 characters) where most of the text is dense with years, citation cues (`pp.`, `doi`, `University Press`, `arXiv`, page ranges, `31(4):543`, an entry that ends with its year) or author initials. Lists are found with or without a heading, at the end of a paper and at the end of each chapter of a book, and in any numbering (`1.`, `1)`, `[1]` or none).
+
+Endnote sections are kept, because notes often hold the author's own argument. A numbered section counts as notes when at least a fifth of its entries have no year (`Ibid.`, short forms, comments); when a single entry in up to about thirty opens with a formula only notes use (`Ibid.`, `Id.`, `See`, `But see`, `Cf.`, `For example`, `op. cit.`, `vgl.`, `ebd.`); or when at least a fifth open the way notes often do (`On this`, `I`, `It`, `As`, which can also open a title). Bibliography entries begin with an author and nearly always have a year. A section under a `Notes` or `Endnotes` heading is kept too, also when the heading is numbered (`7. Notes`, `# 7 Notes`). A long notes section can break into several dense stretches; a stretch that goes on with the numbering of the notes before it is kept as well.
+
+The file's own record keeps its whole text, and passage offsets, pages and sections still refer to the whole text. Body text dense with citations stays when it reads as running text (one word in about sixteen is a word like `is`, `that`, `not` or `we`, which titles and author lists rarely use; the words are English, so in German or French text this check does not help). A single footnote dense with citations, inside body text, stays, and so does what follows a list: a heading, or a sentence that cites a page or mentions a year. When fewer than 200 characters would be left beside the lists (a file that is only a list, perhaps with a title line or a page number), the file keeps all its passages.
+
+Changing this setting does not re-split files that are already indexed, as with `chunk_size` and `overlap`: it applies to files indexed or changed from then on. To apply it to the whole index, turn it on before the first `update-db`, or run `zotero-mcp update-db --force-rebuild`, which embeds everything again and is billed by a paid embedding API.
 
 ### What the index holds
 
