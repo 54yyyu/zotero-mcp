@@ -24,6 +24,7 @@ old text.
 
 from __future__ import annotations
 
+import collections
 import functools
 import logging
 import os
@@ -910,6 +911,80 @@ def _recover_pages_without_pymupdf(path, parsed_pages, markdown_pages, candidate
     return out, {number for number, text in decided.items() if text is not None and not isinstance(text, _StillScanned)}
 
 
+class _RejectedPage:
+    """A page pdf-inspector rejects: blank and flagged, so the recovery routes read it."""
+
+    def __init__(self, page: int):
+        self.page, self.markdown, self.needs_ocr, self.ocr_reason = page, "", True, "parser_rejected"
+
+
+class _PagesOneByOne:
+    def __init__(self, pages):
+        self.pages = pages
+
+
+#: Parser calls the split read may spend on one document. Each call parses the
+#: whole file again (about 1 s for a 950-page scanned book), so pages still
+#: unresolved when the budget runs out are treated as rejected and left to
+#: PyMuPDF's recovery rather than read one by one.
+_SPLIT_READ_MAX_CALLS = 48
+
+
+def _pages_one_by_one(pdf_inspector, path: str, wanted: list[int] | None):
+    """A document pdf-inspector rejects as a whole, read in parts.
+
+    Some Ghostscript 8 and 9 files hold a few pages its parser rejects, and
+    such a page fails the whole document and the plain-text pass with it,
+    while the other pages read alone (2 of 38 pages, 36 of 146, in a library
+    of 10,000 PDFs: four files). A rejected range is split in halves until
+    the rejected pages are found, within ``_SPLIT_READ_MAX_CALLS`` calls.
+    Each rejected page comes back blank and flagged, for PyMuPDF's
+    text-layer recovery. Only parse errors (``ValueError``) count as a
+    rejection; anything else propagates. None when the page count is unknown
+    or no page reads, so the caller raises the original error.
+    """
+    try:
+        numbers = list(wanted) if wanted is not None else list(range(pdf_page_count(path)))
+    except ValueError:
+        return None
+    unique = sorted(set(numbers))
+    if len(unique) <= 1:
+        return None  # the one page is what failed
+    pages: dict[int, object] = {}
+    calls = 0
+    # Breadth first, so a budget spent on one bad region still leaves the
+    # other halves tried once.
+    middle = len(unique) // 2
+    queue = collections.deque([unique[:middle], unique[middle:]])
+    while queue:
+        part = queue.popleft()
+        if calls >= _SPLIT_READ_MAX_CALLS:
+            pages.update((number, _RejectedPage(number)) for number in part)
+            continue
+        calls += 1
+        try:
+            parsed = pdf_inspector.extract_pages_markdown(path, pages=part).pages
+        except ValueError:
+            if len(part) == 1:
+                pages[part[0]] = _RejectedPage(part[0])
+            else:
+                half = len(part) // 2
+                queue.extend((part[:half], part[half:]))
+            continue
+        if [page.page for page in parsed] != part:
+            raise ValueError(f"pdf-inspector returned pages {[page.page for page in parsed]} for {part}")
+        pages.update((page.page, page) for page in parsed)
+    ordered = [pages[number] for number in numbers]
+    rejected = sum(isinstance(page, _RejectedPage) for page in ordered)
+    if rejected == len(ordered):
+        return None
+    logger.info(
+        "pdf-inspector could not parse %s as a whole; read it in parts (%d of the %d pages read rejected, %d parser calls)",
+        path, rejected, len(ordered), calls,
+    )
+    return _PagesOneByOne(ordered)
+
+
 def extract_pdf(
     file_path: str | Path,
     *,
@@ -977,13 +1052,18 @@ def extract_pdf(
         fallback = can_fall_back and _text_layer_fallback(
             pdf_inspector, path, wanted=wanted, total=total, truncated=truncated,
         )
-        if not fallback or _reads_as_cipher(_replace_controls(fallback.text)):
-            raise
-        logger.info(
-            "pdf-inspector markdown failed for %s (%s); used the text layer",
-            path, exc,
+        if fallback and not _reads_as_cipher(_replace_controls(fallback.text)):
+            logger.info(
+                "pdf-inspector markdown failed for %s (%s); used the text layer",
+                path, exc,
+            )
+            return fallback
+        one_by_one = None if fallback or not isinstance(exc, ValueError) else _pages_one_by_one(
+            pdf_inspector, path, wanted,
         )
-        return fallback
+        if one_by_one is None:
+            raise
+        result = one_by_one
 
     if total is None:
         total = len(result.pages)
