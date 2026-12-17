@@ -8,6 +8,7 @@ zotero_library_coverage count the item as having a PDF.
 """
 
 import hashlib
+import sys
 import types
 
 import pytest
@@ -367,6 +368,10 @@ class TestLinkedPathsAndNames:
 
         assert len(fake.created) == 1
 
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="Windows resolves 'missing\\..\\name' without looking at the folder, so the link is not broken there",
+    )
     def test_broken_link_that_normalises_to_the_new_path_does_not_block(
         self, tmp_path, remote, monkeypatch, dummy_ctx
     ):
