@@ -154,7 +154,7 @@ def test_db_status_reports_chunking_enabled_on_either_path(monkeypatch, tmp_path
 
         status = search.get_database_status()
 
-        assert status["chunking"] == {"enabled": True, "max_tokens": 8000}
+        assert status["chunking"] == {"enabled": True, "strip_reference_lists": False, "max_tokens": 8000}
         assert _format_chunking_status(status) == "enabled"
 
 
@@ -163,7 +163,7 @@ def test_db_status_reports_chunking_disabled(monkeypatch, tmp_path):
 
     status = search.get_database_status()
 
-    assert status["chunking"] == {"enabled": False, "max_tokens": 8000}
+    assert status["chunking"] == {"enabled": False, "strip_reference_lists": False, "max_tokens": 8000}
     assert _format_chunking_status(status) == "disabled (item-level indexing)"
 
 
@@ -211,3 +211,29 @@ def test_db_status_notes_small_model_limit_when_chunking_is_off(monkeypatch, tmp
     status = search.get_database_status()
 
     assert "first ~256 tokens" in _format_chunking_status(status)
+
+
+@pytest.mark.parametrize(
+    ("value", "on"),
+    [(True, True), (False, False), ("true", True), ("false", False), ("no", False)],
+)
+def test_strip_reference_lists_is_read_from_config_json(monkeypatch, tmp_path, value, on):
+    monkeypatch.setattr(semantic_search, "get_zotero_client", lambda: FakeZoteroClient())
+    monkeypatch.setattr(semantic_search, "is_local_mode", lambda: False)
+    config_path = tmp_path / "config.json"
+    _write_config(tmp_path, batch=False, chunking=True)
+    cfg = json.loads(config_path.read_text())
+    cfg["semantic_search"]["chunking"]["strip_reference_lists"] = value
+    config_path.write_text(json.dumps(cfg))
+    search = semantic_search.ZoteroSemanticSearch(chroma_client=FakeChroma("openai"), config_path=str(config_path))
+
+    status = search.get_database_status()
+
+    assert status["chunking"]["strip_reference_lists"] is on
+    expected = "enabled, reference lists left out" if on else "enabled"
+    assert _format_chunking_status(status) == expected
+
+
+def test_strip_reference_lists_is_off_when_absent(monkeypatch, tmp_path):
+    search = _build_search(monkeypatch, tmp_path, batch=False, chunking=True)
+    assert search._chunking_config["strip_reference_lists"] is False

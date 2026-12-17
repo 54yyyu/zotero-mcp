@@ -257,6 +257,13 @@ Two consequences:
   Unlabelled passages are still searched; only a `section` filter excludes
   them.
 
+A `section` filter is not a way to keep reference lists out: it also drops every
+unlabelled passage. The
+[`strip_reference_lists`](configuration.md#leaving-reference-lists-out) setting
+keeps lists out of the passages instead, with or without a heading, and saves their
+embedding cost. It applies to files indexed after it is turned on; the file's own
+record still holds the whole text, list included.
+
 ## Filters
 
 `zotero_semantic_search` and `zotero-cli search --mode semantic --filters` take a ChromaDB-style `where` dict. Two kinds of field can appear in it.
