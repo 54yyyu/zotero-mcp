@@ -1974,6 +1974,32 @@ def _guarded_pdf_get(pdf_url, ctx):
     return None
 
 
+def run_pdf_hook(filepath, ctx):
+    """Run the command in ZOTERO_MCP_PDF_HOOK on a PDF this server downloaded,
+    before it is attached. The PDF's path is appended as the last argument, and
+    the command may change the file in place (remove a publisher's cover page,
+    run OCR, compress). Unset, a failure or a run past 120 s leaves the file as
+    it is and only logs."""
+    command = os.environ.get("ZOTERO_MCP_PDF_HOOK", "").strip()
+    if not command or not filepath.lower().endswith(".pdf"):
+        return
+    import shlex
+    import subprocess
+
+    # Windows: CreateProcess splits the command line itself, so only the appended path is quoted.
+    args = f'{command} "{filepath}"' if os.name == "nt" else shlex.split(command) + [filepath]
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=120)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        ctx.info(f"PDF hook not run ({command}): {e}")
+        return
+    if r.returncode:
+        ctx.info(f"PDF hook failed ({command}, exit {r.returncode}): {r.stderr.strip()[-300:]}")
+    elif r.stdout.strip():
+        ctx.info(r.stdout.strip()[-300:])
+
+
 def _download_and_attach_pdf(write_zot, item_key, pdf_url, doi, ctx, expected_pages=None):
     """Download a PDF from a URL and attach it to a Zotero item.
 
@@ -2025,6 +2051,7 @@ def _download_and_attach_pdf(write_zot, item_key, pdf_url, doi, ctx, expected_pa
             # says how long the article is.
             if expected_pages and _looks_like_preview(filepath, expected_pages, ctx):
                 return None
+            run_pdf_hook(filepath, ctx)
 
             suffix = _webdav_first_attach(
                 write_zot,

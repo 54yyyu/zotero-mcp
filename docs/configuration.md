@@ -97,6 +97,11 @@ rather than opening a dialog that can't help.
   this and the two settings below
 - `ZOTERO_WEBDAV_USERNAME`: Optional WebDAV username
 - `ZOTERO_WEBDAV_PASSWORD`: Optional WebDAV password
+- `ZOTERO_MCP_PDF_HOOK`: Optional command run on every PDF the server downloads (the open-access
+  PDF of an item added by DOI, `zotero_attach_file` with a URL) before it is attached, with the
+  PDF's path appended as the last argument; it may change the file in place, e.g. to remove a
+  publisher's cover page or run OCR. A failure, or a run past 120 s, leaves the file as it was
+  and is logged. Example: `ZOTERO_MCP_PDF_HOOK="python /path/to/strip_cover.py"`
 
 Environment variables set in the shell you launch a client from (for example `claude`) override the values in its config file.
 
