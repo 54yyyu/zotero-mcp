@@ -5,8 +5,15 @@ Network calls to OpenAlex are stubbed by monkeypatching
 monkeypatching ``zotero_mcp.client.get_zotero_client``.
 """
 
+import sqlite3
+from unittest.mock import Mock
+
+import pytest
+from _search_corpus import GROUP_ID, GROUP_LIBRARY_ID, Item, build_sqlite
 from conftest import DummyContext, FakeZotero
 
+from zotero_mcp import library
+from zotero_mcp.local_db import LocalZoteroReader
 from zotero_mcp.tools import discovery
 
 # --- Fake HTTP plumbing ----------------------------------------------------
@@ -312,6 +319,75 @@ def test_library_membership_matches_url_form_doi_stored_in_zotero(monkeypatch):
 
     out = discovery.find_related_papers("10.1234/x", direction="references", ctx=DummyContext())
     assert "1 already in library" in out
+
+
+@pytest.mark.parametrize("stored, distractions", [
+    ("10.1234/refa", 0),  # DOI field only
+    ("10.1234/refa", 5),  # sixth quick-search hit
+    ("https://doi.org/10.1234%2FRefA", 0),
+])
+def test_related_sqlite_checks_active_library_doi_field(tmp_path, monkeypatch, stored, distractions):
+    """Quick search misses DOI-only items and can rank abstract mentions first (#966)."""
+    db = tmp_path / "zotero.sqlite"
+    group = GROUP_LIBRARY_ID
+    build_sqlite(db, [
+        Item("TARGET01", library_id=group, doi=stored,
+             abstract="10.1234/refa" if distractions else None),
+        Item("PERSONAL", doi="10.1234/refb"),
+        Item("DELETED1", library_id=group, doi="10.1234/refb"),
+        Item("ATTACH01", item_type="attachment", library_id=group, doi="10.1234/refb"),
+        Item("PREFIX01", library_id=group, doi="10.1234/refb2", abstract="10.1234/refb"),
+        *(Item(f"NOISE00{i}", library_id=group, doi=f"10.1234/other{i}",
+               abstract="10.1234/refa", date_modified="2025-01-01 00:00:00")
+          for i in range(distractions)),
+    ])
+    source = {"referenced_works": ["W10", "W11"]}
+    refs = {"results": [
+        _work("W10", "Ref A", 2010, "10.1234/refa", 5),
+        _work("W11", "Ref B", 2012, "10.1234/refb", 9),
+    ]}
+    _patch_requests(monkeypatch, lambda url, params: FakeResponse(
+        200, refs if url.endswith("/works") else source,
+    ))
+    with LocalZoteroReader(str(db)) as reader:
+        backend = library.FallbackBackend(
+            library.SqliteBackend(reader, GROUP_ID), lambda: pytest.fail("unexpected API call")
+        )
+        monkeypatch.setattr(library, "get_library_backend", lambda: backend)
+        out = discovery.find_related_papers("10.1234/x", direction="references", ctx=DummyContext())
+
+    assert "1 already in library" in out
+    first, second = out.split("**Ref B**")
+    assert "in library ✓" in first
+    assert "not in library" in second
+
+
+@pytest.mark.parametrize("read_fails", [False, True])
+def test_sqlite_checks_both_directions_in_one_batch(monkeypatch, read_fails):
+    reader = Mock(spec=LocalZoteroReader)
+    reader.matching_dois.return_value = {"10.1234/b"}
+    if read_fails:
+        reader.matching_dois.side_effect = sqlite3.OperationalError("read failed")
+    backend = library.SqliteBackend(reader, 0)
+    monkeypatch.setattr(library, "get_library_backend", lambda: backend)
+    responses = [
+        _refs_source(1),
+        {"results": [_work("W100", "Reference", 2010, "10.1234/a", 1)]},
+        {"results": [_work("W200", "Citation", 2025, "10.1234/B", 2)]},
+    ]
+    monkeypatch.setattr(discovery, "_openalex_get", Mock(side_effect=responses))
+
+    out = discovery.find_related_papers("10.1234/x", direction="both", ctx=DummyContext())
+
+    reader.matching_dois.assert_called_once_with({"10.1234/a", "10.1234/b"}, group_id=0)
+    assert "**Reference**" in out and "**Citation**" in out
+    if read_fails:
+        assert "library lookup failed" in out
+        assert out.count("library status unknown") == 2
+        assert "not in library" not in out and "0 already in library" not in out
+    else:
+        assert "1 already in library" in out
+        assert "in library ✓" in out.split("**Citation**")[1]
 
 
 # --- find_related_papers: no DOI error path -------------------------------

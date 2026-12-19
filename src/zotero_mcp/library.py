@@ -39,9 +39,10 @@ import time
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from pyzotero.zotero_errors import ResourceNotFoundError
+
 from zotero_mcp import strict_sqlite as _strict_sqlite
 from zotero_mcp import utils as _utils
-from pyzotero.zotero_errors import ResourceNotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +82,9 @@ class LibraryBackend(Protocol):
     """
 
     def find_by_citation_key(self, citekey: str) -> dict | None: ...
+    def matching_dois(self, keys: set[str]) -> set[str] | None:
+        """Known canonical DOI keys in this library, or None for API quick search."""
+        ...
     def recent_items(self, *, limit: int = 10, collection_key: str | None = None) -> list[dict]: ...
     def duplicate_scan_items(self, collection_key: str | None = None) -> list[dict] | None:
         """Unbounded local scan, or None to request the caller's bounded API path."""
@@ -215,6 +219,9 @@ class SqliteBackend:
 
     def find_by_citation_key(self, citekey: str) -> dict | None:
         return self._reader.find_by_citation_key(citekey, group_id=self._group_id)
+
+    def matching_dois(self, keys: set[str]) -> set[str]:
+        return self._reader.matching_dois(keys, group_id=self._group_id)
 
     def recent_items(self, *, limit: int = 10, collection_key: str | None = None) -> list[dict]:
         result = self._reader.get_recent_items(
@@ -354,6 +361,10 @@ class ApiBackend:
 
     def duplicate_scan_items(self, collection_key: str | None = None) -> None:
         # HTTP scans must retain the caller's request/count ceiling.
+        return None
+
+    def matching_dois(self, keys: set[str]) -> None:
+        # The API cannot search the DOI field directly.
         return None
 
     # -- items ------------------------------------------------------------

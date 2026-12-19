@@ -41,6 +41,7 @@ from .extract import (
     row_category,
     select_by_priority,
 )
+from .identifiers import doi_match_key
 from .semantic_filters import equality_clauses
 from .utils import _generate_search_variants, is_local_mode
 
@@ -3940,6 +3941,35 @@ class LocalZoteroReader:
             if parent_key is not None:
                 result[parent_key].append(item)
         return result
+
+    def matching_dois(self, keys: set[str], *, group_id: int = PERSONAL_LIBRARY_GROUP_ID) -> set[str]:
+        """Check a batch of canonical DOI keys in one pass over the DOI field.
+
+        Even a substring filter can miss a percent-encoded doi.org URL.
+        Stream just the stored values and normalize them before comparing.
+        """
+        if not keys:
+            return set()
+        lib_id = self._resolve_scope_library_id(group_id)
+        if lib_id is None:
+            return set()
+        rows = self._get_connection().execute(
+            f"""SELECT v.value FROM {_DATA_VALUES}
+                JOIN items i ON i.itemID = d.itemID
+                JOIN itemTypes it ON it.itemTypeID = i.itemTypeID
+                WHERE d.fieldID = {_field_id("DOI")} AND i.libraryID = ?
+                  AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
+                  AND it.typeName NOT IN ('attachment', 'note', 'annotation')""",
+            (lib_id,),
+        )
+        found: set[str] = set()
+        for row in rows:
+            key = doi_match_key(row[0])
+            if key and key in keys:
+                found.add(key)
+                if len(found) == len(keys):
+                    break
+        return found
 
     def get_duplicate_scan_items(
         self,

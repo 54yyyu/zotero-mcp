@@ -18,8 +18,8 @@ _ITEM_KEY_RE = re.compile(r"^[A-Z0-9]{8}$")
 _HTTP_TIMEOUT = 30
 
 
-def _doi_in_library(backend, doi: str) -> bool:
-    """Best-effort membership check: is a paper with this DOI already in Zotero?
+def _api_doi_in_library(backend, doi: str) -> bool:
+    """Best-effort API fallback when the DOI field cannot be queried directly.
 
     Tolerates any backend error by returning False (treat as "not in library").
     """
@@ -41,6 +41,26 @@ def _doi_in_library(backend, doi: str) -> bool:
         if item_doi and item_doi == norm:
             return True
     return False
+
+
+def _flag_library_membership(backend, papers: list[dict], ctx: Context) -> str:
+    """Mark both directions together and return the count for the summary."""
+    # _work_summary already normalized each DOI, preserving its case.
+    keys = {p["doi"].lower() for p in papers if p["doi"]}
+    try:
+        matches = backend.matching_dois(keys)
+    except Exception as exc:
+        # Keep the OpenAlex results, but a failed read says nothing about
+        # which papers are missing.
+        ctx.warning(f"Library DOI lookup failed: {exc}")
+        return "library lookup failed"
+
+    for p in papers:
+        p["in_library"] = (
+            _api_doi_in_library(backend, p["doi"]) if matches is None
+            else p["doi"].lower() in matches
+        )
+    return f"{sum(p['in_library'] for p in papers)} already in library"
 
 
 def _short_id(openalex_id: str) -> str:
@@ -117,7 +137,9 @@ def _render_related(papers: list[dict], heading: str) -> list[str]:
     for i, p in enumerate(papers, 1):
         authors = ", ".join(p["authors"]) if p["authors"] else "Unknown authors"
         year = p["year"] if p["year"] else "n.d."
-        marker = "in library ✓" if p.get("in_library") else "not in library"
+        marker = "library status unknown"
+        if "in_library" in p:
+            marker = "in library ✓" if p["in_library"] else "not in library"
         lines.append(f"{i}. **{p['title']}** ({year})")
         lines.append(f"   - Authors: {authors}")
         if p["doi"]:
@@ -231,10 +253,10 @@ def find_related_papers(
                 citations.sort(key=lambda p: p["cited_by"], reverse=True)
                 citations = citations[:limit]
 
-        # Flag library membership for every related paper.
+        # Quick search skips the SQLite DOI field and can rank mentions in
+        # other papers ahead of the real match. Check both lists together.
         with zotero_api_lock():
-            for p in references + citations:
-                p["in_library"] = _doi_in_library(backend, p["doi"]) if p["doi"] else False
+            membership = _flag_library_membership(backend, references + citations, ctx)
 
         src_title = work.get("title") or work.get("display_name") or doi
         output = [
@@ -249,8 +271,7 @@ def find_related_papers(
         if want_cites:
             summary_bits.append("citations lookup FAILED (this is not a zero)"
                                 if cites_failed else f"{len(citations)} citations")
-        in_lib = sum(1 for p in references + citations if p.get("in_library"))
-        summary_bits.append(f"{in_lib} already in library")
+        summary_bits.append(membership)
         output.append("Found " + ", ".join(summary_bits) + ".")
         output.append("")
 
