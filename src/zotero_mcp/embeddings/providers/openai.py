@@ -240,7 +240,15 @@ class OpenAIEmbeddingFunction(RemoteEmbeddingFunction):
             response = embeddings_api.create(**request)
             headers = None
 
-        embeddings = [data.embedding for data in response.data]
+        rows = response.data
+        if len(rows) != len(texts):
+            raise ValueError(f"Expected {len(texts)} embeddings, received {len(rows)}")
+        indices = [getattr(row, "index", None) for row in rows]
+        if any(index is not None for index in indices):
+            if not all(type(index) is int for index in indices) or sorted(indices) != list(range(len(texts))):
+                raise ValueError("Invalid embedding indices: expected one per input in the batch")
+            rows = sorted(rows, key=lambda row: row.index)
+        embeddings = [row.embedding for row in rows]
         if voyage:
             # The OpenAI SDK (through at least 1.9x) does not decode base64
             # embeddings: Voyage's data.embedding arrives as a base64 str even

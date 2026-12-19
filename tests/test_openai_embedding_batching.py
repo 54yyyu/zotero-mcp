@@ -9,6 +9,9 @@ install it).
 import base64
 import struct
 import threading
+from types import SimpleNamespace
+
+import pytest
 
 from zotero_mcp.chroma_client import OpenAIEmbeddingFunction
 
@@ -56,6 +59,30 @@ def test_subbatches_large_input_preserving_order():
     assert [len(c["input"]) for c in calls] == [2, 2, 1]
     # concatenated output matches input order
     assert out == [[0.0], [1.0], [2.0], [3.0], [4.0]]
+
+
+def test_indexed_vectors_are_reordered_within_each_request():
+    ef, _ = _make(batch_size=2)
+    plain_create = ef.client.embeddings.create
+
+    def create(**kwargs):
+        response = plain_create(**kwargs)
+        for index, row in enumerate(response.data):
+            row.index = index
+        response.data.reverse()
+        return response
+
+    ef.client.embeddings.create = create
+    assert ef([0, 1, 2, 3, 4]) == [[0.0], [1.0], [2.0], [3.0], [4.0]]
+
+
+@pytest.mark.parametrize("indices", [[0], [0, 0], [0, 2], [1, None]])
+def test_invalid_embedding_mapping_is_rejected(indices):
+    ef, _ = _make()
+    data = [SimpleNamespace(index=index, embedding=[1.0]) for index in indices]
+    ef.client.embeddings.create = lambda **kwargs: SimpleNamespace(data=data)
+    with pytest.raises(ValueError, match="embedding"):
+        ef([0, 1])
 
 
 def test_single_request_when_under_cap():
