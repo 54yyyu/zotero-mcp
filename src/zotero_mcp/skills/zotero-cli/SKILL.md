@@ -64,9 +64,19 @@ zotero-cli --json search "diffusion models" --limit 5 --detail keys_only \
 | `items` (default) | a title, author or phrase you know | `search "Vaswani attention"` |
 | `semantic` | a topic or idea, no exact wording | `search --mode semantic "why transformers scale"` |
 | `tag` | items you filed under a tag | `search --mode tag "to-read,important"` |
-| `advanced` | structured field conditions | `search --mode advanced --conditions '[...]'` |
+| `advanced` | DOI, ISBN or other fields | `search --mode advanced --conditions '[...]'` |
 | `citekey` | a BibTeX citation key | `search --mode citekey smith2020` |
 | `notes` | text inside your notes, not item fields | `search --mode notes "research question"` |
+
+Find a DOI in the active library.
+
+```bash
+zotero-cli --json search --mode advanced --conditions '[{"field":"DOI","operation":"is","value":"10.1234/refa"}]'
+```
+
+For books, use `ISBN` and the stored ISBN. With `is`, dropping hyphens or
+a stored `https://doi.org/` prefix can hide a match. SQLite's `--qmode everything`
+searches abstracts and notes but skips both fields.
 
 `semantic` needs the search index built (`zotero-cli db status` to check,
 `zotero-cli db update` to build). If it is empty, fall back to `items` and
