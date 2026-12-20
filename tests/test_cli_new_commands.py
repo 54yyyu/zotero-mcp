@@ -95,7 +95,7 @@ class TestDispatch:
         args = _args(item_key="K1", start_page=3, end_page=7)
         called = {}
 
-        def fake(item_key, start_page, end_page=None, *, ctx=None, surface=None):
+        def fake(item_key, start_page, end_page=None, *, ctx=None, surface=None, info=None):
             called.update(start_page=start_page, end_page=end_page, surface=surface)
             return "page text"
 

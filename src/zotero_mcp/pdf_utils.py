@@ -810,6 +810,7 @@ def _across_page_break(page, page_index: int, search_text: str, text_index, star
     begin = max(0, end_pos - len(rest))
     if SequenceMatcher(None, rest, next_cumulative[begin:end_pos], autojunk=False).ratio() < ACROSS_PAGE_MIN_RATIO:
         return None
+    begin = _start_of_rest(rest, next_cumulative, begin, end_pos)
 
     bboxes, texts = _get_spans_in_range(start_pos, start_pos + here, span_positions, spans)
     next_bboxes, next_texts = _get_spans_in_range(begin, end_pos, next_positions, next_spans)
@@ -818,6 +819,25 @@ def _across_page_break(page, page_index: int, search_text: str, text_index, star
     result = _build_search_result(page_index, bboxes, texts + next_texts, page, cache)
     result["nextPageRects"] = _convert_rects_to_zotero(next_bboxes, next_page)
     return result
+
+
+def _start_of_rest(rest: str, text: str, begin: int, end_pos: int) -> int:
+    """
+    Where the rest of a quote starts in ``text``, which holds it ending at ``end_pos``.
+
+    ``begin`` counts back the rest's length from its end, which is right only
+    when the page prints exactly as many characters as the quote: a letter the
+    page lost (an OCR'd ligature, a misread "I") puts it that many characters
+    early, in whatever comes before, such as a running header. The start is
+    taken instead from where the rest lines up with the page: page characters
+    before its first aligned character are left out.
+    """
+    lo = max(0, begin - 8)
+    opcodes = SequenceMatcher(None, rest, text[lo:end_pos], autojunk=False).get_opcodes()
+    for tag, _i1, _i2, j1, _j2 in opcodes:
+        if tag in ("equal", "replace"):
+            return lo + j1
+    return begin
 
 
 def _exact_index_match(search_text: str, text_index) -> tuple[list, list[str]] | None:

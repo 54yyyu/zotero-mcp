@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { probeLogin } from "../../src/agent/backends.ts";
 import { createRuntime } from "../../src/agent/runtime.ts";
 import type { Spawner } from "../../src/types.ts";
-import { cleanupTemp, fakeBin, fakeBridgeDir, hermeticSpawner } from "./helpers.ts";
+import { cleanupTemp, fakeBin, fakeBridgeDir, hermeticSpawner, tempDir } from "./helpers.ts";
 
 after(cleanupTemp);
 
@@ -99,6 +99,59 @@ describe("Codex login detection", () => {
       else assert.equal(bridgeEnv.CODEX_PATH, undefined, `codex ${version}`);
     }
   });
+
+  for (const { arch, vendor, version } of [
+    { arch: "x64", vendor: false, version: "0.170.0" },
+    { arch: "arm64", vendor: true, version: "0.170.0" },
+    { arch: "x64", vendor: false, version: "0.150.0" },
+  ]) {
+    it(`checks and uses macOS npm Codex ${arch} ${vendor ? "vendor" : "platform package"} (${version}) when the launcher is killed`, { skip: process.platform === "win32" }, async () => {
+      const dir = fakeBridgeDir(["codex"]);
+      bundledCli(dir, SIGNED_OUT, "0.159.3");
+      const prefix = realpathSync(tempDir("zmc Codex npm prefix "));
+      const modules = join(prefix, "lib", "node_modules", "@openai");
+      const pkg = join(modules, "codex");
+      const bin = join(prefix, "bin");
+      const launcher = join(bin, "codex");
+      mkdirSync(join(pkg, "bin"), { recursive: true });
+      mkdirSync(bin);
+      writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@openai/codex" }));
+      writeFileSync(join(pkg, "bin", "codex.js"), "#!/usr/bin/env node\n", { mode: 0o755 });
+      symlinkSync(join(pkg, "bin", "codex.js"), launcher);
+      const platformPkg = vendor ? pkg : join(modules, `codex-darwin-${arch}`);
+      const nativeBin = join(platformPkg, "vendor", `${arch === "arm64" ? "aarch64" : "x86_64"}-apple-darwin`, "bin");
+      mkdirSync(nativeBin, { recursive: true });
+      if (!vendor) writeFileSync(join(platformPkg, "package.json"), "{}");
+      const native = join(nativeBin, "codex");
+      writeFileSync(native, `#!/bin/sh\n${own(version)}\n`, { mode: 0o755 });
+
+      const base = hermeticSpawner({}, [bin]);
+      let codexPath: string | undefined;
+      const spawner: Spawner = {
+        ...base,
+        run(command, args, opts) {
+          if (command === launcher) return Promise.resolve({ code: null, stdout: "", stderr: "" });
+          if (command === process.execPath && args[0] === "-e") {
+            const platform = `Object.defineProperties(process, {platform: {value: "darwin"}, arch: {value: ${JSON.stringify(arch)}}});\n`;
+            return base.run(command, ["-e", platform + args[1], ...args.slice(2)], opts);
+          }
+          return base.run(command, args, opts);
+        },
+        spawn(command, args, opts) {
+          codexPath = opts.env.CODEX_PATH;
+          return base.spawn(command, args, opts);
+        },
+      };
+      const runtime = createRuntime({ spawner, bridgeDir: dir, nodePath: process.execPath });
+      const status = (await runtime.detect()).find((s) => s.id === "codex")!;
+      const newer = version === "0.170.0";
+      assert.equal(status.available, newer, status.reason ?? "");
+      if (newer) assert.equal(status.account, "ChatGPT");
+      const session = await runtime.start({ backend: "codex", cwd: dir, brief: "" });
+      await session.close();
+      assert.equal(codexPath, newer ? native : undefined);
+    });
+  }
 
   it("asks the system Codex when the bridge is not installed yet", async () => {
     const status = await detect(fakeBridgeDir([]), 'echo "Logged in using ChatGPT" >&2');

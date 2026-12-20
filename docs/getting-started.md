@@ -109,7 +109,7 @@ If you want to connect to your Zotero library via the web API:
    2. Launch Claude Desktop / Claude Code
    3. In Claude Desktop, the Zotero tools appear in the tools interface (if not, check the connections menu under Settings). In Claude Code, run `/mcp` and make sure the Zotero server is connected.
 
-If your agent has a shell (Claude Code, Cursor, Codex …), you can use `zotero-cli` through an agent skill instead of the MCP server, at a fraction of the context cost: `zotero-mcp install-skill`. See [CLI and agent skill](cli.md).
+If your agent has a shell (Claude Code, Cursor, Codex …), you can use `zotero-cli` through an agent skill instead of the MCP server: `zotero-mcp install-skill`. It puts 98 tokens in context until it is used; once it fires and the agent reads its full reference, it costs about the same as the MCP tools. See [CLI and agent skill](cli.md).
 
 ## Integrating with Tencent WorkBuddy
 

@@ -80,6 +80,15 @@ def test_hostile_input_keeps_only_text(hostile):
             assert bad not in tags, (hostile, html)
 
 
+@pytest.mark.parametrize("dropped", [
+    '<embed type="application/pdf">',
+    "<frame src=x>",
+    "<object><object><embed><frame></object>still hidden</object>",
+])
+def test_dropped_void_tags_preserve_siblings(dropped):
+    assert to_note_html(f"<p>Before</p>{dropped}<p>After</p>") == "<p>Before</p><p>After</p>"
+
+
 def test_zoteros_own_markup_survives_a_round_trip():
     note = (
         '<div data-schema-version="9" data-citation-items="%5B%5D"><h1>T</h1>'

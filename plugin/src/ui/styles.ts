@@ -57,7 +57,7 @@ const BASE = `
 .zmc :is(.hrow__f svg, .stopnote svg) { width: 12px; height: 12px; }
 .zmc :is(.btn svg, .lnk svg, .chip__i svg, .chip__btn svg, .pick svg, .pop__search svg, .pop__ic svg, .menu__check svg, .keyrow__ok svg, .folder svg, .step__icon svg, .step__st svg, .plan__head svg, .perm--done svg) { width: 14px; height: 14px; }
 .zmc :is(.iconbtn svg, .send svg, .dropveil svg, .jump svg) { width: 16px; height: 16px; }
-.zmc :is(.stat__t, .chip__t, .hrow__f span, .hrow__t, .folder__p, .source__t, .step__title, .perm--done .perm__what) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zmc :is(.mdd__cur .mdd__an, .stat__t, .chip__t, .hrow__f span, .hrow__t, .folder__p, .source__t, .step__title, .perm--done .perm__what) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zmc h1, .zmc h2, .zmc h3 { margin: 0; font-weight: 600; }
 .zmc .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .zmc :is(.feed, .vw__body, .pop__list, .menu, pre, .md-table, .cin) { scrollbar-width: thin; scrollbar-color: var(--rule-strong) transparent; }
@@ -237,23 +237,25 @@ const BASE = `
 .zmc .pop__status { padding: var(--s3); font-size: var(--fs-2); color: var(--ink-muted); } .zmc .pop__status:empty { display: none; }
 .zmc .pop__status--bad { color: var(--danger); }
 .zmc .menu { left: auto; right: 0; width: min(288px, 100%); padding: var(--s1); max-height: 304px; overflow-y: auto; }
-/* the model dropdown: the agents as a segmented row, the models, then the effort row */
+/* the model dropdown: the agent row, the models, then the effort row */
 .zmc .mdd { left: 0; right: auto; width: min(312px, 100%); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
-.zmc :is(.mdd__agents, .mdd__note, .mdd__eff, .mdd__search) { flex: none; }
-/* only the model list scrolls: the agents, a search field and the effort row stay put */
+.zmc :is(.mdd__note, .mdd__eff, .mdd__search) { flex: none; }
+/* only the model list (or the open agent list) scrolls: the agent row, a search field and the effort row stay put */
 .zmc :is(.mdd__body, .mdd__mods) { display: flex; flex-direction: column; min-height: 0; flex: 0 1 auto; }
 .zmc :is(.mdd__body:has(.mdd__mods--long), .mdd__mods--long) { flex: 1 1 auto; }
-.zmc .mdd__agents { display: flex; gap: 2px; margin: var(--s2) var(--s2) var(--s1); padding: 2px; border-radius: var(--pill); background: var(--paper-sunk); }
-.zmc .mdd__agent { flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--h-chip); padding: 0 var(--s2); border: 0; border-radius: var(--pill); background: none; color: var(--ink-muted); font-size: var(--fs-2); white-space: nowrap; transition: background var(--ease), color var(--ease); }
-.zmc .mdd__agent:hover:not(.mdd__agent--on) { color: var(--ink); background: var(--tint-hover); }
-.zmc .mdd__agent--on { background: var(--paper-raised); color: var(--ink); font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / 0.1); }
-.zmc[data-theme="dark"] .mdd__agent--on { background: var(--rule); }
-.zmc .mdd__agent[data-state="bad"]:not(.mdd__agent--on) { color: var(--ink-faint); }
-.zmc .mdd__an { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* the agent: one row (Agent, the current one's dot and name, a chevron) that opens the list of agents in place of the models */
+.zmc .mdd__ag { flex: none; display: flex; flex-direction: column; min-height: 0; }
+.zmc .mdd__ag--open { flex: 0 1 auto; }
+.zmc .mdd__cur { flex: none; display: flex; align-items: center; gap: var(--s2); height: 36px; padding: 0 var(--s3); border: 0; border-top: 1px solid var(--rule); background: none; color: var(--ink); transition: background var(--ease); }
+.zmc .mdd__cur > .mdd__dot { margin-left: auto; }
+.zmc .mdd__alist { min-height: 0; padding: var(--s1); overflow-y: auto; overscroll-behavior: contain; }
+.zmc .menu__item.mdd__agent { align-items: center; }
+.zmc .mdd__an { min-width: 0; overflow-wrap: anywhere; } .zmc .mdd__agent .mdd__an { flex: 1; }
+.zmc .mdd__st { flex: none; font-size: var(--fs-1); color: var(--ink-faint); }
 .zmc .mdd__dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-faint); opacity: 0.6; }
-.zmc .mdd__agent[data-state="ok"] .mdd__dot { background: var(--ok); opacity: 1; }
-.zmc .mdd__agent[data-state="bad"] .mdd__dot { background: var(--danger); opacity: 0.8; }
-.zmc .mdd__note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin: var(--s1) var(--s2) 0; padding: var(--s2) var(--s2) var(--s2) var(--s3); border-radius: var(--r1); background: var(--tint-hover); font-size: var(--fs-2); line-height: 1.4; }
+.zmc [data-state="ok"] > .mdd__dot { background: var(--ok); opacity: 1; }
+.zmc [data-state="bad"] > .mdd__dot { background: var(--danger); opacity: 0.8; }
+.zmc .mdd__note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin: var(--s1) var(--s2); padding: var(--s2) var(--s2) var(--s2) var(--s3); border-radius: var(--r1); background: var(--tint-hover); font-size: var(--fs-2); line-height: 1.4; }
 .zmc .mdd__q { flex: 1 1 10rem; }
 .zmc .mdd__acts { display: flex; gap: var(--s1); margin-left: auto; }
 .zmc .mdd__body > .menu__note { padding: var(--s3); }
@@ -267,7 +269,7 @@ const BASE = `
 .zmc .mdd__qx { flex: none; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--ink-faint); }
 .zmc .mdd__qx:hover { color: var(--ink); background: var(--tint-hover); } .zmc .mdd__qx svg { width: 12px; height: 12px; }
 /* a long list: one line a row (the id is in the tooltip), quiet provider headings aligned with the names */
-.zmc .mdd__mods--long .menu__item { min-height: 30px; padding-block: 6px; }
+.zmc :is(.mdd__mods--long, .mdd__alist) .menu__item { min-height: 30px; padding-block: 6px; }
 .zmc .mdd__mods--long .menu__tx { flex: 1 1 auto; }
 .zmc .mdd__mods--long :is(.menu__t, .menu__d) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zmc .mdd__h { padding: var(--s3) var(--s2) var(--s1) calc(var(--s2) * 2 + 14px); font-size: var(--fs-1); color: var(--ink-faint); line-height: 1.2; }
@@ -275,7 +277,7 @@ const BASE = `
 .zmc .mdd__tag { flex: none; align-self: center; margin-left: auto; padding: 0 6px; border: 1px solid var(--rule); border-radius: var(--pill); font-size: var(--fs-1); line-height: 16px; color: var(--ink-muted); }
 .zmc .menu__item.mdd__more { align-items: center; color: var(--ink-muted); }
 .zmc .mdd__chev { flex: none; display: grid; width: 14px; color: var(--ink-faint); transition: transform var(--ease); } .zmc .mdd__chev svg { width: 14px; height: 14px; }
-.zmc .mdd__more[aria-expanded="true"] .mdd__chev { transform: rotate(180deg); }
+.zmc :is(.mdd__more[aria-expanded="true"], .mdd__cur:not([aria-expanded="true"])) .mdd__chev { transform: rotate(180deg); }
 .zmc .mdd__more .menu__tx { flex: 1; }
 .zmc .mdd__n { font-size: var(--fs-1); color: var(--ink-faint); font-variant-numeric: tabular-nums; }
 /* the effort row: Effort, a stepped track (the stops spread edge to edge), the level; Recommended and the level's line below */
@@ -293,7 +295,7 @@ const BASE = `
 .zmc .eff__desc { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--s2); margin-top: 2px; font-size: var(--fs-1); line-height: 1.4; color: var(--ink-muted); }
 .zmc .eff__rec { color: var(--ink); font-weight: 500; }
 .zmc .menu__item { display: flex; align-items: flex-start; gap: var(--s2); width: 100%; min-height: var(--h-row); padding: var(--s2); border: 0; border-radius: var(--r1); background: none; text-align: left; color: var(--ink); transition: background var(--ease); }
-.zmc .menu__item:hover, .zmc .menu__item:focus-visible { background: var(--tint-hover); outline: none; }
+.zmc :is(.menu__item, .mdd__cur):is(:hover, :focus-visible) { background: var(--tint-hover); outline: none; }
 .zmc .menu__check { flex: none; width: 14px; margin-top: 2px; color: var(--ink-muted); }
 .zmc .menu__tx { display: flex; flex-direction: column; min-width: 0; }
 .zmc .menu__t { overflow-wrap: anywhere; }

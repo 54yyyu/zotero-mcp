@@ -34,7 +34,8 @@ def api_fallback(monkeypatch):
                         lambda: types.SimpleNamespace(fulltext_item=lambda key: {}))
     monkeypatch.setattr(retrieval._client, "get_attachment_details",
                         lambda zot, it: types.SimpleNamespace(
-                            key="ATTACH01", content_type="application/pdf", filename="a.pdf"))
+                            key="ATTACH01", content_type="application/pdf", filename="a.pdf",
+                            other_attachments=()))
     monkeypatch.setattr(retrieval._client, "get_local_zotero_client", lambda: None)
 
     def download(*args, **kwargs):

@@ -17,6 +17,7 @@ to ``<dir>.broken-<timestamp>``, when the new one is swapped in.
 
 from __future__ import annotations
 
+import gc
 import io
 import json
 import logging
@@ -37,6 +38,8 @@ from typing import Any
 
 import numpy as np
 
+from .chroma_client import record_key
+
 logger = logging.getLogger(__name__)
 
 # Rows read per query. A query that hits a damaged page is split in half until
@@ -48,7 +51,13 @@ _MIN_SCAN_WINDOW = 64
 # Chunks written to the new index per call, grouped by whole items.
 _ITEMS_PER_BATCH = 200
 
-_REBUILD_HINT = "Rebuild the index instead: zotero-mcp update-db --force-rebuild"
+_REBUILD_HINT = (
+    "Rebuild the index instead: zotero-mcp update-db --force-rebuild "
+    "(this embeds the whole library again, which a paid embedding API bills)"
+)
+
+# Records read through ChromaDB per call when checking an index with no saved vector files.
+_PROBE_PAGE = 1000
 
 ARTICLES = "articles"
 PASSAGES = "passages"
@@ -73,6 +82,10 @@ class RepairReport:
     report_path: str | None = None
     # Collections with no saved vector files; update-db embeds their items again.
     collections_left_out: list[str] = field(default_factory=list)
+    # The index has no saved vector files, and ChromaDB reads every record of
+    # it with its vector: a small index, healthy, with nothing to repair.
+    nothing_to_repair: bool = False
+    records_readable: int = 0
 
 
 # --- SQLite ------------------------------------------------------------------
@@ -257,6 +270,20 @@ def _check_item(
     ``KEY#n``, the metadata names the same item and chunk, the chunks run
     0..n_chunks-1 without gaps, and every chunk has a document and a vector.
     """
+    # A bare record ``KEY`` may sit beside passages ``KEY#n`` when it is an
+    # attachment's own record (``file_stamp``), or a current-shape record of a
+    # rewritten item next to legacy passages not cleaned up yet. The record and
+    # the passages are two units, each checked on its own below. A legacy
+    # whole-document record beside passages is a half-written item.
+    from .semantic_search import _is_legacy_record
+
+    bare = [d for d in doc_ids if _chunk_number(d) is None]
+    own = None
+    if len(bare) == 1 and len(bare) < len(doc_ids):
+        record = metadata.get(bare[0]) or {}
+        if "file_stamp" in record or not _is_legacy_record(record):
+            own = bare[0]
+            doc_ids = [d for d in doc_ids if d != own]
     numbers = [_chunk_number(d) for d in doc_ids]
     chunked = numbers[0] is not None
     if any((n is not None) != chunked for n in numbers) or (not chunked and len(doc_ids) > 1):
@@ -268,7 +295,9 @@ def _check_item(
             return "chunks missing"
 
     ids, rows, documents, metadatas = [], [], [], []
-    for n, doc_id in enumerate(doc_ids):
+    for n, doc_id in enumerate(([own] if own else []) + doc_ids):
+        if own:
+            n -= 1  # the attachment record is not chunk 0
         meta = dict(metadata.get(doc_id) or {})
         document = meta.pop("chroma:document", None)
         meta = {k: v for k, v in meta.items() if not k.startswith("chroma:")}
@@ -276,9 +305,9 @@ def _check_item(
             return "chunk without document"
         if meta.get("item_key", item_key) != item_key:
             return "metadata names another item"
-        if chunked and meta.get("chunk_index", n) != n:
+        if chunked and doc_id != own and meta.get("chunk_index", n) != n:
             return "metadata names another chunk"
-        if chunked and n == 0 and meta.get("n_chunks", len(doc_ids)) != len(doc_ids):
+        if chunked and doc_id != own and n == 0 and meta.get("n_chunks", len(doc_ids)) != len(doc_ids):
             return "chunks missing"
         row = vectors.label_to_row.get(vectors.id_to_label.get(doc_id, -1))
         if row is None:
@@ -330,7 +359,7 @@ def _pending_item_keys(
     keys = set()
     for seq_id, topic, doc_id in _scan_rows(con, "embeddings_queue", "seq_id, topic, id", on_skip):
         if topic and topic.endswith(collection_id) and _seq_id(seq_id) > cutoff and doc_id:
-            keys.add(doc_id.split("#", 1)[0])
+            keys.add(record_key(doc_id))
     return keys
 
 
@@ -354,14 +383,15 @@ def _locate_sources(
     collection_name: str,
     report: RepairReport,
     progress: Callable[[str], None],
-) -> list[_Source]:
-    """The collections there are vectors to recover from.
+) -> tuple[list[_Source], list[str]]:
+    """The collections there are vectors to recover from, and those without saved vector files.
 
-    Small collections keep their vectors in memory until 1000 documents, so a
-    small one has no saved vector files even in a healthy index. That loses only
-    that collection's vectors, and update-db embeds them again, so it does not
-    stop the repair of the other one. With nothing to recover from at all, the
-    repair is refused.
+    Small collections keep their vectors in ChromaDB's write log in
+    ``chroma.sqlite3`` until 1000 documents, so a small one has no saved vector
+    files even in a healthy index. Beside a collection that has them, that
+    loses only the small collection's vectors, and update-db embeds them
+    again, so it does not stop the repair of the other one. With no saved
+    vector files at all the caller decides (see ``repair_index``).
     """
     from .chroma_client import passage_collection_name
 
@@ -373,7 +403,8 @@ def _locate_sources(
     except sqlite3.DatabaseError as e:
         raise RepairError(f"cannot read the index catalog ({e}). {_REBUILD_HINT}") from e
 
-    sources = []
+    sources: list[_Source] = []
+    unsaved: list[str] = []
     for name, level in names:
         # No dimension means nothing was ever written, as in the new article
         # collection of a migrated index before its first update-db.
@@ -386,18 +417,76 @@ def _locate_sources(
         segment_dir = persist_dir / vector_segment
         # A small collection can have a header with no metadata beside it yet.
         if not all((segment_dir / f).exists() for f in ("header.bin", "index_metadata.pickle")):
-            report.collections_left_out.append(name)
-            progress(f"{name} has no saved vector files; update-db will embed its items again.")
+            unsaved.append(name)
             continue
         sources.append(_Source(
             name, level, collection_id, dim, meta_segment, vector_segment, _open_hnsw(segment_dir, dim)
         ))
-    if not sources:
-        raise RepairError(
-            "the index has no saved vector files (small indexes keep them in memory "
-            f"until 1000 documents). {_REBUILD_HINT}"
-        )
-    return sources
+    if sources:
+        for name in unsaved:
+            report.collections_left_out.append(name)
+            progress(f"{name} has no saved vector files; update-db will embed its items again.")
+    return sources, unsaved
+
+
+def _readable_through_chromadb(
+    con: sqlite3.Connection, staged: Path, persist_dir: Path, names: list[str], work_dir: Path
+) -> int | None:
+    """How many records ChromaDB reads, each with its vector, from a copy of the index; None if it cannot.
+
+    For an index with no saved vector files: a small one keeps its vectors in
+    ChromaDB's write log, so it is healthy when ChromaDB reads every record the
+    metadata segment holds. The copy (the staged database and the collections'
+    vector folders) is opened, never the index itself, and read in pages.
+    """
+    import chromadb
+    from chromadb.config import Settings
+
+    from .chroma_client import release_chroma_clients
+
+    probe = work_dir / "probe"
+    probe.mkdir()
+    expected: dict[str, tuple[int, int]] = {}
+    try:
+        for name in names:
+            _collection_id, dim, meta_segment, vector_segment = _locate(con, name)
+            count = con.execute(
+                "SELECT count(*) FROM embeddings WHERE segment_id = ?", (meta_segment,)
+            ).fetchone()[0]
+            expected[name] = (dim, count)
+            if (persist_dir / vector_segment).is_dir():
+                shutil.copytree(persist_dir / vector_segment, probe / vector_segment)
+        _clone_or_copy(staged, probe / "chroma.sqlite3")
+    except (RepairError, sqlite3.DatabaseError, OSError) as e:
+        logger.debug(f"cannot stage the index for a read check: {e}")
+        return None
+
+    client = None
+    try:
+        client = chromadb.PersistentClient(path=str(probe), settings=Settings(anonymized_telemetry=False))
+        total = 0
+        for name, (dim, count) in expected.items():
+            collection = client.get_collection(name, embedding_function=None)
+            if collection.count() != count:
+                return None
+            for offset in range(0, count, _PROBE_PAGE):
+                got = collection.get(include=["embeddings"], limit=_PROBE_PAGE, offset=offset)
+                vectors = got.get("embeddings")
+                expect = min(_PROBE_PAGE, count - offset)
+                if vectors is None or len(got["ids"]) != expect or len(vectors) != expect:
+                    return None
+                array = np.asarray(vectors, dtype=np.float32)
+                if array.shape != (expect, dim) or not np.isfinite(array).all():
+                    return None
+            total += count
+        return total
+    except Exception as e:
+        logger.debug(f"ChromaDB cannot read the index: {e}")
+        return None
+    finally:
+        client = None
+        release_chroma_clients()
+        gc.collect()
 
 
 def _copy_collection(
@@ -416,7 +505,7 @@ def _copy_collection(
             row_ids[doc_id] = rid
     by_item: dict[str, list[str]] = defaultdict(list)
     for doc_id in row_ids:
-        by_item[doc_id.split("#", 1)[0]].append(doc_id)
+        by_item[record_key(doc_id)].append(doc_id)
     progress(f"Found {len(row_ids)} chunks in {len(by_item)} items in {source.name}.")
 
     excluded: dict[str, str] = {}
@@ -445,11 +534,11 @@ def _copy_collection(
             continue
         embeddings = source.vectors.get(rows)
         norms = np.linalg.norm(embeddings, axis=1)
-        bad = {ids[i].split("#", 1)[0] for i in np.flatnonzero(~np.isfinite(norms) | (norms == 0))}
+        bad = {record_key(ids[i]) for i in np.flatnonzero(~np.isfinite(norms) | (norms == 0))}
         if bad:
             for key in bad:
                 excluded[key] = "invalid vector"
-            keep = [i for i, d in enumerate(ids) if d.split("#", 1)[0] not in bad]
+            keep = [i for i, d in enumerate(ids) if record_key(d) not in bad]
             ids = [ids[i] for i in keep]
             documents = [documents[i] for i in keep]
             metadatas = [metadatas[i] for i in keep]
@@ -510,7 +599,22 @@ def repair_index(
             progress("The database header undercounted its pages (an interrupted write); corrected in the copy.")
 
         src = sqlite3.connect(f"file:{staged}?mode=ro", uri=True)
-        sources = _locate_sources(src, persist_dir, collection_name, report, progress)
+        sources, unsaved = _locate_sources(src, persist_dir, collection_name, report, progress)
+        if not sources:
+            # A corrected header means the database was damaged, whatever
+            # ChromaDB makes of the corrected copy.
+            readable = None if report.header_page_count_fixed else _readable_through_chromadb(
+                src, staged, persist_dir, unsaved, work_dir
+            )
+            src.close()
+            if readable is None:
+                raise RepairError(
+                    "the index has no saved vector files (small indexes keep their vectors in "
+                    f"chroma.sqlite3 until 1000 documents), and ChromaDB cannot read it. {_REBUILD_HINT}"
+                )
+            report.nothing_to_repair = True
+            report.records_readable = readable
+            return report
         for source in sources:
             progress(f"Vector index {source.name}: {len(source.vectors.label_to_row)} live vectors "
                      f"of dimension {source.dim}.")
@@ -568,6 +672,10 @@ def repair_index(
             )
         del target
         release_chroma_clients()
+        # The old index's vector files are memory-mapped by `sources` (see _open_hnsw).
+        # Windows cannot rename a directory that holds a mapped file, so let go of them first.
+        sources = source = None
+        gc.collect()
         broken_dir = persist_dir.with_name(f"{persist_dir.name}.broken-{stamp}")
         try:
             os.rename(persist_dir, broken_dir)

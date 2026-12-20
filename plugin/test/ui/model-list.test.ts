@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LIMIT, arrange, countLabel, providerOf, search, shortName, withHeadings } from "../../src/ui/model-list.ts";
+import { LIMIT, agentGroups, arrange, countLabel, providerOf, search, shortName, withHeadings } from "../../src/ui/model-list.ts";
 import { CATALOGS, bigPiCatalog } from "../../src/ui/fake-catalog.ts";
 
 const claude = CATALOGS["claude-code"].models;
@@ -81,4 +81,21 @@ test("speed: arranging 418 models and 200 searches stay well under a frame", () 
   const t2 = performance.now();
   assert.ok(t1 - t0 < 20, `arrange took ${(t1 - t0).toFixed(2)} ms`);
   assert.ok((t2 - t1) / 200 < 2, `a search took ${((t2 - t1) / 200).toFixed(3)} ms`);
+});
+
+test("agents: ready ones first, built-in before custom; those not set up fold away; the current one always stays", () => {
+  const a = (id: string, available?: boolean) => ({ id, available });
+  const names = (g: ReturnType<typeof agentGroups>) => [g.builtin, g.custom, g.off].map((l) => l.map((x) => x.id).join(","));
+  const today = [a("claude-code", true), a("codex", false), a("pi", true), a("opencode", true), a("custom", false)];
+  let g = agentGroups(today, "claude-code");
+  assert.deepEqual(names(g), ["claude-code,pi,opencode", "", "codex,custom"]);
+  assert.equal(g.heading, false, "no custom agent listed: no heading");
+  g = agentGroups(today, "codex");
+  assert.deepEqual(names(g), ["claude-code,codex,pi,opencode", "", "custom"], "the current agent stays in place even when it is not ready");
+  g = agentGroups([a("custom-b"), a("custom-a", false), a("pi"), a("custom", true), a("codex", false)], "pi");
+  assert.deepEqual(names(g), ["pi", "custom-b,custom", "codex,custom-a"], "unknown status counts as listed; built-ins lead every group");
+  assert.equal(g.heading, true, "custom agents beside built-in ones get a heading");
+  assert.equal(agentGroups([a("custom", true), a("claude-code", false)], "custom").heading, false, "one custom agent alone needs none");
+  assert.equal(agentGroups([a("custom", true), a("custom-2", true)], "custom").heading, true, "several custom agents get one");
+  assert.deepEqual(agentGroups([], "claude-code"), { builtin: [], custom: [], off: [], heading: false });
 });

@@ -95,3 +95,14 @@ export function withHeadings(rows: Row[], grouped: boolean): (Row | { heading: s
 }
 
 export const countLabel = (n: number): string => t("pick.count", { n });
+
+/**
+ * The agent list's groups. Agents that can run first, built-in before custom ones (ids "custom…"), each in the order given;
+ * a Custom heading when a custom agent shares the list or there are several. Those not set up last, under their own fold;
+ * the current agent always stays in the first part.
+ */
+export function agentGroups<A extends { id: string; available?: boolean | undefined }>(agents: A[], current: string): { builtin: A[]; custom: A[]; off: A[]; heading: boolean } {
+  const part = (off: boolean, custom: boolean) => agents.filter((a) => (a.available === false && a.id !== current) === off && a.id.startsWith("custom") === custom);
+  const builtin = part(false, false), custom = part(false, true);
+  return { builtin, custom, off: [...part(true, false), ...part(true, true)], heading: custom.length > (builtin.length ? 0 : 1) };
+}

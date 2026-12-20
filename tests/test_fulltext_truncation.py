@@ -181,7 +181,7 @@ def _install_local_mode(monkeypatch, extraction):
         def get_item_by_key(self, key):
             return type("I", (), {"item_id": 1})()
 
-        def extract_fulltext_detailed(self, item_id):
+        def extract_fulltext_detailed(self, item_id, **kwargs):
             return extraction
 
     monkeypatch.setattr(zotero_utils, "is_local_mode", lambda: True)
@@ -216,6 +216,24 @@ def test_complete_local_read_keeps_the_plain_heading(monkeypatch):
     assert "zotero_read_pdf_pages" not in out
 
 
+def test_local_read_names_the_file_and_the_others(monkeypatch):
+    """#895: a supplement can outsize the article, so say which file was read."""
+    _install_local_mode(
+        monkeypatch,
+        FulltextExtraction(
+            "article text", "pdf", page_count=4, attachment_key="PDF00001",
+            filename="paper.pdf", other_attachments=(("SUP00001", "paper_SI.pdf"),),
+        ),
+    )
+
+    out = retrieval.get_item_fulltext(item_key="ABCD1234", ctx=DummyContext())
+
+    assert (
+        "## Full Text\n\nFile: `paper.pdf` (PDF00001); other files: "
+        "`paper_SI.pdf` (SUP00001)\n\narticle text"
+    ) in out
+
+
 def test_download_fallback_path_reports_truncation_too(monkeypatch):
     """The last-resort download+parse path applies the same cap, so it must
     report the same way rather than silently returning an excerpt."""
@@ -225,7 +243,9 @@ def test_download_fallback_path_reports_truncation_too(monkeypatch):
     monkeypatch.setattr(
         retrieval._client,
         "get_attachment_details",
-        lambda zot, item: type("A", (), {"key": "ATT1", "content_type": "application/pdf", "filename": "p.pdf"})(),
+        lambda zot, item: type("A", (), {
+            "key": "ATT1", "content_type": "application/pdf", "filename": "p.pdf", "other_attachments": (),
+        })(),
     )
     # Zotero's server-side index has nothing, so we fall through to download.
     monkeypatch.setattr(

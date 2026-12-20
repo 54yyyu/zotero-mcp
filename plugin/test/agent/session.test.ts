@@ -460,6 +460,11 @@ describe("session/load", () => {
     await waitFor(() => !alive(pid), 3000, "bridge to be killed");
   });
 
+  it("a built-in bridge still gets session/load when it does not advertise loadSession", async () => {
+    // Only a custom agent is held to the capability: the built-in bridges are measured, so their resume path is unchanged.
+    await assert.rejects(start({ resumeSessionId: "mock-old", env: { MOCK_LOAD: "none" } }), /Method not found: session\/load/);
+  });
+
   it("a resumed codex session does not get the brief again", async () => {
     const { session } = await start({ backend: "codex", variant: "codex", resumeSessionId: "mock-old" });
     const { events } = collect(session);

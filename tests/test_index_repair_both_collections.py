@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -157,11 +158,50 @@ def test_a_migrated_index_with_no_articles_yet_can_be_repaired(make_index):
     assert _ids_in(persist, PASSAGES) == sorted(_passage_ids())
 
 
-def test_no_saved_vectors_anywhere_is_refused(make_index):
-    _, config = make_index(lambda c: _add_articles(c, metadata=None))
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_small_healthy_index_has_nothing_to_repair(make_index, dry_run):
+    """Below the sync threshold ChromaDB keeps the vectors in chroma.sqlite3: no saved files, nothing wrong."""
+    persist, config = make_index(lambda c: _add_articles(c, metadata=None))
+    before = sorted(p.name for p in persist.parent.iterdir())
 
-    with pytest.raises(RepairError, match="no saved vector files"):
+    report = repair_index(config, dry_run=dry_run, **QUIET)
+
+    assert report.nothing_to_repair is True
+    assert report.records_readable == ITEMS
+    assert report.broken_directory is None
+    assert sorted(p.name for p in persist.parent.iterdir()) == before, "no report, no renamed index"
+    assert _ids_in(persist, "zotero_library") == sorted(_article_ids())
+
+
+def test_the_cli_says_a_small_healthy_index_has_nothing_to_repair(make_index, monkeypatch, tmp_path, capsys):
+    from zotero_mcp import cli
+
+    _, config = make_index(lambda c: _add_articles(c, metadata=None))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(sys, "argv", ["zotero-mcp", "repair-db", "--dry-run", "--config-path", config])
+
+    try:
+        cli.main()
+    except SystemExit as e:
+        assert not e.code, e.code
+
+    out = capsys.readouterr()
+    assert "Nothing to repair" in out.out
+    assert f"reads all {ITEMS} records" in out.out
+    assert "force-rebuild" not in out.out + out.err
+
+
+def test_no_saved_vectors_and_an_index_chromadb_cannot_read_is_refused(make_index):
+    persist, config = make_index(lambda c: _add_articles(c, metadata=None))
+    # The write log, where a small collection's vectors are, loses its rows.
+    con = sqlite3.connect(persist / "chroma.sqlite3")
+    con.execute("DELETE FROM embeddings_queue")
+    con.commit()
+    con.close()
+
+    with pytest.raises(RepairError, match="no saved vector files") as raised:
         repair_index(config, **QUIET)
+    assert "embeds the whole library again, which a paid embedding API bills" in str(raised.value)
 
 
 def test_dry_run_reports_both_collections_and_changes_nothing(make_index):

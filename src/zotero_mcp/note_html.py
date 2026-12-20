@@ -35,6 +35,8 @@ _VOID = {"br", "hr", "img"}
 #: Gone with everything inside them.
 _DROP = {"script", "style", "iframe", "object", "embed", "noscript", "template", "svg", "math", "head", "title",
          "textarea", "select", "button", "form", "frame", "frameset", "canvas", "video", "audio"}
+#: These elements have no closing tag.
+_DROP_VOID = {"embed", "frame"}
 _BLOCK = {"p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "pre", "blockquote", "div"}
 _DIGITS = re.compile(r"\d{1,6}")
 _ATTRS = {  # tag -> attribute -> what its value must match (fullmatch)
@@ -94,6 +96,8 @@ class _Sanitizer(HTMLParser):
         self.dropping = 0
 
     def handle_starttag(self, tag, attrs):
+        if tag in _DROP_VOID:
+            return
         if self.dropping:
             self.dropping += tag == self.drop_tag
             return

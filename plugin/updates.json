@@ -3,9 +3,9 @@
     "chat@zotero-mcp": {
       "updates": [
         {
-          "version": "0.17.5",
-          "update_link": "https://github.com/54yyyu/zotero-mcp/releases/download/v0.17.5/zotero-agent.xpi",
-          "update_hash": "sha256:4ebad145cc456048f24669f5fa64a8f906e0e00e54f64741d371215fa63c418c",
+          "version": "0.18.0",
+          "update_link": "https://github.com/54yyyu/zotero-mcp/releases/download/v0.18.0/zotero-agent.xpi",
+          "update_hash": "sha256:0e9d3aaaf714e3c943685552922758e89a5ac562ca0125b9ac6948c56d63ee35",
           "applications": {
             "zotero": {
               "strict_min_version": "7.0"

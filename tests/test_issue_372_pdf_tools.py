@@ -69,6 +69,8 @@ def make_zotero_db(path, *, stored_filename="paper.pdf"):
         (f"storage:{stored_filename}",),
     )
     conn.execute("CREATE TABLE deletedItems (itemID INTEGER PRIMARY KEY)")
+    conn.execute("CREATE TABLE tags (tagID INTEGER PRIMARY KEY, name TEXT)")
+    conn.execute("CREATE TABLE itemTags (itemID INT, tagID INT, type INT)")
     conn.execute("CREATE TABLE itemData (itemID INT, fieldID INT, valueID INT)")
     conn.execute(
         "CREATE TABLE itemDataValues (valueID INTEGER PRIMARY KEY, value TEXT)"

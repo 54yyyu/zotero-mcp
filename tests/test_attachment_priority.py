@@ -127,6 +127,29 @@ class TestPickByPriority:
         picked = pick_by_priority([self.PDF, self.BIG_PDF], DEFAULT_ATTACHMENT_PRIORITY)
         assert picked == "paper-full.pdf"
 
+    @pytest.mark.parametrize("article", ["Simpson.pdf", "Sierra.pdf"])
+    @pytest.mark.parametrize("supplement", [
+        "paper_SI.pdf", "SUPPL-2.pdf", "supporting-information.pdf", "supplementary.pdf",
+        "appendix.pdf", "paper.ESM1.pdf", "paper-SI_02.pdf",
+    ])
+    def test_article_beats_larger_supplement(self, article, supplement):
+        """#895: the larger file used to win, so a big supplement beat the article."""
+        candidates = [("pdf", 2, (supplement, "SUP")), ("pdf", 1, (article, "ART"))]
+        assert pick_by_priority(candidates, identity=lambda value: value) == (article, "ART")
+
+    def test_a_supplement_alone_still_wins_its_bucket(self):
+        candidates = [("html", 9, ("page.html", "H")), ("pdf", 1, ("paper_SI.pdf", "S"))]
+        assert pick_by_priority(candidates, identity=lambda value: value) == ("paper_SI.pdf", "S")
+
+    @pytest.mark.parametrize(("first", "second"), [
+        (("article.pdf", "B"), ("Body.pdf", "A")),
+        (("Article.pdf", "A"), ("Article.pdf", "B")),
+    ])
+    def test_equal_sizes_break_ties_by_filename_and_key(self, first, second):
+        candidates = [("pdf", 1, first), ("pdf", 1, second)]
+        for order in (candidates, list(reversed(candidates))):
+            assert pick_by_priority(order, identity=lambda value: value) == first
+
     def test_a_category_absent_from_the_list_is_never_chosen(self):
         """Omitting "other" is how a caller opts out of everything else."""
         assert pick_by_priority([self.MD, self.TXT], ("pdf", "html")) is None
@@ -193,6 +216,19 @@ class TestLocalReaderHonorsPriority:
         assert source == "pdf"
         assert "paper.pdf" in text
 
+    def test_larger_supplement_loses_to_article_and_is_named(self, pdf_and_markdown):
+        attachments, resolved = pdf_and_markdown
+        supplement = resolved["PDFKEY01"].with_name("paper_SI.pdf")
+        supplement.write_bytes(b"x" * 10000)
+        attachments.insert(0, ("SUPKEY01", "storage:paper_SI.pdf", "application/pdf"))
+        resolved["SUPKEY01"] = supplement
+
+        result = _Reader(attachments, resolved).extract_fulltext_detailed(1, list_others=True)
+
+        assert (result.text, result.source) == ("text of paper.pdf", "pdf")
+        assert (result.attachment_key, result.filename) == ("PDFKEY01", "paper.pdf")
+        assert result.other_attachments == (("SUPKEY01", "paper_SI.pdf"), ("MDKEY001", "paper.md"))
+
     def test_markdown_first_reads_the_markdown(self, pdf_and_markdown):
         """#265 made Markdown readable; this makes it preferred."""
         attachments, resolved = pdf_and_markdown
@@ -247,6 +283,17 @@ class TestWebApiPathHonorsPriority:
             self._zot(), _parent(), priority=DEFAULT_ATTACHMENT_PRIORITY
         )
         assert details.key == "PDF00001"
+
+    def test_article_wins_over_supplement_with_md5(self):
+        supplement = _attachment("SUP00001", "paper_SI.pdf", "application/pdf", md5="a" * 32)
+        article = _attachment("PDF00001", "Simpson.pdf", "application/pdf", md5=None)
+        zot = self._zot()
+        zot._children["PAR00001"] = [supplement, article]
+
+        details = client_module.get_attachment_details(zot, _parent(), priority=DEFAULT_ATTACHMENT_PRIORITY)
+
+        assert details.key == "PDF00001"
+        assert details.other_attachments == (("SUP00001", "paper_SI.pdf"),)
 
     def test_markdown_first_prefers_the_markdown(self):
         details = client_module.get_attachment_details(
