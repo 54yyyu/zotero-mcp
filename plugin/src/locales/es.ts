@@ -151,7 +151,7 @@ const es: Catalog = {
   "browser.title": "Navegador de Zotero",
   "browser.setting": "Permitir que el agente navegue en Zotero",
   "browser.settingHint": "Se aplica a los chats nuevos con agentes compatibles. Al desactivarlo, se cierra el navegador.",
-  "browser.consent": "¿Permitir que este chat abra un navegador en Zotero y lea las páginas que visita? El texto puede enviarse al proveedor del agente. Toma el control antes de iniciar sesión.",
+  "browser.consent": "¿Permitir que el agente visite este sitio y lea sus páginas durante este chat? El texto puede enviarse al proveedor del agente. Toma el control antes de iniciar sesión.",
   "browser.address": "Dirección actual",
   "browser.back": "Atrás",
   "browser.take": "Tomar el control",

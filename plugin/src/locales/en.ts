@@ -151,7 +151,7 @@ const en = {
   "browser.title": "Zotero Browser",
   "browser.setting": "Let the agent browse in Zotero",
   "browser.settingHint": "Applies to new chats with compatible agents. Switching it off closes the browser.",
-  "browser.consent": "Allow this chat to open a browser window in Zotero and read the pages it visits? Page text may be sent to your agent’s provider. Use Take control before signing in.",
+  "browser.consent": "Allow the agent to visit this site and read its pages during this chat? Page text may be sent to your agent’s provider. Use Take control before signing in.",
   "browser.address": "Current address",
   "browser.back": "Back",
   "browser.take": "Take control",

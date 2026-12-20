@@ -151,7 +151,7 @@ const fr: Catalog = {
   "browser.title": "Navigateur Zotero",
   "browser.setting": "Autoriser l’agent à naviguer dans Zotero",
   "browser.settingHint": "S’applique aux nouvelles discussions avec des agents compatibles. Désactiver cette option ferme le navigateur.",
-  "browser.consent": "Autoriser cette discussion à ouvrir un navigateur dans Zotero et à lire les pages qu’il visite ? Le texte des pages peut être envoyé au fournisseur de l’agent. Prenez la main avant de vous connecter.",
+  "browser.consent": "Autoriser l’agent à visiter ce site et à lire ses pages pendant cette discussion ? Le texte des pages peut être envoyé au fournisseur de l’agent. Prenez la main avant de vous connecter.",
   "browser.address": "Adresse actuelle",
   "browser.back": "Précédent",
   "browser.take": "Prendre la main",

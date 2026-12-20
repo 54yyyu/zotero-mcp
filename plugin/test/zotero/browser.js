@@ -1,14 +1,43 @@
 // The installed XPI, real Gecko and a mock ACP bridge. All pages and credentials are fixtures.
-async function main({ plugin, win, Services, waitFor, log }) {
+async function main({ plugin, win, Zotero, Services, waitFor, log }) {
   const expect = (ok, message) => { if (!ok) throw new Error(message); };
   const { HttpServer } = win.ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");
+  const { classes: Cc, interfaces: Ci } = win.Components;
+  const overrides = Cc["@mozilla.org/network/native-dns-override;1"].getService(Ci.nsINativeDNSResolverOverride);
+  const hosts = ["publisher.test", "second.test"];
+  // Only this test's subscript sees public DNS answers for the two fixtures. Gecko itself routes the
+  // .test names to the local HTTP server. No production setting or build flag permits private addresses.
+  const dns = {
+    asyncResolve(host, ...args) {
+      return Services.dns.asyncResolve(hosts.includes(host) ? "93.184.216.34" : host, ...args);
+    },
+  };
+  const { clearData, io, obs, prompt, scriptSecurityManager, tm, uuid } = Services;
+  const scope = {
+    Zotero, ChromeUtils: win.ChromeUtils, Components: win.Components, Cc, Ci,
+    Services: { clearData, dns, io, obs, prompt, scriptSecurityManager, tm, uuid },
+  };
+  Services.scriptloader.loadSubScript(plugin.init.rootURI + "browser.js", scope);
+  plugin.browserModule = scope.ZoteroAgentBrowser;
   const site = new HttpServer();
+  site.start(-1);
+  const port = site.identity.primaryPort;
+  const base = "http://" + hosts[0] + ":" + port;
+  const other = "http://" + hosts[1] + ":" + port;
+  const local = "http://127.0.0.1:" + port;
+  let privateHits = 0;
+  site.registerPathHandler("/private", () => { privateHits++; });
+  site.registerPathHandler("/jump", (_req, res) => {
+    res.setStatusLine("1.1", 302, "Found");
+    res.setHeader("Location", other + "/next", false);
+  });
   const html = (body) => (_req, res) => {
     res.setHeader("Content-Type", "text/html; charset=utf-8", false);
     res.write("<!doctype html>" + body);
   };
   site.registerPathHandler("/", html(
     '<title>Publisher fixture</title><p>Guest article &#26085;&#26412;&#35486;</p>' +
+    '<img src="' + local + '/private">' +
     '<nav style="visibility:hidden"><a href="/collapsed">Collapsed menu</a></nav>' +
     '<a href="/login?state=remove-me#secret">Sign in</a>' +
     '<a style="opacity:0" href="/transparent">Transparent link</a>'
@@ -24,8 +53,6 @@ async function main({ plugin, win, Services, waitFor, log }) {
     html(signedIn ? '<title>Article</title><p>Signed-in article</p><a href="/next">Next page</a>' : "<p>Guest view</p>")(req, res);
   });
   site.registerPathHandler("/next", html("<p>Second page</p>"));
-  site.start(-1);
-  const base = "http://127.0.0.1:" + site.identity.primaryPort;
   const { host } = plugin.panel(win);
   const sessions = new Set();
   async function start(backend = "claude-code") {
@@ -61,6 +88,10 @@ async function main({ plugin, win, Services, waitFor, log }) {
   };
   Services.ww.registerNotification(observer);
   try {
+    for (const host of hosts) {
+      overrides.addIPOverride(host, "127.0.0.1");
+      site.identity.add("http", host, port);
+    }
     const off = await start();
     expect(await run(off, [["connect"]]) === null, "Browser was offered with the setting off");
     await off.close();
@@ -77,9 +108,12 @@ async function main({ plugin, win, Services, waitFor, log }) {
 
     const session = await start();
     log("connecting browser");
-    const first = await run(session, [["connect"], ["navigate", { url: "file:///tmp/private" }], ["navigate", { url: base }], ["read_page"]]);
-    const [connection, blocked, opened, page] = first;
+    const first = await run(session, [["connect"], ["navigate", { url: "file:///tmp/private" }],
+      ["navigate", { url: local + "/private" }], ["navigate", { url: base }], ["read_page"]]);
+    const [connection, blocked, loopback, opened, page] = first;
     expect(connection.init.result?.protocolVersion === "2025-11-25" && connection.initialized === 202 && connection.tools?.length === 4, "MCP handshake failed");
+    expect(connection.tools.every(t => t.readOnlyHint === (t.name === "read_page")), "Missing or incorrect tool annotations");
+    expect(loopback.error?.includes("public web") && prompts === 2, "Private navigation was offered or allowed");
     expect(connection.untrusted === 403 && connection.anonymous === 403, "Loopback endpoint accepted an untrusted request");
     expect(blocked.error?.includes("HTTP") && opened.status === "navigating", "URL validation or navigation failed: " + JSON.stringify([blocked, opened]));
     expect(page.text?.includes("Guest article 日本語"), "Rendered text missing: " + JSON.stringify(page));
@@ -108,13 +142,17 @@ async function main({ plugin, win, Services, waitFor, log }) {
     const [stale, article] = await run(session, [["follow_link", { index: 1 }], ["read_page"]]);
     expect(stale.error?.includes("unavailable"), "A link from the pre-handoff page could still be followed");
     expect(article.url === base + "/article" && article.text?.includes("Signed-in article") && window() === browserWindow, "Agent did not resume in the authenticated tab");
-    expect(Services.cookies.getCookiesFromHost("127.0.0.1", { userContextId: contextId }).some((cookie) => cookie.name === "account"), "Fixture never received an authenticated cookie");
+    expect(Services.cookies.getCookiesFromHost(hosts[0], { userContextId: contextId }).some((cookie) => cookie.name === "account"), "Fixture never received an authenticated cookie");
     const [, next] = await run(session, [["follow_link", { index: 1 }], ["read_page"]]);
     expect(next.text?.includes("Second page"), "Agent could not follow a link after handoff");
+    expect(prompts === 2, "Same-origin navigation asked again");
+    const [, redirected] = await run(session, [["navigate", { url: base + "/jump" }], ["read_page"]]);
+    expect(prompts === 3 && redirected.url === other + "/next", "A cross-site redirect did not ask for its own permission");
+    expect(privateHits === 0, "A private navigation or subresource reached the fixture");
 
     await session.close();
     await waitFor(() => browserWindow.closed, "browser closes with the chat");
-    expect(!Services.cookies.getCookiesFromHost("127.0.0.1", { userContextId: contextId }).some((cookie) => cookie.name === "account"), "Cookie survived browser close");
+    expect(!Services.cookies.getCookiesFromHost(hosts[0], { userContextId: contextId }).some((cookie) => cookie.name === "account"), "Cookie survived browser close");
     const resumed = await host.runtime.start({ backend: "claude-code", ...await host.prepareSession(), resumeSessionId: session.sessionId });
     sessions.add(resumed);
     const [, guest] = await run(resumed, [["navigate", { url: base + "/article" }], ["read_page"]]);
@@ -122,10 +160,11 @@ async function main({ plugin, win, Services, waitFor, log }) {
     const resumedWindow = window();
     await host.setSettings({ browser: false });
     await waitFor(() => resumedWindow.closed, "browser closes when disabled");
-    return { rendered: true, httpAuth: true, handoff: true, cookieIsolation: true, closed: true };
+    return { rendered: true, httpAuth: true, handoff: true, cookieIsolation: true, perSite: true, privateHits, closed: true };
   } finally {
     Services.ww.unregisterNotification(observer);
     for (const session of sessions) await session.close();
+    for (const host of hosts) overrides.clearHostOverride(host);
     await site.stop();
   }
 }

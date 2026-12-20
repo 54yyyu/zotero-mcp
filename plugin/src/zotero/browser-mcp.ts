@@ -1,5 +1,6 @@
 import type { SessionMcpServer } from "../types.ts";
-import { AgentBrowser, BROWSER_TOOLS, BrowserError, type BrowserLabel } from "./browser.ts";
+import { AgentBrowser, BROWSER_TOOLS, type BrowserLabel } from "./browser.ts";
+import { BrowserError } from "./browser-policy.ts";
 
 const PATH = "/mcp";
 const PROTOCOL_VERSIONS = ["2025-03-26", "2025-06-18", "2025-11-25"];
@@ -45,12 +46,31 @@ async function reply(browser: AgentBrowser, frame: Obj, turnActive: () => boolea
   }
 }
 
+export function browserModules() {
+  // Gecko internals can change across Zotero releases. Omit this optional server if a guard is unavailable.
+  if (typeof Zotero.HTTP?.newCookieContext !== "function" || typeof Services.dns?.asyncResolve !== "function"
+      || typeof Ci.nsIDNSService?.RESOLVE_TYPE_DEFAULT !== "number" || !Ci.nsIDNSAddrRecord
+      || typeof Ci.nsIContentPolicy?.TYPE_DOCUMENT !== "number" || !Ci.nsIHttpChannel
+      || typeof Components.results?.NS_BINDING_ABORTED !== "number"
+      || typeof Services.obs?.addObserver !== "function" || typeof Services.obs.removeObserver !== "function"
+      || typeof Services.clearData?.deleteDataFromOriginAttributesPattern !== "function"
+      || typeof ChromeUtils.registerWindowActor !== "function" || typeof ChromeUtils.unregisterWindowActor !== "function") return undefined;
+  let HttpServer, NetUtil;
+  try {
+    ({ HttpServer } = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs"));
+    ({ NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs"));
+  } catch { return undefined; }
+  if (typeof HttpServer !== "function" || typeof NetUtil?.readInputStreamToString !== "function") return undefined;
+  return { HttpServer, NetUtil };
+}
+
 /** A stateless Streamable HTTP server for a single ACP bridge process. Nothing is registered on Zotero's Connector server. */
 export function startBrowserMcp(win: any, register: () => void, label: (key: BrowserLabel) => string): SessionMcpServer | undefined {
-  if (typeof Zotero.HTTP.newCookieContext !== "function") return undefined;
-  const { HttpServer } = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");
-  const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
+  const modules = browserModules();
+  if (!modules) return undefined;
+  const { HttpServer, NetUtil } = modules;
   const server = new HttpServer();
+  if (typeof server.registerPathHandler !== "function" || typeof server.start !== "function" || typeof server.stop !== "function") return undefined;
   const browser = new AgentBrowser(win, register, label);
   const authorization = "Bearer " + Services.uuid.generateUUID().toString().slice(1, -1);
   let active = false;

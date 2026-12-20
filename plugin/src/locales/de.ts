@@ -151,7 +151,7 @@ const de: Catalog = {
   "browser.title": "Zotero-Browser",
   "browser.setting": "Den Agenten in Zotero browsen lassen",
   "browser.settingHint": "Gilt für neue Chats mit kompatiblen Agenten. Beim Ausschalten wird der Browser geschlossen.",
-  "browser.consent": "Darf dieser Chat ein Browserfenster in Zotero öffnen und die besuchten Seiten lesen? Seitentext kann an den Anbieter Ihres Agenten gesendet werden. Übernehmen Sie vor der Anmeldung die Kontrolle.",
+  "browser.consent": "Darf der Agent in diesem Chat diese Website besuchen und ihre Seiten lesen? Seitentext kann an den Anbieter Ihres Agenten gesendet werden. Übernehmen Sie vor der Anmeldung die Kontrolle.",
   "browser.address": "Aktuelle Adresse",
   "browser.back": "Zurück",
   "browser.take": "Kontrolle übernehmen",

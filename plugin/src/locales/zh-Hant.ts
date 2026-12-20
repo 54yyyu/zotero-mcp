@@ -151,7 +151,7 @@ const zhHant: Catalog = {
   "browser.title": "Zotero 瀏覽器",
   "browser.setting": "允許 Agent 在 Zotero 中瀏覽網頁",
   "browser.settingHint": "適用於使用相容 Agent 的新聊天。關閉此選項會關閉瀏覽器。",
-  "browser.consent": "是否允許目前的聊天開啟 Zotero 瀏覽器並讀取造訪的網頁？網頁文字可能傳送給 Agent 的服務提供者。請在登入前先接管瀏覽器。",
+  "browser.consent": "是否允許 Agent 在這次聊天中造訪此網站並讀取網頁？網頁文字可能傳送給 Agent 的服務提供者。請在登入前先接管瀏覽器。",
   "browser.address": "目前網址",
   "browser.back": "上一頁",
   "browser.take": "接管瀏覽器",

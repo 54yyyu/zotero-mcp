@@ -151,7 +151,7 @@ const ptBR: Catalog = {
   "browser.title": "Navegador do Zotero",
   "browser.setting": "Permitir que o agente navegue no Zotero",
   "browser.settingHint": "Aplica-se a novas conversas com agentes compatíveis. Desativar fecha o navegador.",
-  "browser.consent": "Permitir que esta conversa abra um navegador no Zotero e leia as páginas que visitar? O texto das páginas pode ser enviado ao provedor do agente. Assuma o controle antes de entrar.",
+  "browser.consent": "Permitir que o agente visite este site e leia suas páginas durante esta conversa? O texto das páginas pode ser enviado ao provedor do agente. Assuma o controle antes de entrar.",
   "browser.address": "Endereço atual",
   "browser.back": "Voltar",
   "browser.take": "Assumir o controle",

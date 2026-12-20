@@ -61,7 +61,7 @@ class ChatPlugin {
 
   private startBrowser(win: any, label: (key: BrowserLabel) => string) {
     if (!this.browserModule) {
-      const scope: any = { Zotero, Services, ChromeUtils, Cc, Ci };
+      const scope: any = { Zotero, Services, ChromeUtils, Components, Cc, Ci };
       Services.scriptloader.loadSubScript(this.init.rootURI + "browser.js", scope);
       this.browserModule = scope.ZoteroAgentBrowser;
     }

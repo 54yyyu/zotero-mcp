@@ -1,26 +1,28 @@
+import { BrowserError, checkDestination, guardRequests, webURI } from "./browser-policy.ts";
+
 const WINDOW_URI = "chrome://zotero-agent-browser/content/window.xhtml";
 export const PAGE_ACTOR = "ZoteroAgentPage";
 /** Gecko nsSandboxFlags.h. The browser has one visible tab and no auxiliary window manager. */
 const SANDBOXED_AUXILIARY_NAVIGATION = 0x2;
 const LOAD_TIMEOUT = 8000;
 
-export class BrowserError extends Error {}
-
 export type BrowserLabel = "browser.title" | "browser.consent" | "browser.address" | "browser.back" | "browser.take" | "browser.return";
 
+// Navigating replaces the current page and can trigger side effects on another site.
+const NAVIGATION = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 export const BROWSER_TOOLS = [
-  { name: "navigate", description: "Open an HTTP(S) URL in the visible Zotero browser.", inputSchema: {
+  { name: "navigate", description: "Open a public HTTP(S) URL in the visible Zotero browser with per-site permission.", inputSchema: {
     type: "object", properties: { url: { type: "string" } }, required: ["url"], additionalProperties: false,
-  } },
+  }, annotations: NAVIGATION },
   { name: "read_page", description: "Read bounded visible text and links from the current Zotero browser page.", inputSchema: {
     type: "object", properties: {}, additionalProperties: false,
   }, annotations: { readOnlyHint: true, openWorldHint: true } },
   { name: "follow_link", description: "Navigate to the link with this index in the last Zotero browser page result.", inputSchema: {
     type: "object", properties: { index: { type: "integer", minimum: 1 } }, required: ["index"], additionalProperties: false,
-  } },
+  }, annotations: NAVIGATION },
   { name: "hand_off", description: "Pause agent access so the user can sign in or interact in the same Zotero browser window.", inputSchema: {
     type: "object", properties: {}, additionalProperties: false,
-  } },
+  }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
 ] as const;
 
 interface Page {
@@ -41,16 +43,6 @@ interface View {
   snapshot?: { documentId: number; links: Page["links"] };
 }
 
-function webURI(value: unknown): any {
-  if (typeof value === "string" && value.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(value)) {
-    try {
-      const uri = Services.io.newURI(value);
-      if ((uri.schemeIs("https") || uri.schemeIs("http")) && uri.host && !uri.userPass) return uri;
-    } catch { /* invalid URL */ }
-  }
-  throw new BrowserError("Use an absolute HTTP or HTTPS URL without credentials.");
-}
-
 async function bounded<T>(win: any, promise: Promise<T>, message: string): Promise<T> {
   let timer: number | undefined;
   try {
@@ -67,7 +59,8 @@ export class AgentBrowser {
   #view: View | undefined;
   #window: any;
   #busy = false;
-  #approved: boolean | undefined;
+  #decisions = new Map<string, boolean>();
+  #turnActive = () => false;
   #closed = false;
   #owner: any;
   #register: () => void;
@@ -81,6 +74,7 @@ export class AgentBrowser {
 
   close(): void {
     this.#closed = true;
+    this.#decisions.clear();
     if (this.#window && !this.#window.closed) this.#window.close();
   }
 
@@ -91,15 +85,12 @@ export class AgentBrowser {
     };
     checkControl();
     if (this.#busy) throw new BrowserError("A browser operation is already running. Call browser tools one at a time.");
+    this.#turnActive = turnActive;
     this.#busy = true;
     try {
       switch (name) {
-        case "navigate": {
-          const uri = webURI(args["url"]);
-          const view = this.#view ?? await this.#open(checkControl);
-          checkControl();
-          return this.#navigate(view, uri);
-        }
+        case "navigate":
+          return await this.#navigate(webURI(args["url"]), checkControl);
         case "read_page":
           return await this.#read(this.#requireView(), checkControl);
         case "follow_link": {
@@ -111,7 +102,7 @@ export class AgentBrowser {
           if (!snapshot || !link || snapshot.documentId !== view.browser.browsingContext.currentWindowGlobal?.innerWindowId) {
             throw new BrowserError("That link is unavailable. Read the current page and choose a link from that result.");
           }
-          return this.#navigate(view, webURI(link.href));
+          return await this.#navigate(webURI(link.href), checkControl);
         }
         case "hand_off": {
           const view = this.#requireView();
@@ -132,14 +123,22 @@ export class AgentBrowser {
     return this.#view;
   }
 
-  async #open(checkControl: () => void): Promise<View> {
-    if (this.#approved === undefined) {
-      this.#approved = Services.prompt.confirm(this.#owner, this.#label("browser.title"), this.#label("browser.consent"));
-      checkControl();
+  #approve(origin: string, checkControl: () => void): void {
+    checkControl();
+    if (!this.#decisions.has(origin)) {
+      const allow = Services.prompt.confirm(this.#owner, this.#label("browser.title"), origin + "\n\n" + this.#label("browser.consent"));
+      checkControl(); // the dialog spins Gecko's event loop
+      this.#decisions.set(origin, allow);
     }
-    if (!this.#approved) throw new BrowserError("The user declined browsing in this chat.");
+    if (!this.#decisions.get(origin)) throw new BrowserError("The user declined access to this site.");
+  }
+
+  async #open(checkControl: () => void): Promise<View> {
     this.#register();
     const context = Zotero.HTTP.newCookieContext();
+    if (!Number.isSafeInteger(context?.id) || context.id <= 0 || typeof context.dispose !== "function") {
+      throw new BrowserError("Zotero Browser requires isolated cookie contexts.");
+    }
     let win: any;
     try {
       win = this.#owner.openDialog(WINDOW_URI, "", "chrome,dialog=no,resizable,centerscreen", null);
@@ -187,6 +186,9 @@ export class AgentBrowser {
     browser.setAttribute("messagemanagergroup", "zoteroAgentBrowser");
     browser.setAttribute("usercontextid", String(context.id));
     doc.getElementById("content").append(browser);
+    if (!browser.isRemoteBrowser || browser.browsingContext?.originAttributes?.userContextId !== context.id) {
+      throw new BrowserError("Zotero could not isolate the browser window.");
+    }
     browser.browsingContext.sandboxFlags |= SANDBOXED_AUXILIARY_NAVIGATION;
     const control = doc.getElementById("control");
     const back = doc.getElementById("back");
@@ -218,12 +220,33 @@ export class AgentBrowser {
     };
     browser.webProgress.addProgressListener(listener, Ci.nsIWebProgress.NOTIFY_LOCATION);
     win.addEventListener("unload", () => browser.webProgress?.removeProgressListener(listener), { once: true });
+    const unguard = guardRequests(context.id, async (uri, attrs, document) => {
+      // Human navigation does not grant the agent access. A later read must still ask.
+      const manual = view.manual;
+      const turnActive = this.#turnActive;
+      const current = () => {
+        if (this.#closed || this.#view !== view || manual !== view.manual) throw new BrowserError("Browser control changed.");
+        if (document && !manual && !turnActive()) throw new BrowserError("No active chat turn.");
+      };
+      const consent = document && !manual ? (origin: string) => this.#approve(origin, current) : undefined;
+      await checkDestination(this.#owner, uri, attrs, consent);
+      current();
+    });
+    win.addEventListener("unload", unguard, { once: true });
     view.setManual(false);
     location(browser.currentURI);
     return view;
   }
 
-  #navigate(view: View, uri: any): unknown {
+  async #navigate(uri: any, checkControl: () => void): Promise<unknown> {
+    const before = this.#view;
+    const revision = before?.revision;
+    await checkDestination(this.#owner, uri, before ? { userContextId: before.context.id } : {},
+      origin => this.#approve(origin, checkControl));
+    checkControl();
+    if (before !== this.#view || before?.revision !== revision) throw new BrowserError("The page changed. Read it again.");
+    const view = before ?? await this.#open(checkControl);
+    checkControl();
     view.snapshot = undefined;
     const triggeringPrincipal = Services.scriptSecurityManager.createNullPrincipal({ userContextId: view.context.id });
     view.browser.loadURI(uri, { triggeringPrincipal });
@@ -239,6 +262,11 @@ export class AgentBrowser {
       const frame = browser.browsingContext?.currentWindowGlobal;
       if (!browser.webProgress.isLoadingDocument && frame && /^https?:/.test(frame.documentURI?.spec ?? "")) {
         const revision = view.revision;
+        const uri = webURI(frame.documentURI.spec);
+        await checkDestination(this.#owner, uri, { userContextId: view.context.id },
+          origin => this.#approve(origin, checkControl));
+        checkControl();
+        if (this.#view !== view || revision !== view.revision || frame !== browser.browsingContext.currentWindowGlobal) continue;
         const actor = frame.getActor(PAGE_ACTOR);
         const page = await bounded<Page | { needsLogin: true } | null>(
           this.#owner, actor.sendQuery("readPage"), "The Zotero Browser page did not respond.",

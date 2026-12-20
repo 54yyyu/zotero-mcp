@@ -497,7 +497,7 @@ async function browse(server, calls) {
       const tools = await rpc("tools/list");
       const untrusted = await rpc("tools/list", {}, { ...headers, Origin: "http://example.test" });
       const anonymous = await rpc("tools/list", {}, {});
-      results.push({ init, initialized, tools: tools.result?.tools.map((tool) => tool.name), untrusted, anonymous });
+      results.push({ init, initialized, tools: tools.result?.tools.map(({ name, annotations }) => ({ name, ...annotations })), untrusted, anonymous });
     } else {
       const r = await rpc("tools/call", { name, arguments: args });
       const result = r.result?.content?.[0]?.text;
