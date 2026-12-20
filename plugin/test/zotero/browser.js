@@ -17,8 +17,6 @@ async function main({ plugin, win, Zotero, Services, waitFor, log }) {
     Zotero, ChromeUtils: win.ChromeUtils, Components: win.Components, Cc, Ci,
     Services: { clearData, dns, io, obs, prompt, scriptSecurityManager, tm, uuid },
   };
-  Services.scriptloader.loadSubScript(plugin.init.rootURI + "browser.js", scope);
-  plugin.browserModule = scope.ZoteroAgentBrowser;
   const site = new HttpServer();
   site.start(-1);
   const port = site.identity.primaryPort;
@@ -100,6 +98,20 @@ async function main({ plugin, win, Zotero, Services, waitFor, log }) {
     expect(await run(unsupported, [["connect"]]) === null, "Browser was offered without ACP HTTP support");
     await unsupported.close();
 
+    // First use the normal bundle loader and Gecko DNS. Even after consent, the fixture's
+    // loopback answer must block navigation before opening a window or touching the server.
+    consent = true;
+    const privateSite = await start();
+    const [privateResult] = await run(privateSite, [["navigate", { url: base + "/private" }]]);
+    expect(privateResult.error?.includes("public web") && prompts === 1 && !window() && privateHits === 0,
+      "A hostname resolving to loopback passed the native browser checks");
+    await privateSite.close();
+
+    // Model a public DNS answer for the remaining scenarios without permitting loopback in the plugin.
+    Services.scriptloader.loadSubScript(plugin.init.rootURI + "browser.js", scope);
+    plugin.browserModule = scope.ZoteroAgentBrowser;
+    consent = false;
+    prompts = 0;
     const denied = await start();
     const deniedResult = await run(denied, [["navigate", { url: base }], ["navigate", { url: base }]]);
     expect(deniedResult.every((r) => r.error?.includes("declined")) && prompts === 1 && !window(), "Declining browsing did not stop it");
@@ -134,9 +146,14 @@ async function main({ plugin, win, Zotero, Services, waitFor, log }) {
     const address = browserWindow.document.getElementById("address");
     expect(control.getAttribute("label") === "Return control to agent", "Handoff is not visible in the browser");
     const rect = browser.getBoundingClientRect();
-    const mouse = browserWindow.windowUtils;
-    mouse.sendMouseEvent("mousedown", rect.x + 30, rect.y + 30, 0, 1, 0);
-    mouse.sendMouseEvent("mouseup", rect.x + 30, rect.y + 30, 0, 1, 0);
+    // Gecko 153 moved mouse synthesis from nsIDOMWindowUtils to Window.
+    for (const type of ["mousedown", "mouseup"]) {
+      if (typeof browserWindow.synthesizeMouseEvent === "function") {
+        browserWindow.synthesizeMouseEvent(type, rect.x + 30, rect.y + 30, { button: 0, clickCount: 1 });
+      } else {
+        browserWindow.windowUtils.sendMouseEvent(type, rect.x + 30, rect.y + 30, 0, 1, 0);
+      }
+    }
     await waitFor(() => address.value.startsWith(base + "/article"), "user sign-in redirect");
     control.click();
     const [stale, article] = await run(session, [["follow_link", { index: 1 }], ["read_page"]]);
@@ -160,7 +177,7 @@ async function main({ plugin, win, Zotero, Services, waitFor, log }) {
     const resumedWindow = window();
     await host.setSettings({ browser: false });
     await waitFor(() => resumedWindow.closed, "browser closes when disabled");
-    return { rendered: true, httpAuth: true, handoff: true, cookieIsolation: true, perSite: true, privateHits, closed: true };
+    return { rendered: true, httpAuth: true, handoff: true, cookieIsolation: true, perSite: true, privateDNSBlocked: true, privateHits, closed: true };
   } finally {
     Services.ww.unregisterNotification(observer);
     for (const session of sessions) await session.close();

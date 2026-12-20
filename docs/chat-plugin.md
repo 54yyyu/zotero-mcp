@@ -6,7 +6,7 @@ The agent is not restricted by the panel: it can search the web, run shell comma
 
 ## Install
 
-You need Zotero 7 or newer (developed and tested on Zotero 10), [`zotero-cli`](cli.md) on your PATH (`uv tool install zotero-mcp-server`), and Node.js. The plugin ships inside the `zotero-mcp-server` wheel:
+You need Zotero 7–11, [`zotero-cli`](cli.md) on your PATH (`uv tool install zotero-mcp-server`), and Node.js. The plugin ships inside the `zotero-mcp-server` wheel:
 
 ```bash
 zotero-cli plugin           # where the .xpi is, and how to install it
@@ -129,7 +129,9 @@ The first visit to each site asks for your permission. Check the address in the 
 
 Choose **Take control** before entering credentials or when a site needs your input. The agent can also hand the window to you. Its browser tools pause until you choose **Return control to agent**. Tell the agent to continue in the chat after returning control. If you landed on a different site, the agent needs permission to read it. Page text shared with the agent may be sent to its provider.
 
-The browser has one tab and its own site session. It requires Zotero's isolated cookie contexts and Gecko's HTTP server, DNS, request observer and window actor APIs. If those dependencies are missing, you can still use chat. Closing the chat or turning the setting off closes the browser. Sites that require pop-ups or a separate browser for sign-in may need to be used in your regular browser. Use Zotero's usual import tools to add PDFs to the library.
+The browser has one tab and its own site session. It requires Zotero's isolated cookie contexts and Gecko's HTTP server, DNS, request observer and window actor APIs. These worked in testing with Zotero 11.0-beta.14 on macOS. If the browser dependencies are missing, you can still use chat.
+
+Closing the chat or turning the setting off closes the browser. Sites that require pop-ups or a separate browser for sign-in may need to be used in your regular browser. Use Zotero's usual import tools to add PDFs to the library.
 
 ## Skills and prompts
 
