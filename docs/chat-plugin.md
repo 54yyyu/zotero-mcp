@@ -6,7 +6,7 @@ The agent is not restricted by the panel: it can search the web, run shell comma
 
 ## Install
 
-You need Zotero 7 or newer (developed and tested on Zotero 10), [`zotero-cli`](cli.md) on your PATH (`uv tool install zotero-mcp-server`), and Node.js. The plugin ships inside the `zotero-mcp-server` wheel:
+You need Zotero 7–11, [`zotero-cli`](cli.md) on your PATH (`uv tool install zotero-mcp-server`), and Node.js. The plugin ships inside the `zotero-mcp-server` wheel:
 
 ```bash
 zotero-cli plugin           # where the .xpi is, and how to install it

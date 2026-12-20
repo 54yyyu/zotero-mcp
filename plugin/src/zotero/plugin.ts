@@ -27,9 +27,9 @@ class ChatPlugin {
   async startup(): Promise<void> {
     const t0 = Date.now();
     for (const win of Zotero.getMainWindows()) this.onMainWindowLoad(win);
-    const t1 = Components.utils.now();
+    const t1 = Date.now();
     this.registerPane();
-    this.timing.paneRegisterMs = Components.utils.now() - t1;
+    this.timing.paneRegisterMs = Date.now() - t1;
     Zotero.Reader.registerEventListener("renderTextSelectionPopup", this.onSelectionPopup, this.init.id); // Zotero drops it at shutdown
     this.timing.startupMs = Date.now() - t0;
     const first = Zotero.getMainWindow();
