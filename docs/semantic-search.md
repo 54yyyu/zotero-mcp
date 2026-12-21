@@ -7,7 +7,7 @@ pip install "zotero-mcp-server[semantic]"
 ```
 
 - **Vector-based similarity search** over your entire research library
-- **Multiple embedding models**: Default (free, local), OpenAI, Gemini, and Ollama
+- **Multiple embedding models**: Default (free, local), OpenAI, Gemini, Ollama, and HuggingFace models
 - **Similarity scores** with each result
 - **Auto-updating database** with configurable sync schedules
 
@@ -28,6 +28,7 @@ zotero-mcp setup --semantic-config-only
 - **OpenAI**: Better quality, requires API key (`text-embedding-3-small` or `text-embedding-3-large`)
 - **Gemini**: Better quality, requires API key (`gemini-embedding-001`)
 - **Ollama**: Runs locally via Ollama API (requires model name, e.g., 'qwen3-embedding')
+- **HuggingFace models**: Run locally with sentence-transformers, set in `config.json` rather than by setup.
 
 ### Instructions for query embeddings
 
@@ -153,6 +154,84 @@ reports an input that is too large, for example llama-server's
 `input (N tokens) is too large to process`. It is counted with OpenAI's
 tokenizer, so leave headroom for the model's own: `3000` for a model served
 with a 4096-token batch.
+
+### HuggingFace models
+
+Any embedding model on the [HuggingFace Hub](https://huggingface.co/models?library=sentence-transformers)
+that sentence-transformers can load runs locally, inside the Zotero MCP
+process, with no server or API key. sentence-transformers comes with the
+`[semantic]` extra. `zotero-mcp setup` does not offer these models, so set
+`embedding_model` in `~/.config/zotero-mcp/config.json` to the model's Hub
+name:
+
+```json
+{
+  "semantic_search": {
+    "embedding_model": "microsoft/harrier-oss-v1-270m"
+  }
+}
+```
+
+The model is named by `embedding_model` itself. The `ZOTERO_EMBEDDING_MODEL`
+environment variable takes a Hub name too, but only when `config.json` leaves
+`embedding_model` unset or at `"default"`.
+
+The model is downloaded from the Hub the first time it is used and cached in
+the HuggingFace cache (`~/.cache/huggingface` unless `HF_HOME` says otherwise).
+For a gated model, accept its license on the Hub and sign in with
+`hf auth login` or set `HF_TOKEN` first. Models are loaded with
+`trust_remote_code`, so a model repository that ships its own code runs it on
+your machine. Use models from sources you trust.
+
+`sentence-transformers` runs on PyTorch, and the PyTorch build decides which
+hardware is used. A build for your GPU runs the model there, otherwise it runs
+on the CPU. To install the build for your GPU, follow the official
+instructions:
+
+- NVIDIA (CUDA): [PyTorch Get Started](https://pytorch.org/get-started/locally/)
+- AMD (ROCm): [AMD's PyTorch on ROCm installation guide](https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/frameworks/pytorch/install.html)
+- Intel (XPU): [Getting Started on Intel GPU](https://docs.pytorch.org/docs/stable/notes/get_start_xpu.html)
+- Apple Silicon (MPS): [MPS backend](https://docs.pytorch.org/docs/stable/notes/mps.html)
+
+If you installed Zotero MCP with uv, see uv's
+[Using uv with PyTorch](https://docs.astral.sh/uv/guides/integration/pytorch/)
+guide.
+
+Then build the index, and rebuild it whenever you switch models:
+
+```bash
+zotero-mcp update-db --force-rebuild
+```
+
+For instruction-tuned models such as Qwen3-Embedding, see
+[Instructions for query embeddings](#instructions-for-query-embeddings).
+
+#### Long-context models and GPU memory
+
+By default each document is cut to the model's own `max_seq_length`. Some
+models have a very long default context (`microsoft/harrier-oss-v1-270m`
+accepts 32,768 tokens). Such a model needs a lot of GPU memory to initialize, even
+when the texts it is given are much shorter, and indexing can fail with
+`CUDA out of memory`. Two `embedding_config` keys limit that:
+
+```jsonc
+"semantic_search": {
+  "embedding_model": "microsoft/harrier-oss-v1-270m",
+  "embedding_config": {
+    "max_input_tokens": 512,   // cap on the model's max_seq_length
+    "batch_size": 8            // documents per forward pass (default 32)
+  }
+}
+```
+
+`max_input_tokens` lowers the model's `max_seq_length` after loading (it never
+raises it) and is counted with the model's own tokenizer. Truncation,
+passage sizing and the model all use the capped limit. `batch_size` sets
+sentence-transformers' encode batch size. Lower it on GPUs with little
+memory, including integrated GPUs that share system memory. A new
+`max_input_tokens` changes which text is embedded, so rebuild with
+`zotero-mcp update-db --force-rebuild` for it to apply to documents you have
+already indexed.
 
 ### OpenAI Batch API
 

@@ -78,7 +78,8 @@ def hf_args(monkeypatch):
     """
     seen = {}
 
-    def fake_init(self, model_name="Qwen/Qwen3-Embedding-0.6B", query_instruction=None):
+    def fake_init(self, model_name="Qwen/Qwen3-Embedding-0.6B", query_instruction=None,
+                  max_input_tokens=None, batch_size=None):
         seen["model_name"] = model_name
 
     monkeypatch.setattr(

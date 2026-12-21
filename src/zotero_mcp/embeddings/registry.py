@@ -187,6 +187,8 @@ def _huggingface_ef_factory(config: dict[str, Any]) -> Any:
     return HuggingFaceEmbeddingFunction(
         model_name=config.get("model_name", "Qwen/Qwen3-Embedding-0.6B"),
         query_instruction=config.get("query_instruction"),
+        max_input_tokens=config.get("max_input_tokens"),
+        batch_size=config.get("batch_size"),
     )
 
 

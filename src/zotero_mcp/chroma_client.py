@@ -1637,7 +1637,9 @@ def article_token_budget(
     ``max_input_tokens`` in ``embeddings/providers``). Gemini counts 3.5
     characters a token here, as its Batch API estimate does, though its
     truncation assumes 4. A sentence-transformers model's limit is its own
-    ``max_seq_length``, unknown without loading it. Only for estimates.
+    ``max_seq_length``, unknown without loading it, unless
+    ``max_input_tokens`` caps it (the real limit may then be lower still).
+    Only for estimates.
     """
     config = embedding_config or {}
     model_name = str(config.get("model_name") or "")
@@ -1651,7 +1653,7 @@ def article_token_budget(
         budget = (4.0, 256)
     else:
         budget = (4.0, None)
-    if embedding_model in ("openai", "ollama") and config.get("max_input_tokens"):
+    if embedding_model not in ("gemini", "default") and config.get("max_input_tokens"):
         budget = (budget[0], int(config["max_input_tokens"]))
     return budget
 
