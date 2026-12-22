@@ -191,6 +191,7 @@ but not follow a sub-command: `get --json metadata KEY` parses and
 ### `add url`
 
  - `<url>`
+ - `--translate` -- Use a local Zotero translation-server for one public URL
  - `--collections` -- Comma-separated collection keys, names, or paths
  - `-c, --collection` -- Collection key, name, or parent/child path (repeatable; not comma-split, so names with commas work)
  - `--tags` -- Tags (comma-separated, or a JSON array if a name has a comma)

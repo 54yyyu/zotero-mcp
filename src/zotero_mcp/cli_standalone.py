@@ -1055,7 +1055,8 @@ def cmd_add(args):
     elif args.subcommand == "folder":
         _add_folder(args, write_mod, collections, tags, if_exists, create_missing, ctx)
     elif args.subcommand == "url":
-        _out(args, "add url", text=write_mod.add_by_url(
+        adder = write_mod.add_from_web if args.translate else write_mod.add_by_url
+        _out(args, "add url", text=adder(
             url=args.url, collections=collections, tags=tags,
             attach_mode=args.attach_mode, if_exists=if_exists,
             create_missing_collections=create_missing, ctx=ctx,
@@ -2026,6 +2027,8 @@ def build_parser(*, argv: list[str] | None = None) -> argparse.ArgumentParser:
     afol.add_argument("--dry-run", action="store_true", help="Only show each PDF's DOI")
     aurl = add_sub.add_parser("url", help="Add item by URL")
     aurl.add_argument("url")
+    aurl.add_argument("--translate", action="store_true",
+                      help="Use a local Zotero translation-server for one public URL")
     _add_common_flags(aurl)
     aurl.add_argument("--attach-mode", choices=["auto", "linked_url", "import_file", "none", "required"], default="auto")
     afil = add_sub.add_parser("file", help="Add item from local file (.pdf/.epub)")

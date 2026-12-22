@@ -72,6 +72,53 @@ to communicate with Zotero" enabled in Settings → Advanced. Older versions hav
 local write endpoints at all; `zotero-mcp authorize-local` detects this and says so
 rather than opening a dialog that can't help.
 
+## Web translators and snapshots
+
+For one public landing page, `zotero_add_item` with `source_type="web"`
+uses the site-specific translators in [Zotero translation-server](https://github.com/zotero/translation-server).
+This is opt-in. Ordinary URL imports keep working without a service or browser.
+
+1. Run a current translation-server on the same machine as the MCP server.
+   Keep private-address access disabled and bind the port to loopback.
+   With Docker, run `docker run --rm -d -p 127.0.0.1:1969:1969 zotero/translation-server`.
+2. Set `ZOTERO_MCP_TRANSLATION_PORT=1969` in the MCP server environment.
+   The server sends the supplied URL to `http://127.0.0.1:<port>/web`.
+3. For optional HTML snapshots, install [SingleFile CLI](https://github.com/gildas-lormeau/single-file-cli)
+   and Chrome or Chromium. Set `ZOTERO_MCP_SINGLEFILE` to the absolute path of
+   the `single-file` executable (tested with 2.38.2). It must run directly,
+   without a shell. Restart the MCP server after changing its environment.
+
+For example, pass these arguments to `zotero_add_item`:
+
+```json
+{
+  "source": "https://arxiv.org/pdf/1706.03762",
+  "source_type": "web",
+  "collections": ["Reading/Transformers"],
+  "create_missing_collections": true
+}
+```
+
+The arXiv PDF link is translated via its abstract page. The new item keeps
+the translator's fields, automatic tags and child notes. For pages with a
+selection of results, supply the individual item's URL. A failed translation
+returns an error before filing anything. A match reuses the existing item
+under the usual `if_exists` rules and leaves its notes and files alone.
+
+Translation-server returns metadata without files. The importer fetches
+arXiv PDFs directly and tries the open-access sources for other DOI records.
+A snapshot can also supply a publisher's `citation_pdf_url` without a DOI.
+`attach_mode="none"` skips both PDF and snapshot. `"linked_url"` links the
+PDF only. `"required"` requires a PDF. If an attachment fails after creation,
+the result includes the saved parent key.
+
+Snapshot capture runs a separate headless browser with a fresh profile.
+It requests same-origin resources only, so external images or styles may be
+missing. The limit is 60 seconds and 32 MiB per snapshot. Use public URLs
+only. The browser has no logged-in session and translation-server may see
+different content on JavaScript-heavy pages. For untrusted sites, isolate
+the browser and translation service from private networks.
+
 ## Environment variables
 
 **Zotero connection:**

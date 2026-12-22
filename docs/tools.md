@@ -131,7 +131,7 @@ and `zotero_attach_file` are rejected, as are linked-file `path` updates through
 `zotero_update_item`. Remote identifiers, URLs, inline citations, and other
 metadata updates remain available.
 
-- `zotero_add_item`: Add items from a DOI, URL, ISBN, PMID, BibTeX, CSL JSON or a local file. Takes `collections` (keys, names or `parent/child` paths, validated before anything is created), `if_exists` (`"file"`, the default, reuses an item matching the DOI/arXiv ID/ISBN/URL and files it into missing collections; `"duplicate"` always creates a new item; `"skip"` leaves a match untouched) and `create_missing_collections`. The `zotero-cli add` commands default to `--if-exists file`.
+- `zotero_add_item`: Add items from a DOI, URL, ISBN, PMID, BibTeX, CSL JSON or a local file. Takes `collections` (keys, names or `parent/child` paths, validated before anything is created), `if_exists` (`"file"`, the default, reuses an item matching the DOI/arXiv ID/ISBN/URL and files it into missing collections; `"duplicate"` always creates a new item; `"skip"` leaves a match untouched) and `create_missing_collections`. The `zotero-cli add` commands default to `--if-exists file`. For one public URL, `source_type="web"` enables [Zotero web translators and optional snapshots](configuration.md#web-translators-and-snapshots).
 - `zotero_attach_file`: Attach a local file or a PDF URL to an existing item (returns the attachment key; skips a file already attached; URL-only when local paths are hidden)
 - `zotero_update_item`: Update metadata, tags and collection membership of one item
 - `zotero_batch_update`: Add or remove tags and Extra lines across many items

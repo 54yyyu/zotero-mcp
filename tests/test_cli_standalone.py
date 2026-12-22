@@ -520,7 +520,7 @@ class TestCmdAdd:
 
     def _args(self, **kwargs):
         defaults = dict(
-            verbose=False, collections=None, collection=None, tags=None,
+            verbose=False, collections=None, collection=None, tags=None, translate=False,
             if_exists="file", create_collections=False, attach_file=None,
         )
         defaults.update(kwargs)
@@ -528,7 +528,7 @@ class TestCmdAdd:
 
     def _run(self, args):
         mock_write = MagicMock()
-        for fn in ("add_by_doi", "add_by_url", "add_from_file",
+        for fn in ("add_by_doi", "add_by_url", "add_from_web", "add_from_file",
                    "add_by_isbn", "add_by_bibtex", "add_by_csl_json"):
             setattr(mock_write, fn,
                     create_autospec(getattr(write_tools, fn), return_value="ok"))
@@ -584,6 +584,14 @@ class TestCmdAdd:
         assert mock_write.add_by_url.call_args.kwargs["url"] == (
             "https://arxiv.org/abs/2301.00001"
         )
+
+    def test_translate_url(self):
+        args = build_parser().parse_args(
+            ["add", "url", "https://example.org/paper", "--translate", "-c", "Reading"]
+        )
+        mock_write = self._run(args)
+        mock_write.add_by_url.assert_not_called()
+        assert mock_write.add_from_web.call_args.kwargs["collections"] == ["Reading"]
 
     def test_add_doi_forwards_if_exists_and_create_flags(self):
         args = self._args(subcommand="doi", doi="10.1234/test",
