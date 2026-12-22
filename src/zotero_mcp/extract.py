@@ -143,7 +143,7 @@ _MEMO_MAX_ENTRIES = 3
 _MEMO_MAX_CHARS = 8_000_000
 
 _ParseKey = tuple[str, int, int]
-_parse_memo: "OrderedDict[_ParseKey, ExtractedDoc]" = OrderedDict()
+_parse_memo: OrderedDict[_ParseKey, ExtractedDoc] = OrderedDict()
 _memo_lock = threading.Lock()
 _parse_lock = threading.Lock()
 
@@ -263,6 +263,130 @@ def _repaired_pdf(path: str) -> bytes | None:
             _repair_memo.clear()
             _repair_memo[key] = data
     return data
+
+
+#: The glyph names of 3B2 / Advent fonts (``AdvTimes``, ``AdvP5958``; journals
+#: typeset around 1998 to 2008): ``C`` and the character's code in Adobe's
+#: StandardEncoding, sometimes with a suffix (``C40._``).
+_NUMBERED_GLYPH = re.compile(r"/C(\d{1,3})(?:\._)?")
+#: Only these fonts are known to number their glyphs that way.
+_NUMBERED_GLYPH_FONT = re.compile(r"/(?:[A-Z]{6}\+)?Adv")
+
+#: StandardEncoding where it differs from ASCII, without the free-standing accents (193 to 207).
+_STANDARD_ENCODING = {
+    39: "\u2019", 96: "\u2018", 161: "\u00a1", 162: "\u00a2", 163: "\u00a3", 164: "\u2044", 165: "\u00a5", 166: "\u0192",
+    167: "\u00a7", 168: "\u00a4", 169: "'", 170: "\u201c", 171: "\u00ab", 172: "\u2039", 173: "\u203a", 174: "fi",
+    175: "fl", 177: "\u2013", 178: "\u2020", 179: "\u2021", 180: "\u00b7", 182: "\u00b6", 183: "\u2022", 184: "\u201a",
+    185: "\u201e", 186: "\u201d", 187: "\u00bb", 188: "\u2026", 189: "\u2030", 191: "\u00bf", 208: "\u2014", 225: "\u00c6",
+    227: "\u00aa", 232: "\u0141", 233: "\u00d8", 234: "\u0152", 235: "\u00ba", 241: "\u00e6", 245: "\u0131", 248: "\u0142",
+    249: "\u00f8", 250: "\u0153", 251: "\u00df",
+}
+
+#: A font needs this many different letters among its numbered glyphs to be
+#: mapped. The symbol fonts of the same family use the names for other signs
+#: (``C35`` is not ``#`` there) and have at most four.
+_NUMBERED_GLYPH_MIN_LETTERS = 8
+
+
+def _numbered_glyph_map(differences: str) -> dict[int, str] | None:
+    """Character code to text for a font whose glyphs are all named by number, else None."""
+    mapping: dict[int, str] = {}
+    code = 0
+    for token in re.findall(r"/[^\s/\[\]]+|\d+", differences):
+        if token[0] != "/":
+            code = int(token)
+            continue
+        if token != "/.notdef":
+            named = _NUMBERED_GLYPH.fullmatch(token)
+            if named is None:
+                return None
+            if code > 255:
+                return None
+            number = int(named[1])
+            mapping[code] = _STANDARD_ENCODING.get(number) or (chr(number) if 32 <= number < 127 else "\ufffd")
+        code += 1
+    letters = {char for char in mapping.values() if char.isascii() and char.isalpha()}
+    return mapping if len(letters) >= _NUMBERED_GLYPH_MIN_LETTERS else None
+
+
+def _to_unicode_cmap(mapping: dict[int, str]) -> bytes:
+    entries = [f"<{code:02x}> <{text.encode('utf-16-be').hex()}>" for code, text in mapping.items()]
+    blocks = [entries[start:start + 100] for start in range(0, len(entries), 100)]
+    return "\n".join([
+        "/CIDInit /ProcSet findresource begin", "12 dict begin", "begincmap",
+        "/CMapName /Adobe-Identity-UCS def", "/CMapType 2 def",
+        "1 begincodespacerange", "<00> <ff>", "endcodespacerange",
+        *(line for block in blocks for line in (f"{len(block)} beginbfchar", *block, "endbfchar")),
+        "endcmap", "CMapName currentdict /CMap defineresource pop", "end", "end",
+    ]).encode("ascii")
+
+
+def _with_numbered_glyphs_mapped(path: str) -> bytes | None:
+    """The PDF with a Unicode map added to each font that names its glyphs by number.
+
+    Such a font has no map of its own, and neither pdf-inspector nor PyMuPDF
+    reads the names: the page comes out as control characters. The names do
+    carry the text, so with a map written from them both parsers read the
+    page. None when the file has no such font, or PyMuPDF is not installed.
+    """
+    try:
+        import pymupdf
+    except ImportError:
+        try:
+            import fitz as pymupdf  # PyMuPDF 1.24.2
+        except ImportError:
+            return None
+    try:
+        with pymupdf.open(path) as pdf:
+            if not pdf.is_pdf or pdf.needs_pass:
+                return None
+            mapped = 0
+            for xref in range(1, pdf.xref_length()):
+                if pdf.xref_get_key(xref, "Type")[1] != "/Font" or pdf.xref_get_key(xref, "ToUnicode")[0] != "null":
+                    continue
+                if not _NUMBERED_GLYPH_FONT.match(pdf.xref_get_key(xref, "BaseFont")[1]):
+                    continue
+                kind, encoding = pdf.xref_get_key(xref, "Encoding")
+                if kind == "xref":
+                    encoding = pdf.xref_object(int(encoding.split()[0]), compressed=True)
+                differences = re.search(r"/Differences\s*\[(.*?)\]", encoding, re.DOTALL)
+                mapping = differences and _numbered_glyph_map(differences[1])
+                if not mapping:
+                    continue
+                cmap = pdf.get_new_xref()
+                pdf.update_object(cmap, "<<>>")
+                pdf.update_stream(cmap, _to_unicode_cmap(mapping))
+                pdf.xref_set_key(xref, "ToUnicode", f"{cmap} 0 R")
+                mapped += 1
+            return pdf.tobytes() if mapped else None
+    except Exception as exc:
+        logger.debug("Could not map the numbered glyphs of %s: %s", path, exc)
+        return None
+
+
+def _read_numbered_glyphs(path: str, result, wanted: list[int] | None):
+    """``(result, data)`` after a second read of a file whose fonts name their glyphs by number.
+
+    ``data`` is the copy with the Unicode maps, for the recovery routes to
+    read as well; None when the first read stands. A whole read has its fonts
+    looked at only when pdf-inspector flagged a page, as it did in every such
+    file measured. A read of some pages cannot tell whether another page is
+    flagged, so it always looks: a page must read the same alone and in the
+    whole.
+    """
+    if wanted is None and not any(page.needs_ocr for page in result.pages):
+        return result, None
+    data = _with_numbered_glyphs_mapped(path)
+    if data is None:
+        return result, None
+    try:
+        reread = _pdf_inspector().extract_pages_markdown_bytes(data, pages=wanted)
+    except Exception as exc:
+        logger.debug("pdf-inspector could not read the mapped copy of %s: %s", path, exc)
+        return result, None
+    if [page.page for page in reread.pages] != [page.page for page in result.pages]:
+        return result, None
+    return reread, data
 
 
 def _inspect(function: str, path: str, **kwargs):
@@ -549,6 +673,21 @@ def _reads_as_cipher(text: str) -> bool:
     return shifted > len(capitals) * _MIN_SHIFTED_VOWEL_SHARE and vowels < len(capitals) * _MAX_VOWEL_SHARE
 
 
+def _is_garbled(raw: str) -> bool:
+    """A whole-document text no route may return: a cipher, or glyph numbers.
+
+    Glyph numbers come out as control characters or, where the parser drops
+    those, as what is left of them: punctuation with few letters, digits or
+    mathematical signs.
+    """
+    visible = sum(1 for char in raw if not char.isspace())
+    readable = sum(unicodedata.category(char)[0] in "LMN" or unicodedata.category(char) == "Sm" for char in raw)
+    if readable < visible * _TEXT_LAYER_MIN_LETTER_SHARE:
+        return True
+    controls = sum(map(_is_control, raw)) + raw.count("\ufffd")
+    return controls > visible * _TEXT_LAYER_MAX_CONTROL_SHARE or _reads_as_cipher(_replace_controls(raw))
+
+
 def _clean_ocr_layer(raw: str) -> str | None:
     """An OCR layer's text, or None when it carries characters a sound layer lacks."""
     if _reads_as_cipher(_replace_controls(raw)):
@@ -734,7 +873,114 @@ def _in_column_order(items: list) -> list:
     return ordered + sorted(band, key=lambda i: i.x >= middle)
 
 
+#: A run of letters longer than nearly every word. pdf-inspector misses the
+#: narrow word gaps of some typesetters (``thestrategythatproduces``); a page
+#: with this many such runs is compared with PyMuPDF's reading, whatever its length.
+_RUN_TOGETHER = re.compile(r"[A-Za-z]{25,}")
+_RUN_TOGETHER_MIN_RUNS = 3
+#: The page is taken from PyMuPDF when that finds this many times the words in
+#: about the same letters (at least this share of them).
+_RUN_TOGETHER_MIN_WORD_GAIN = 1.25
+_RUN_TOGETHER_MIN_LETTER_SHARE = 0.9
+
+#: A page is incomplete when PyMuPDF reads at least this many times the letters
+#: and this many more words, and most of what pdf-inspector read is among them.
+#: A publisher's footer of 50 to 70 words, which pdf-inspector leaves out, is
+#: not worth a page's headings and tables. Where pdf-inspector read next to
+#: nothing, a few words are enough, and the overlap is not asked for: what it
+#: did read is then often pieces of words that PyMuPDF splits elsewhere.
+_INCOMPLETE_MIN_LETTER_GAIN = 2
+_INCOMPLETE_MIN_NEW_WORDS = 100
+_INCOMPLETE_MIN_SHARED = 0.6
+_NEXT_TO_NOTHING_LETTER_GAIN = 4
+_NEXT_TO_NOTHING_MAX_READ = 60
+_NEXT_TO_NOTHING_MIN_WORDS = 20
+#: One layer must be this many times the size of the other to count as a different text.
+_LAYERS_MIN_SIZE_RATIO = 2
+
+#: What pdf-inspector's Markdown adds to a page's text (tags, link targets),
+#: and URLs, which are long, and doubled in a Markdown link.
+_MARKDOWN_EXTRAS = re.compile(r"</?(?:u|su[bp])>|\]\([^)\s]*\)|https?://[^\s\]]+")
+
+
+def _runs_together(markdown: str) -> bool:
+    return len(set(_RUN_TOGETHER.findall(_MARKDOWN_EXTRAS.sub(" ", markdown)))) >= _RUN_TOGETHER_MIN_RUNS
+
+
+def _separates_runs(read: str, found: str) -> bool:
+    """True when ``found`` has most of the runs in ``read`` as the same letters, in several words."""
+    runs = {run.casefold() for run in _RUN_TOGETHER.findall(read)}
+    # A long word hyphenated at a line end is one word, not a run with its spaces restored.
+    text = re.sub(r"[-\u00ad\u2010]\s*\n\s*", "", unicodedata.normalize("NFKC", found).casefold())
+    letters, whole = re.sub(r"[^a-z]", "", text), set(re.findall(r"[a-z]{25,}", text))
+    return sum(run in letters and run not in whole for run in runs) * 2 >= len(runs)
+
+
+def _letter_count(text: str) -> int:
+    return sum(map(str.isalpha, text))
+
+
+def _fuller_text(page, markdown: str, layers: _Layers) -> str | None:
+    """PyMuPDF's plain text for a page pdf-inspector read without flagging, when it reads far more.
+
+    Two losses go unflagged: words run together, and text left out (bitmap
+    Type 3 fonts, or a hidden OCR layer over an image that does not fill the
+    page). Markdown keeps the headings, so it stays wherever it is complete.
+    Two layers of similar size may be one text misread, which would come out
+    twice: such a page is left alone unless the layers are plain duplicates.
+    """
+    note = _TEXT_LAYER_NOTE
+    if _duplicate_layers(layers):
+        text = _one_layer(layers)
+        if text and text.startswith(_OCR_LAYER_NOTE):
+            note = _OCR_LAYER_NOTE
+        text = text and text.removeprefix(_TEXT_LAYER_NOTE).removeprefix(_OCR_LAYER_NOTE)
+    else:
+        sizes = [sum(len(word) * count for word, count in layer.items()) for layer in (layers.visible, layers.hidden)]
+        if min(sizes) * _LAYERS_MIN_SIZE_RATIO > max(sizes):
+            return None
+        smaller = min(sum(layers.visible.values()), sum(layers.hidden.values()))
+        shared = sum((layers.visible & layers.hidden).values())
+        if smaller > _NEXT_TO_NOTHING_MAX_READ and shared >= smaller * _DUPLICATE_LAYER_MIN_SHARE:
+            return None  # one layer repeats the other and adds to it; a title read twice does no harm
+        text = _clean_text_layer(page.plain())
+    if not text:
+        return None
+    read, found = _MARKDOWN_EXTRAS.sub(" ", markdown), _MARKDOWN_EXTRAS.sub(" ", text)
+    read_words, words = _words(read), _words(found)
+    read_total, total = sum(read_words.values()), sum(words.values())
+    read_letters, letters = _letter_count(read), _letter_count(found)
+    separated = (
+        _runs_together(markdown)
+        and _separates_runs(read, found)
+        and total >= _RUN_TOGETHER_MIN_WORD_GAIN * read_total
+        and letters >= _RUN_TOGETHER_MIN_LETTER_SHARE * read_letters
+    )
+    if read_total <= _NEXT_TO_NOTHING_MAX_READ and letters >= _NEXT_TO_NOTHING_LETTER_GAIN * read_letters:
+        completed = total >= _NEXT_TO_NOTHING_MIN_WORDS
+    else:
+        completed = (
+            letters >= _INCOMPLETE_MIN_LETTER_GAIN * read_letters
+            and total >= read_total + _INCOMPLETE_MIN_NEW_WORDS
+            and sum((read_words & words).values()) >= _INCOMPLETE_MIN_SHARED * read_total
+        )
+    return note + text if separated or completed else None
+
+
 def _recover_page(page, parsed, markdown: str) -> str | None:
+    """Text for one page, or None to keep pdf-inspector's Markdown.
+
+    A page pdf-inspector flagged goes through :func:`_recover_flagged_page`;
+    one it did not flag is replaced only when PyMuPDF reads far more of it.
+    """
+    layers = page.layers()
+    text = _recover_flagged_page(page, parsed, markdown, layers)
+    if text is None and not getattr(parsed, "needs_ocr", False):
+        text = _fuller_text(page, markdown, layers)
+    return text
+
+
+def _recover_flagged_page(page, parsed, markdown: str, layers: _Layers) -> str | None:
     """Text for one short page, or None to keep pdf-inspector's Markdown.
 
     Two routes, tried in order:
@@ -749,7 +995,6 @@ def _recover_page(page, parsed, markdown: str) -> str | None:
 
     A page whose two layers carry the same text gives one of them.
     """
-    layers = page.layers()
     primary = _words(markdown)
     blank = not markdown.strip()
     if layers.hidden:
@@ -828,23 +1073,49 @@ def _warn_pages_left_blank(path: str, needs_ocr: tuple[int, ...]) -> None:
     )
 
 
+def _unclip_ocr_layer(pdf, number: int) -> None:
+    """Lift the clip OCRmyPDF 17 puts on its own OCR layer, in the open document only.
+
+    It draws the layer as a form named ``OCR-…`` and gives it the page's
+    MediaBox as its ``BBox``, though the form is placed through a shift or a
+    rotation. On a rotated page, or one whose MediaBox does not start at 0,
+    the box then misses the text, and PyMuPDF rightly reads nothing there.
+    Only a form with that signature, drawn by the page itself, is changed; the
+    page still clips what lies outside it.
+    """
+    try:
+        mediabox = pdf[number].mediabox
+        for xref, name, invoker, *_ in pdf.get_page_xobjects(number):
+            kind, value = pdf.xref_get_key(xref, "BBox")
+            if invoker or not name.startswith("OCR-") or kind != "array":
+                continue
+            box = [float(side) for side in re.findall(r"-?\d*\.?\d+", value)]
+            if len(box) == 4 and all(abs(a - b) < 0.01 for a, b in zip(box, mediabox)):
+                pdf.xref_set_key(xref, "BBox", "[-100000 -100000 100000 100000]")
+    except Exception as exc:
+        logger.debug("Could not check the OCR layer of page %s: %s", number, exc)
+
+
 def _recover_pages(
     path: str,
     parsed_pages,
     markdown_pages: list[str],
+    data: bytes | None = None,
 ) -> tuple[list[str], set[int]]:
-    """Recover text for short pages that pdf-inspector left (nearly) empty.
+    """Recover text for pages that pdf-inspector left (nearly) empty or ran together.
 
     Short means under ``_OCR_RECOVERY_MAX_WORDS``: a scan's visible text is a
     download stamp, often with a running head and a footer. PyMuPDF reads
     the pages when it is installed; otherwise pdf-inspector's positional
     pass reads the pages it flagged and left blank, and a warning names the
     pages that stay blank. Each page number is decided once, so a page
-    requested twice comes back the same both times. Returns the pages and
+    requested twice comes back the same both times. ``data`` is the copy the
+    pages were parsed from, when it is not the file. Returns the pages and
     the page numbers recovered.
     """
     candidates = [
-        index for index, text in enumerate(markdown_pages) if len(text.split()) < _OCR_RECOVERY_MAX_WORDS
+        index for index, text in enumerate(markdown_pages)
+        if len(text.split()) < _OCR_RECOVERY_MAX_WORDS or _runs_together(text)
     ]
     if not candidates:
         return markdown_pages, set()
@@ -859,12 +1130,13 @@ def _recover_pages(
     out = list(markdown_pages)
     decided: dict[int, str | None] = {}
     try:
-        with pymupdf.open(path) as pdf:
+        with pymupdf.open(stream=data, filetype="pdf") if data else pymupdf.open(path) as pdf:
             for index in candidates:
                 parsed = parsed_pages[index]
                 number = parsed.page
                 if number not in decided:
                     try:
+                        _unclip_ocr_layer(pdf, number)
                         decided[number] = _recover_page(
                             _MuPage(pdf[number], pymupdf), parsed, markdown_pages[index]
                         )
@@ -977,7 +1249,7 @@ def extract_pdf(
         fallback = can_fall_back and _text_layer_fallback(
             pdf_inspector, path, wanted=wanted, total=total, truncated=truncated,
         )
-        if not fallback or _reads_as_cipher(_replace_controls(fallback.text)):
+        if not fallback or _is_garbled(fallback.text):
             raise
         logger.info(
             "pdf-inspector markdown failed for %s (%s); used the text layer",
@@ -988,11 +1260,13 @@ def extract_pdf(
     if total is None:
         total = len(result.pages)
 
+    result, data = _read_numbered_glyphs(path, result, wanted)
     page_numbers = tuple(page.page for page in result.pages)
     markdown_pages, recovered = _recover_pages(
         path,
         result.pages,
         [page.markdown or "" for page in result.pages],
+        data,
     )
 
     # Scanner OCR layers (invisible text over a page image, as written by
@@ -1003,7 +1277,7 @@ def extract_pdf(
             pdf_inspector, path, wanted=wanted, total=total, truncated=truncated,
         )
         # A cipher the page gates rejected must not come back this way.
-        if fallback is not None and not _reads_as_cipher(_replace_controls(fallback.text)):
+        if fallback is not None and not _is_garbled(fallback.text):
             return fallback
     elif (
         pages is None
@@ -1412,7 +1686,7 @@ def select_attachment_rows(rows, priority=DEFAULT_ATTACHMENT_PRIORITY) -> list[s
 #: of that kind get. The semantic index stores it with each record (in
 #: :func:`extraction_fingerprint`) and reads a file again when it differs, so
 #: a fix reaches files that are already indexed.
-EXTRACT_REVISION = {"pdf": 1, "html": 1, "text": 1}
+EXTRACT_REVISION = {"pdf": 2, "html": 1, "text": 1}
 
 
 def _extraction_kind(path: str | Path) -> str:
