@@ -59,7 +59,8 @@ export async function openTarget(win: any, target: string | ZoteroRef): Promise<
     const att = Zotero.Items.getByLibraryAndKey(ref.libraryID, ref.attachmentKey);
     if (!att) throw new Error(t("open.noAttachment"));
     const location: Record<string, unknown> | undefined = ref.annotationKey ? { annotationID: ref.annotationKey } : ref.page ? { pageNumber: ref.page } : undefined;
-    if (!ref.quote) { await Zotero.Reader.open(att.id, alreadyOnPage(att, ref.page) ? undefined : location); return; }
+    // The guard only covers plain page jumps: an annotation is jumped to even when it sits on the page being read.
+    if (!ref.quote) { await Zotero.Reader.open(att.id, ref.annotationKey || !(await alreadyOnPage(att, ref.page)) ? location : undefined); return; }
     // A quote: an open reader just focuses (no page jump first), then flashes the words; never fails.
     const loaded = () => Zotero.Reader._readers.find((r: any) => r.itemID === att.id && !r._isTabClosed);
     const wasOpen = !!loaded();
@@ -67,7 +68,7 @@ export async function openTarget(win: any, target: string | ZoteroRef): Promise<
     for (let i = 0; !reader && i < 50; i++) { await Zotero.Promise.delay(100); reader = loaded(); } // a restored tab loads itself
     if (!reader) return;
     const found = await flashQuote(reader, ref.page, ref.quote).catch((e) => { Zotero.logError(e); return false; });
-    if (!found && wasOpen && location && !alreadyOnPage(att, ref.page)) reader.navigate(location);
+    if (!found && wasOpen && location && !(await alreadyOnPage(att, ref.page))) reader.navigate(location);
     return;
   }
   const item = Zotero.Items.getByLibraryAndKey(ref.libraryID, ref.itemKey!);
@@ -78,17 +79,26 @@ export async function openTarget(win: any, target: string | ZoteroRef): Promise<
 
 /**
  * The open reader is already showing `page`: jumping would only scroll to the top of the page the user is
- * reading, breaking their place, so the tab is just focused. Compared the way the PDF view resolves a
- * pageNumber: by page label first, then by 1-based number.
+ * reading, breaking their place, so the tab is just focused. The target is resolved the way each view does:
+ * the PDF view by page label first, then by 1-based number — a number can still name another page's label
+ * ("2" behind roman-numeral front matter) — while the Reading Mode view moves on an exact label match only,
+ * so there only a matching label keeps the place.
  */
-function alreadyOnPage(att: any, page: string | undefined): boolean {
+async function alreadyOnPage(att: any, page: string | undefined): Promise<boolean> {
   if (!page) return false;
   const reader = Zotero.Reader._readers?.find((r: any) => r.itemID === att.id && !r._isTabClosed);
   const st = reader ? viewStats(reader) : null;
   if (!st) return false;
   if (st.pageLabel === page) return true;
   const n = Number(page);
-  return Number.isInteger(n) && st.pageIndex === n - 1;
+  if (!Number.isInteger(n)) return false;
+  const view = reader._internalReader?._lastView;
+  if (view?._pageLabelsPromise) {
+    await view._pageLabelsPromise;
+    const i = (view._pageLabels ?? []).indexOf(page);
+    return i >= 0 ? i === st.pageIndex : st.pageIndex === n - 1;
+  }
+  return false; // no label list (Reading Mode): the view moves on an exact label match only
 }
 
 /** Find `quote` on the cited page (or the one before or after) and let the reader flash it for 2 s: the view's

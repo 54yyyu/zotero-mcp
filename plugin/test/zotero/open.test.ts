@@ -99,3 +99,36 @@ test("a missed quote on a different page still falls back to a page jump", async
   assert.deepEqual(opened, [{ itemID: 42, location: undefined }]);
   assert.deepEqual(navigated, [{ pageNumber: "7" }]);
 });
+
+test("an annotation on the page already open still navigates to the annotation", async () => {
+  const opened = mockZotero(readerAt(42, 2, "3"));
+
+  await openTarget({}, "zotero://open-pdf/library/items/ABCDEFGH?page=3&annotation=ANN00001");
+
+  assert.deepEqual(opened, [{ itemID: 42, location: { annotationID: "ANN00001" } }]);
+});
+
+/** Give the reader a PDF view whose page labels are `labels`, as the view loads them. */
+function withLabels(reader: ReturnType<typeof readerAt>, labels: string[]) {
+  return {
+    ...reader,
+    _internalReader: { ...reader._internalReader, _lastView: { _pageLabels: labels, _pageLabelsPromise: Promise.resolve() } },
+  };
+}
+
+test("a numeric citation naming another page's label still navigates", async () => {
+  // roman-numeral front matter: the view resolves "2" to that label, not to the 2nd physical page
+  const opened = mockZotero(withLabels(readerAt(42, 1, "ii"), ["i", "ii", "1", "2"]));
+
+  await openTarget({}, "zotero://open-pdf/library/items/ABCDEFGH?page=2");
+
+  assert.deepEqual(opened, [{ itemID: 42, location: { pageNumber: "2" } }]);
+});
+
+test("a number with no matching label still matches by the 1-based page number", async () => {
+  const opened = mockZotero(withLabels(readerAt(42, 2, "1"), ["i", "ii", "1", "2"]));
+
+  await openTarget({}, "zotero://open-pdf/library/items/ABCDEFGH?page=3");
+
+  assert.deepEqual(opened, [{ itemID: 42, location: undefined }]);
+});
