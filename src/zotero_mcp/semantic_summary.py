@@ -25,6 +25,8 @@ def format_chunking_status(status: dict) -> str:
         if isinstance(max_tokens, (int, float)) and max_tokens < 2000:
             return f"disabled (item-level indexing; only the first ~{int(max_tokens)} tokens of each item are searchable)"
         return "disabled (item-level indexing)"
+    if chunking.get("strip_reference_lists"):
+        return "enabled, reference lists left out"
     return "enabled"
 
 
