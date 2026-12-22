@@ -384,6 +384,7 @@ class TestCopyItemsExecution:
         assert len(target_zot.created) == 2
         att_created = target_zot.created[1]
         assert att_created["itemType"] == "attachment"
+        assert att_created["title"] == "Online Version"
         assert att_created["url"] == "https://example.com/paper.html"
         assert att_created["parentItem"] == "KEY0000"
 
@@ -429,7 +430,7 @@ class TestCopyItemsExecution:
 
         attached_files = []
 
-        def fake_attach_and_verify(write_zot, display_name, path, item_key, ctx, content_type=None):
+        def fake_attach_and_verify(write_zot, display_name, path, item_key, ctx, content_type=None, **kwargs):
             attached_files.append((display_name, Path(path).read_bytes(), item_key))
             return True, "", "NEW_ATT_KEY"
 
@@ -760,7 +761,7 @@ class TestCopiedFileGoesToWebDAVFirst:
         """Record what reaches _webdav_first_attach; Zotero Storage must not be used."""
         calls = []
 
-        def webdav_first(write_zot, filename, path, parent_key, ctx, content_type=None):
+        def webdav_first(write_zot, filename, path, parent_key, ctx, content_type=None, **kwargs):
             calls.append((write_zot, filename, Path(path).read_bytes(), parent_key, content_type))
             return " (uploaded to WebDAV as NEWATT01.zip)"
 
@@ -772,6 +773,110 @@ class TestCopiedFileGoesToWebDAVFirst:
 
     def _copy(self, ctx, child=None):
         return _copy_attachment(child or self._child(), "TARGET", "KEY0000", [], (None, None), ctx)
+
+    @pytest.mark.parametrize("target_fixture", ["fake_zot", "fake_local_zot"])
+    def test_copy_preserves_download_metadata(self, request, target_fixture, dummy_ctx):
+        target = request.getfixturevalue(target_fixture)
+        url = "https://example.org/files/1?format=pdf&topic=token#page=2"
+        child = self._child(
+            title="Supplementary Information", linkMode="imported_url", url=url,
+            relations={"dc:relation": ["http://zotero.org/groups/1/items/OTHER001"]},
+        )
+        name, reason = _copy_attachment(child, target, "PARENT01", [], (None, None), dummy_ctx)
+
+        assert reason is None
+        assert name == "File: paper.pdf"
+        [(items, parent)] = target.uploaded
+        assert parent == "PARENT01"
+        [item] = items
+        assert item["title"] == "Supplementary Information"
+        assert Path(item["filename"]).name == "paper.pdf"
+        assert item["linkMode"] == "imported_url"
+        assert item["url"] == url
+        assert item["contentType"] == "application/pdf"
+        assert not item.get("relations")
+
+    @pytest.mark.parametrize("title", ["Full Text", "", None])
+    def test_stored_file_title_is_independent_of_filename(self, fake_zot, dummy_ctx, title):
+        child = self._child(title=title)
+        _, reason = _copy_attachment(child, fake_zot, "PARENT01", [], (None, None), dummy_ctx)
+        assert reason is None
+        [(pairs, parent)] = fake_zot.attached
+        [(display_title, path)] = pairs
+        assert (display_title, Path(path).name, parent) == (title or "paper.pdf", "paper.pdf", "PARENT01")
+
+    @pytest.mark.parametrize("url", [
+        "https://example.org/paper.pdf?X-Amz-Signature=secret",
+        "https://example.org/paper.pdf?sv=1&sig=secret",
+        "https://example.org/paper.pdf?token=secret",
+        "https://example.org/paper.pdf?format=pdf&access_token=secret",
+        "https://example.org/paper.pdf?Access%5FToken=secret",
+        "https://example.org/paper.pdf#token=secret",
+        "https://example.org/paper.pdf#state=1&access_token=secret",
+        "https://app.example.org/#/download?token=secret",
+        "https://example.org/paper.pdf#!/view?access_token=secret",
+        "https://example.org/paper.pdf?format=pdf;token=secret",
+        "https://user:secret@example.org/paper.pdf",
+        "file:///private/paper.pdf",
+        "https://[bad-host",
+        None,
+    ])
+    def test_unavailable_or_private_download_url_keeps_only_file_and_title(
+        self, fake_local_zot, dummy_ctx, url
+    ):
+        child = self._child(linkMode="imported_url", title="Full Text", url=url)
+        _, reason = _copy_attachment(child, fake_local_zot, "PARENT01", [], (None, None), dummy_ctx)
+        assert reason is None
+        [([item], _)] = fake_local_zot.uploaded
+        assert item["title"] == "Full Text"
+        assert item["linkMode"] == "imported_file"
+        assert "url" not in item
+        assert child["data"].get("url") == url
+
+    @pytest.mark.parametrize("url", [
+        "https://example.org/paper.pdf?X-Amz-Signature=secret",
+        "https://example.org/paper.pdf?access_token=secret",
+    ])
+    def test_withheld_url_is_not_copied_as_the_title(self, fake_local_zot, dummy_ctx, url):
+        child = self._child(linkMode="imported_url", title=url, url=url)
+        _, reason = _copy_attachment(child, fake_local_zot, "PARENT01", [], (None, None), dummy_ctx)
+        assert reason is None
+        [([item], _)] = fake_local_zot.uploaded
+        assert item["title"] == "paper.pdf"
+        assert "url" not in item
+
+    @pytest.mark.parametrize("title, expected", [
+        ("Downloaded from https://example.org/paper.pdf?X-Amz-Signature=secret", "paper.pdf"),
+        ("https://example.org/paper.pdf?token=secret ", "paper.pdf"),
+        ("(https://user:secret@example.org/paper.pdf)", "paper.pdf"),
+        ("Mirror: https://example.org/paper.pdf", "Mirror: https://example.org/paper.pdf"),
+    ])
+    def test_title_containing_a_withheld_url_falls_back_to_filename(
+        self, fake_zot, dummy_ctx, title, expected
+    ):
+        _, reason = _copy_attachment(self._child(title=title), fake_zot, "PARENT01", [], (None, None), dummy_ctx)
+        assert reason is None
+        [([(display_title, _path)], _parent)] = fake_zot.attached
+        assert display_title == expected
+
+    def test_retry_preserves_title_and_source_url(self, fake_local_zot, dummy_ctx, monkeypatch):
+        url = "https://example.org/supplement.pdf"
+        child = self._child(title="Supplement", linkMode="imported_url", url=url)
+
+        def reject_first(items, parentid=None):
+            if not items[0].get("key"):
+                return {"failure": items}
+            return {"success": items}
+
+        monkeypatch.setattr(fake_local_zot, "upload_attachments", reject_first)
+        monkeypatch.setattr(fake_local_zot, "item", lambda key: {
+            "data": dict(fake_local_zot.created[0], key=key, md5="abc")
+        })
+        _, reason = _copy_attachment(child, fake_local_zot, "PARENT01", [], (None, None), dummy_ctx)
+        assert reason is None
+        [shell] = fake_local_zot.created
+        assert (shell["title"], shell["filename"]) == ("Supplement", "paper.pdf")
+        assert (shell["linkMode"], shell["url"]) == ("imported_url", url)
 
     def test_the_file_goes_to_webdav(self, webdav_calls, dummy_ctx):
         name, reason = self._copy(dummy_ctx)
@@ -813,7 +918,7 @@ class TestCopiedFileGoesToWebDAVFirst:
         monkeypatch.setattr(_helpers, "_webdav_first_attach", lambda *a, **k: None)
         calls = []
 
-        def attach_and_verify(write_zot, filename, path, parent_key, ctx, content_type=None):
+        def attach_and_verify(write_zot, filename, path, parent_key, ctx, content_type=None, **kwargs):
             calls.append((write_zot, filename, Path(path).read_bytes(), parent_key, content_type))
             return True, "", "NEWATT01"
 
@@ -844,6 +949,19 @@ class TestCopyWithWebDAVConfigured:
         return {"key": "ATT_FILE", "data": {
             "itemType": "attachment", "linkMode": "imported_file", "title": "paper.pdf",
             "filename": "paper.pdf", "contentType": "application/pdf"}}
+
+    def test_webdav_shell_preserves_download_metadata(self, fake_zot, monkeypatch, dummy_ctx):
+        url = "https://example.org/supplement.pdf"
+        child = self._child()
+        child["data"].update(title="Supplement", linkMode="imported_url", url=url)
+        monkeypatch.setattr("zotero_mcp.webdav.upload_attachment_to_webdav", lambda **kw: ("abc", 123))
+        _, reason = _copy_attachment(child, fake_zot, "PARENT01", [], (None, None), dummy_ctx)
+
+        assert reason is None
+        [shell] = fake_zot.created
+        assert (shell["title"], shell["filename"]) == ("Supplement", "paper.pdf")
+        assert (shell["linkMode"], shell["url"]) == ("imported_url", url)
+        assert shell["parentItem"] == "PARENT01"
 
     def test_a_group_target_never_goes_to_the_personal_webdav(self, monkeypatch, dummy_ctx):
         """WebDAV settings belong to the personal library (#591)."""

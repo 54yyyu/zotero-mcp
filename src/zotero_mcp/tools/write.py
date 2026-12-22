@@ -14,7 +14,7 @@ import tempfile
 import time as _time
 import xml.etree.ElementTree as ET
 from typing import Literal, NamedTuple
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import parse_qsl, unquote, urljoin, urlparse
 
 import requests
 from pyzotero.zotero_errors import TooManyRequestsError, TooManyRetriesError
@@ -6898,6 +6898,41 @@ def _create_child(target_zot, payload) -> tuple[bool, str | None]:
     return False, str(res.get("failed", {}).get("0") if isinstance(res, dict) else res)
 
 
+def _copy_source_url(data: dict) -> str | None:
+    """Keep a download URL as metadata only, without sharing recognized credentials."""
+    if data.get("linkMode") != "imported_url":
+        return None
+    url = _utils.redact_signed_attachment_url(data).get("url")
+    if not isinstance(url, str):
+        return None
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+            return None
+    except ValueError:
+        return None
+    # A copy can reach other readers. Check token parameters in both parts
+    # because the entire URL, including the fragment, is stored as metadata.
+    # A hash route ("#/download?token=...") keeps its parameters after a "?"
+    # in the fragment, and some servers also separate parameters with ";".
+    for part in (parsed.query, parsed.fragment, parsed.fragment.partition("?")[2]):
+        pairs = parse_qsl(part.replace(";", "&"), keep_blank_values=True)
+        if any(name.casefold() in {"token", "access_token"} for name, _ in pairs):
+            return None
+    return url
+
+
+_URL_IN_TEXT_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+
+
+def _mentions_withheld_url(text: str) -> bool:
+    """True when *text* contains a URL that ``_copy_source_url`` would not copy."""
+    return any(
+        _copy_source_url({"itemType": "attachment", "linkMode": "imported_url", "url": url}) is None
+        for url in _URL_IN_TEXT_RE.findall(text)
+    )
+
+
 def _copy_attachment(child, target_zot, target_key, tags, file_clients, ctx) -> tuple[str, str | None]:
     """Copy one child attachment. Returns (display name, failure reason or None)."""
     child_key = child.get("key")
@@ -6915,6 +6950,15 @@ def _copy_attachment(child, target_zot, target_key, tags, file_clients, ctx) -> 
         return f"{title}", f"{link_mode} attachments are not copied"
 
     filename = data.get("filename") or f"{child_key}.pdf"
+    source_url = _copy_source_url(data)
+    # Some attachments use the download address itself as their title, or
+    # mention one in it. Don't reintroduce a withheld URL through the title.
+    if (
+        not data.get("title")
+        or (not source_url and title == data.get("url"))
+        or _mentions_withheld_url(title)
+    ):
+        title = filename
     local_client, web_client = file_clients
     try:
         with tempfile.TemporaryDirectory() as tmp:
@@ -6930,12 +6974,13 @@ def _copy_attachment(child, target_zot, target_key, tags, file_clients, ctx) -> 
             # Storage is refused with a 413 on an account over its quota.
             suffix = _helpers._webdav_first_attach(
                 target_zot, filename, str(download.path), target_key, ctx,
+                title=title, source_url=source_url,
                 content_type=data.get("contentType") or _helpers._guess_content_type(filename),
             )
             if suffix is None:
                 ok, suffix, _new_key = _helpers._attach_and_verify(
                     target_zot, filename, str(download.path), target_key, ctx,
-                    content_type=data.get("contentType"),
+                    content_type=data.get("contentType"), title=title, source_url=source_url,
                 )
             elif suffix.lstrip().startswith("(WARNING"):
                 ok = False
