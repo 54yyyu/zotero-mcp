@@ -3315,10 +3315,58 @@ def _unknown_fields_error(unknown: list[str], item_type: str) -> str:
     return msg
 
 
+def _update_report_value(data: dict, key: str):
+    """Compare metadata without treating omitted blanks or reordered sets as edits."""
+    value = data.get(key)
+    if key == "tags":
+        return sorted({tag["tag"] for tag in value or []})
+    if key == "collections":
+        return sorted(set(value or []))
+    if key == "creators":
+        return value or []
+    return "" if value is None else value
+
+
+def _format_update_value(data: dict, key: str) -> str:
+    if key == "url" and key in data and key not in _utils.redact_signed_attachment_url(data):
+        return "[redacted signed attachment URL]"
+    if key in ("tags", "collections", "creators"):
+        return repr(_update_report_value(data, key))
+    value = data.get(key)
+    return "(none)" if value is None else f"'{value}'"
+
+
+def _describe_item_update(before, sent, stored, changes, requested):
+    """Keep confirmed changes and show differences observed on read-back."""
+    different = {
+        key for key in requested if _update_report_value(sent, key) != _update_report_value(stored, key)
+    }
+    lines = [line for key, line in changes if key not in different]
+    for key, label in requested.items():
+        if key not in different:
+            continue
+        saved = _format_update_value(stored, key)
+        if _update_report_value(before, key) == _update_report_value(stored, key):
+            change = f"remained {saved}"
+        else:
+            change = f"{_format_update_value(before, key)} -> {saved}"
+        lines.append(f"- **{label}**: {change} (requested {_format_update_value(sent, key)})")
+
+    additional = []
+    for key in sorted(_schema.valid_fields(stored["itemType"]) - requested.keys() - {"path"}):
+        value = _update_report_value(stored, key)
+        if value != _update_report_value(sent, key) and value != _update_report_value(before, key):
+            label = _UPDATE_ITEM_API_TO_PARAM.get(key, key)
+            additional.append(f"- **{label}**: {_format_update_value(before, key)} -> {_format_update_value(stored, key)}")
+    if additional:
+        lines.extend(["", "Additional metadata changes seen on read-back:", *additional])
+    return lines, different
+
+
 @mcp.tool(
     name="zotero_update_item",
     description=(
-        "Change metadata on one item; only what you pass changes. fields: "
+        "Edit item metadata and report stored values. fields: "
         "{name: value} with snake_case names (title, date, doi, url, "
         "abstract, publication_title, short_title, book_title, citation_key, "
         "item_type, place, extra, volume, issue, pages, publisher, issn, "
@@ -3350,7 +3398,8 @@ def update_item(
     """
     Update metadata fields on an existing Zotero item.
 
-    Only what you pass is modified; everything else is left untouched.
+    After saving, read the item back from Zotero and report any differences
+    between the requested and stored values.
     Field names whose API key is not valid for the item's itemType (e.g.
     ``place`` on a ``journalArticle``) are reported as skipped rather
     than written; names that are not Zotero fields at all fail the call.
@@ -3415,7 +3464,9 @@ def update_item(
         # Fetch current item from write client for correct version
         item = _helpers._strip_unwritable_fields(write_zot.item(item_key))
         data = item.get("data", {})
-        changes = []
+        before = copy.deepcopy(data)
+        changes: list[tuple[str, str]] = []
+        requested: dict[str, str] = {}
 
         # Handle item_type migration first so subsequent field updates are
         # validated against the NEW type's schema. Reshape by merging old
@@ -3429,6 +3480,7 @@ def update_item(
         # are always preserved regardless of type.
         carried: list[tuple[str, str]] = []
         if item_type is not None:
+            requested["itemType"] = "item_type"
             old_item_type = data.get("itemType", "")
             if old_item_type != item_type:
                 try:
@@ -3460,7 +3512,7 @@ def update_item(
                 data = reshaped
                 item["data"] = data
                 changes.append(
-                    f"- **item_type**: '{old_item_type}' -> '{item_type}'"
+                    ("itemType", f"- **item_type**: '{old_item_type}' -> '{item_type}'")
                 )
 
         # Resolve each generic param to the item type's actual field key and
@@ -3495,27 +3547,29 @@ def update_item(
                 skipped.append(param_name)
                 continue
             accepted += 1
-            if actual in data:
-                old = data[actual]
-                if old != value:
-                    changes.append(f"- **{param_name}**: '{old}' -> '{value}'")
-            else:
-                changes.append(f"- **{param_name}**: (none) -> '{value}'")
+            requested[actual] = param_name
+            if actual in data and data[actual] == value:
+                continue
+            old = _format_update_value(data, actual)
             data[actual] = value
+            changes.append((actual, f"- **{param_name}**: {old} -> {_format_update_value(data, actual)}"))
 
         # Creators
         if creators is not None:
             if isinstance(creators, str):
                 creators = json.loads(creators)
             data["creators"] = creators
-            changes.append("- **creators**: updated")
+            requested["creators"] = "creators"
+            changes.append(("creators", "- **creators**: updated"))
 
         # Tags
         if tags is not None:
             tag_list = _helpers._normalize_str_list_input(tags, "tags")
             data["tags"] = [{"tag": t} for t in tag_list]
-            changes.append(f"- **tags**: replaced with {tag_list}")
+            requested["tags"] = "tags"
+            changes.append(("tags", f"- **tags**: replaced with {tag_list}"))
         elif add_tags is not None or remove_tags is not None:
+            requested["tags"] = "tags"
             to_add = _helpers._normalize_str_list_input(add_tags, "add_tags")
             to_remove = set(_helpers._normalize_str_list_input(remove_tags, "remove_tags"))
             # Existing tag dicts are kept verbatim so automatic (type 1)
@@ -3524,9 +3578,9 @@ def update_item(
                 data.get("tags", []), [{"tag": t} for t in to_add], to_remove
             )
             if add_tags is not None:
-                changes.append(f"- **tags**: added {to_add}")
+                changes.append(("tags", f"- **tags**: added {to_add}"))
             if remove_tags is not None:
-                changes.append(f"- **tags**: removed {list(to_remove)}")
+                changes.append(("tags", f"- **tags**: removed {list(to_remove)}"))
 
         # Collections — REPLACE membership (matches tags semantics and the
         # docstring contract). For incremental moves use
@@ -3534,6 +3588,7 @@ def update_item(
         # memberships. ``collections`` and ``collection_names`` may both be
         # supplied; the union of their resolved keys is the new membership.
         if collections is not None or collection_names is not None:
+            requested["collections"] = "collections"
             new_collections: list[str] = []
             if collections is not None:
                 new_collections.extend(
@@ -3555,7 +3610,7 @@ def update_item(
             if old_collections != deduped:
                 data["collections"] = deduped
                 changes.append(
-                    f"- **collections**: replaced {old_collections} -> {deduped}"
+                    ("collections", f"- **collections**: replaced {old_collections} -> {deduped}")
                 )
 
         # A skipped field is a dropped write, not a footnote. Reporting it
@@ -3586,9 +3641,22 @@ def update_item(
                 )
             return "No changes to apply." + skip_warning
 
+        sent = copy.deepcopy(data)
         resp = write_zot.update_item(item)
         if _helpers._handle_write_response(resp, ctx):
-            if skipped:
+            try:
+                stored = write_zot.item(item_key)["data"]
+                if not isinstance(stored, dict) or not stored.get("itemType"):
+                    raise ValueError("Missing item metadata in read-back")
+                lines, different = _describe_item_update(before, sent, stored, changes, requested)
+            except Exception:
+                return (
+                    f"Zotero accepted the update to item `{item_key}`, but could not verify the stored values. "
+                    "Read the item before retrying." + skip_warning
+                )
+            if different:
+                headline = f"Zotero accepted the update to item `{item_key}` with differences from the request:"
+            elif skipped:
                 headline = (
                     f"Partially updated item `{item_key}` — "
                     f"{len(changes)} applied, {len(skipped)} skipped:"
@@ -3596,11 +3664,12 @@ def update_item(
             else:
                 headline = f"Successfully updated item `{item_key}`:"
             carried_note = ""
+            carried = [(a, b) for a, b in carried if before.get(a) == stored.get(b)]
             if carried:
                 moves = ", ".join(f"{a} -> {b}" for a, b in carried)
                 carried_note = f"\n\nCarried over to the new type: {moves}"
             return (
-                f"{headline}\n\n" + "\n".join(changes) + carried_note
+                f"{headline}\n\n" + "\n".join(lines) + carried_note
                 + skip_warning
             )
         return "Failed to update item: write operation returned failure"
