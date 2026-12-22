@@ -69,5 +69,19 @@ async function main(ctx) {
   const r2 = await ctx.waitFor(() => readers()[0]?._internalReader && readers()[0], "reader reopened");
   await ctx.waitFor(() => r2._internalReader._state?.primaryViewStats?.pageIndex === 3, "fresh reader at page 4");
   out.missingFresh = "page jump";
+
+  // 5. a citation of the page already open keeps the place: the reader is focused, not jumped to the page top
+  const view2 = () => r2._internalReader._lastView;
+  const pv = () => view2()._iframeWindow.PDFViewerApplication.pdfViewer;
+  await ctx.waitFor(() => pv().container, "viewer ready");
+  pv().container.scrollTop += 250; // read into the middle of page 4
+  await ctx.sleep(300);
+  const y0 = pv().container.scrollTop;
+  check(y0 > 50, "scrolled into the page: " + y0);
+  await host.open(`zotero://open-pdf/library/items/${att.key}?page=4`); // no quote: a plain page citation
+  await ctx.sleep(500);
+  check(r2._internalReader._state.primaryViewStats.pageIndex === 3, "still on page 4");
+  check(pv().container.scrollTop === y0, "no jump to the page top: " + y0 + " -> " + pv().container.scrollTop);
+  out.samePage = "stays put";
   return out;
 }
