@@ -5376,6 +5376,7 @@ def _attach_from_url(write_zot, item_key, url, filename, ctx):
                 "Error: Downloaded file is under 1 KB — likely an error "
                 "page, not a real PDF."
             )
+        _helpers.run_pdf_hook(filepath, ctx)
         # Must run inside the with-block — temp file disappears on exit.
         return _upload_attachment(write_zot, item_key, filename, filepath, ctx)
 
