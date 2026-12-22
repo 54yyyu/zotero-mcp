@@ -40,6 +40,8 @@
 
 **Zotero MCP** connects your [Zotero](https://www.zotero.org/) research library with [ChatGPT](https://openai.com), [Claude](https://www.anthropic.com/claude), and other AI assistants (e.g., [Cherry Studio](https://cherry-ai.com/), [Chorus](https://chorus.sh), [Cursor](https://www.cursor.com/)) via the [Model Context Protocol](https://modelcontextprotocol.io/introduction). Search your library, read and annotate papers, add and organize items, and find research by meaning.
 
+> **Not affiliated with Zotero:** this is an independent, community-built project. It is not affiliated with, endorsed by, or sponsored by Zotero or the Corporation for Digital Scholarship. Zotero is a registered trademark of its owner.
+
 > **AI agents:** read [docs/for-agents.md](https://github.com/54yyyu/zotero-mcp/blob/main/docs/for-agents.md) first. It covers which route to use, setup, and the commands in one place.
 
 ## Three ways in
