@@ -191,6 +191,7 @@ const es: Catalog = {
   "settings.chat.thinkingHint": "Una fila “Pensamiento” contraída sobre cada respuesta.",
   "settings.chat.tools": "Expandir los pasos de herramientas",
   "settings.chat.toolsHint": "Muestra la entrada y la salida de cada paso sin hacer clic.",
+  "quota.label": "Cuota restante de Codex",
   "settings.chat.usage": "Mostrar tokens y coste",
   "settings.chat.usageHint": "Una línea pequeña bajo cada respuesta. Desactivado de forma predeterminada.",
   "settings.chat.openAtStart": "Abrir el panel al iniciar Zotero",

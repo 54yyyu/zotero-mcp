@@ -6,6 +6,7 @@ import { STYLES } from "./styles.ts";
 import { Look } from "./appearance.ts";
 import { clear, cleanTitle, clip, copyText, env, errMessage, h, icon, initEnv, setKids } from "./dom.ts";
 import { Composer } from "./composer.ts";
+import { QuotaBar } from "./quota.ts";
 import { imageChips, imageFiles } from "./images.ts";
 import { chatStats, contextFill, sentLine } from "./economy.ts";
 import type { Choices, SlashItem } from "./composer.ts";
@@ -40,6 +41,7 @@ class Panel {
   // Drawn by build(), and again when the interface language changes (relabel).
   private feed!: Feed;
   private composer!: Composer;
+  private quota!: QuotaBar;
   private app!: HTMLElement;
   private chatEl!: HTMLElement;
   private viewEl!: HTMLElement;
@@ -121,6 +123,7 @@ class Panel {
       },
       explain: () => this.send(t("answer.explainPrompt"), false), // the last answer again, the way a good teacher would start
     });
+    this.quota = new QuotaBar(() => host.runtime.codexQuota());
     this.composer = new Composer({
       search: (q) => host.search(q),
       chipFor: (hit) => host.chipFor(hit),
@@ -138,6 +141,7 @@ class Panel {
         return dropped.length + pics.length;
       },
       onPasteImages: (files) => void imageChips(files).then((pics) => { for (const c of pics) this.chips.add(c); if (pics.length) this.refreshChips(); }),
+      quota: this.quota.el,
       onRemoveChip: (c) => { this.chips.remove(c); this.refreshChips(); },
       onTogglePin: (c) => { this.chips.togglePin(c); this.refreshChips(); },
       onPick: (kind, id) => void this.pick(kind, id),
@@ -350,6 +354,7 @@ class Panel {
     if (this.applyLanguage()) this.relabel();
     this.onHealth();
     this.applyBehavior();
+    this.updateQuota();
     const key = this.readAgentKey();
     if (key !== this.agentKey) {
       this.agentKey = key;
@@ -519,8 +524,14 @@ class Panel {
     env.win.setTimeout(run, 120);
   }
 
+  private updateQuota(): void {
+    const s = this.host.getSettings();
+    this.quota.setEnabled(s.showCodexQuota && this.chat.backend === "codex" && s.auth.codex === "subscription");
+  }
+
   private render(): void {
     const c = this.chat;
+    this.updateQuota();
     const empty = c.tr.messages.length === 0;
     if (this.emptyShown !== empty) { this.emptyShown = empty; this.paintEmpty(); }
     if (!this.titleInput) { // an open rename edit is not clobbered by a repaint

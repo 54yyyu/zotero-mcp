@@ -195,9 +195,16 @@ export interface Catalog {
   effort?: string;
 }
 
+export interface CodexQuota {
+  fiveHour: number;
+  weekly: number;
+}
+
 export interface AgentRuntime {
   detect(): Promise<BackendStatus[]>;
   start(opts: StartOpts): Promise<AgentSession>;
+  /** Codex's official five-hour and weekly subscription limits, read through codex app-server. */
+  codexQuota(): Promise<CodexQuota>;
   /** The backend's models, modes and efforts. Cached after the first call (which starts a short-lived bridge). */
   catalog(backend: BackendId): Promise<Catalog>;
   /** The catalog if it is known without starting anything (a session said it, this run or an earlier one); undefined otherwise. */
@@ -320,6 +327,8 @@ export interface PanelSettings {
   expandTools: boolean;
   /** Tokens and cost under each answer. */
   showUsage: boolean;
+  /** Codex's official five-hour and weekly limits in the composer, for subscription chats only. */
+  showCodexQuota: boolean;
   /** The panel is open when Zotero starts. */
   openAtStart: boolean;
   /** The first-run welcome (agent choice and setup check) has been finished or skipped. */

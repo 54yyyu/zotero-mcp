@@ -6,6 +6,7 @@ import { AcpClient } from "./acp.ts";
 import { BACKENDS, BACKEND_IDS, backendOf, findClaudeExecutable, findCli, isNative, probeLogin, type BackendSpec } from "./backends.ts";
 import { ensureBridge, locateBridge, locateBundledCodex, systemCodexForChats } from "./bridges.ts";
 import { bridgeEnv, dirnameOf, findBinary, nodeEval, stripApiKeys, withPathFirst } from "./env.ts";
+import { readCodexQuota } from "./quotas.ts";
 import { AcpAgentSession } from "./session.ts";
 import { t } from "../i18n.ts";
 
@@ -170,6 +171,29 @@ export function createRuntime(opts: RuntimeOpts): AgentRuntime {
   }
 
   const runtime: AgentRuntime = {
+    async codexQuota() {
+      const spec = BACKENDS.codex;
+      const env = stripApiKeys(await spawner.baseEnv(), spec.apiKeyVars);
+      let command = env.CODEX_PATH;
+      const args: string[] = [];
+      if (!command) {
+        const node = await resolveNode(env);
+        const nodeEnv = node ? withPathFirst(env, dirnameOf(node)) : env;
+        const cli = await findCli(spawner, env, spec);
+        const bridge = node && await locateBridge(spawner, nodeEnv, node, bridgeDir, spec).catch(() => null);
+        const bundled = node && bridge ? await locateBundledCodex(spawner, nodeEnv, node, bridge) : null;
+        const own = node && bundled ? await systemCodexForChats(spawner, nodeEnv, node, cli, bundled) : null;
+        if (node && bundled && !own) {
+          command = node;
+          args.push(bundled.entry);
+        } else {
+          command = own ?? cli ?? undefined;
+        }
+        if (!command) throw new Error(t(spec.cli!.hint));
+      }
+      return readCodexQuota(await spawner.spawn(command, [...args, "app-server"], { env }));
+    },
+
     catalog(id: BackendId): Promise<Catalog> {
       if (id === "custom") return probeCatalog(id);
       let p = catalogs.get(id);

@@ -191,6 +191,7 @@ const en = {
   "settings.chat.thinkingHint": "A collapsed Thinking row above each answer.",
   "settings.chat.tools": "Expand tool steps",
   "settings.chat.toolsHint": "Show each step's input and output without a click.",
+  "quota.label": "Codex quota left",
   "settings.chat.usage": "Show tokens and cost",
   "settings.chat.usageHint": "A small line under each answer. Off by default.",
   "settings.chat.openAtStart": "Open the panel when Zotero starts",

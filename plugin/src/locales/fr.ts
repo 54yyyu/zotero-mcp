@@ -191,6 +191,7 @@ const fr: Catalog = {
   "settings.chat.thinkingHint": "Une ligne Réflexion repliée au-dessus de chaque réponse.",
   "settings.chat.tools": "Déplier les étapes d'outils",
   "settings.chat.toolsHint": "Afficher l'entrée et la sortie de chaque étape sans cliquer.",
+  "quota.label": "Quota Codex restant",
   "settings.chat.usage": "Afficher les jetons et le coût",
   "settings.chat.usageHint": "Une petite ligne sous chaque réponse. Désactivé par défaut.",
   "settings.chat.openAtStart": "Ouvrir le panneau au démarrage de Zotero",

@@ -191,6 +191,7 @@ const ptBR: Catalog = {
   "settings.chat.thinkingHint": "Uma linha “Pensamento” recolhida acima de cada resposta.",
   "settings.chat.tools": "Expandir as etapas de ferramentas",
   "settings.chat.toolsHint": "Mostra a entrada e a saída de cada etapa sem precisar clicar.",
+  "quota.label": "Cota restante do Codex",
   "settings.chat.usage": "Mostrar tokens e custo",
   "settings.chat.usageHint": "Uma linha pequena abaixo de cada resposta. Desativado por padrão.",
   "settings.chat.openAtStart": "Abrir o painel quando o Zotero iniciar",

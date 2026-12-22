@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { FakeHost } from "../../src/ui/fake-host.ts";
 import { CATALOGS, defaultSettings } from "../../src/ui/fake-catalog.ts";
 import { addPrompt, editPrompt, effective, modeHelp, removePrompt, setAuth, setFlag, setFolder, setPerBackend, shortPath, shortcuts } from "../../src/ui/settings-model.ts";
+import { withDefaults } from "../../src/zotero/defaults.ts";
 
 const host = () => new FakeHost({ speed: 0, noHistory: true });
 
@@ -43,6 +44,15 @@ test("mode help: friendly text for known ids, the catalog's words otherwise", ()
   assert.equal(modeHelp({ id: "weird", name: "Weird", description: "its own words" }), "its own words");
   assert.equal(modeHelp({ id: "weird", name: "Weird" }), "");
   for (const c of Object.values(CATALOGS)) for (const m of c.modes) assert.ok(modeHelp(m), `${m.id} has help`);
+});
+
+test("Codex subscription limits are off by default and the switch survives saved settings", async () => {
+  assert.equal(withDefaults({ backend: "codex" }).showCodexQuota, false);
+  assert.equal(withDefaults({ showCodexQuota: true }).showCodexQuota, true);
+  const h = host();
+  await h.setSettings(setFlag("showCodexQuota", true));
+  assert.equal(h.getSettings().showCodexQuota, true);
+  assert.equal(h.getSettings().showUsage, false, "the new switch does not change answer usage metadata");
 });
 
 test("flags and sign-in mode patch only what they name", async () => {

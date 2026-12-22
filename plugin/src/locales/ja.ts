@@ -191,6 +191,7 @@ const ja: Catalog = {
   "settings.chat.thinkingHint": "各回答の上に、折りたたまれた「思考」の行を表示します。",
   "settings.chat.tools": "ツールのステップを展開",
   "settings.chat.toolsHint": "クリックしなくても、各ステップの入力と出力を表示します。",
+  "quota.label": "Codex の残り利用枠",
   "settings.chat.usage": "トークン数と料金を表示",
   "settings.chat.usageHint": "各回答の下に小さく表示します。デフォルトはオフです。",
   "settings.chat.openAtStart": "Zotero の起動時にパネルを開く",
