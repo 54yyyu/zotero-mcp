@@ -21,8 +21,11 @@ _MODEL_CACHE: dict[str, Any] = {}
 _MODEL_CACHE_LOCK = threading.Lock()
 
 
-def _load_model(model_name: str) -> Any:
-    """Return the cached SentenceTransformer for ``model_name``, loading it once."""
+def _load_model(model_name: str, max_seq_length: int | None = None) -> Any:
+    """Return the cached SentenceTransformer for ``model_name``, loading it once.
+
+    ``max_seq_length`` lowers the shared model's limit (never raises it).
+    """
     try:
         from sentence_transformers import SentenceTransformer
     except ImportError:
@@ -34,6 +37,12 @@ def _load_model(model_name: str) -> Any:
             logger.info(f"Loading embedding model: {model_name}")
             model = SentenceTransformer(model_name, trust_remote_code=True)
             _MODEL_CACHE[model_name] = model
+        if max_seq_length:
+            current = getattr(model, "max_seq_length", None)
+            capped = min(max_seq_length, current) if current else max_seq_length
+            if capped != current:
+                model.max_seq_length = capped
+                logger.info(f"Capped {model_name} max_seq_length at {capped} (was {current})")
     return model
 
 
@@ -47,15 +56,19 @@ class HuggingFaceEmbeddingFunction(BaseEmbeddingFunction):
     """
 
     def __init__(self, model_name: str = "Qwen/Qwen3-Embedding-0.6B",
-                 query_instruction: str | None = None):
+                 query_instruction: str | None = None,
+                 max_input_tokens: int | None = None,
+                 batch_size: int | None = None):
         if query_instruction is not None and not isinstance(query_instruction, str):
             raise ValueError("query_instruction must be a string or null")
         self.query_instruction = (query_instruction or "").strip()
         self.model_name = model_name
-        self.model = _load_model(model_name)
+        cap = int(max_input_tokens) if max_input_tokens else None
+        self.batch_size = int(batch_size) if batch_size else None
+        self.model = _load_model(model_name, cap)
 
-        # Read limit from model metadata; conservative fallback
-        self.max_input_tokens = getattr(self.model, "max_seq_length", 500)
+        # Read limit from model metadata (capped above); conservative fallback
+        self.max_input_tokens = getattr(self.model, "max_seq_length", None) or cap or 500
 
     @staticmethod
     def name() -> str:
@@ -87,7 +100,11 @@ class HuggingFaceEmbeddingFunction(BaseEmbeddingFunction):
 
     def __call__(self, input: Documents) -> Embeddings:
         """Generate embeddings using HuggingFace model."""
-        embeddings = self.model.encode(input, convert_to_numpy=True)
+        kwargs: dict[str, Any] = {"convert_to_numpy": True}
+        batch_size = getattr(self, "batch_size", None)
+        if batch_size:
+            kwargs["batch_size"] = batch_size
+        embeddings = self.model.encode(input, **kwargs)
         return embeddings.tolist()
 
     def truncate(self, text: str, max_tokens: int) -> str:
