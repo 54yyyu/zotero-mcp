@@ -1,5 +1,6 @@
 // Jumping to things in Zotero: the zotero:// links the agent writes, and refs from chips.
 import type { ZoteroRef } from "../types.ts";
+import { viewStats } from "./context.ts";
 import { findQuote, rangeRects } from "./quote.ts";
 import { t } from "../i18n.ts";
 
@@ -58,7 +59,7 @@ export async function openTarget(win: any, target: string | ZoteroRef): Promise<
     const att = Zotero.Items.getByLibraryAndKey(ref.libraryID, ref.attachmentKey);
     if (!att) throw new Error(t("open.noAttachment"));
     const location: Record<string, unknown> | undefined = ref.annotationKey ? { annotationID: ref.annotationKey } : ref.page ? { pageNumber: ref.page } : undefined;
-    if (!ref.quote) { await Zotero.Reader.open(att.id, location); return; }
+    if (!ref.quote) { await Zotero.Reader.open(att.id, alreadyOnPage(att, ref.page) ? undefined : location); return; }
     // A quote: an open reader just focuses (no page jump first), then flashes the words; never fails.
     const loaded = () => Zotero.Reader._readers.find((r: any) => r.itemID === att.id && !r._isTabClosed);
     const wasOpen = !!loaded();
@@ -66,13 +67,28 @@ export async function openTarget(win: any, target: string | ZoteroRef): Promise<
     for (let i = 0; !reader && i < 50; i++) { await Zotero.Promise.delay(100); reader = loaded(); } // a restored tab loads itself
     if (!reader) return;
     const found = await flashQuote(reader, ref.page, ref.quote).catch((e) => { Zotero.logError(e); return false; });
-    if (!found && wasOpen && location) reader.navigate(location);
+    if (!found && wasOpen && location && !alreadyOnPage(att, ref.page)) reader.navigate(location);
     return;
   }
   const item = Zotero.Items.getByLibraryAndKey(ref.libraryID, ref.itemKey!);
   if (!item) throw new Error(t("open.noItem"));
   win.Zotero_Tabs.select("zotero-pane");
   await win.ZoteroPane.selectItem(item.id);
+}
+
+/**
+ * The open reader is already showing `page`: jumping would only scroll to the top of the page the user is
+ * reading, breaking their place, so the tab is just focused. Compared the way the PDF view resolves a
+ * pageNumber: by page label first, then by 1-based number.
+ */
+function alreadyOnPage(att: any, page: string | undefined): boolean {
+  if (!page) return false;
+  const reader = Zotero.Reader._readers?.find((r: any) => r.itemID === att.id && !r._isTabClosed);
+  const st = reader ? viewStats(reader) : null;
+  if (!st) return false;
+  if (st.pageLabel === page) return true;
+  const n = Number(page);
+  return Number.isInteger(n) && st.pageIndex === n - 1;
 }
 
 /** Find `quote` on the cited page (or the one before or after) and let the reader flash it for 2 s: the view's
