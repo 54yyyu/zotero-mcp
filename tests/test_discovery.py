@@ -393,7 +393,8 @@ def test_library_coverage_missing_and_present(monkeypatch):
         },
     ]
     zot._children = {
-        "PAP1": [{"key": "ATT1", "data": {"itemType": "attachment", "contentType": "application/pdf"}}],
+        "PAP1": [{"key": "ATT1", "data": {"itemType": "attachment", "contentType": "application/pdf",
+                                          "md5": "abc123"}}],
         "PAP2": [{"key": "NOTE1", "data": {"itemType": "note"}}],
     }
 
@@ -413,7 +414,8 @@ def test_library_coverage_standalone_pdf_counts(monkeypatch):
     zot._items = [
         {
             "key": "STAND1",
-            "data": {"itemType": "attachment", "contentType": "application/pdf", "filename": "loose.pdf"},
+            "data": {"itemType": "attachment", "contentType": "application/pdf", "filename": "loose.pdf",
+                     "md5": "abc123"},
         },
     ]
     out = discovery.library_coverage(ctx=DummyContext())

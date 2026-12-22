@@ -266,26 +266,39 @@ def find_related_papers(
         return f"Error finding related papers: {e}"
 
 
-def _item_has_pdf(children_by_key: dict[str, list[dict]], item: dict) -> bool:
-    """Return True if the item is/has a PDF attachment.
+def _item_has_pdf(
+    children_by_key: dict[str, list[dict]], item: dict, storage_dir=_helpers._UNSET
+) -> bool:
+    """Return True if the item is/has a PDF attachment with its file.
 
     A standalone PDF attachment counts directly; otherwise the item's
     children are inspected. Children arrive pre-fetched for the whole scan,
     so this makes no request of its own. A key whose lookup failed is absent
     from the mapping and reads as "no PDF", matching the previous
-    error-tolerant behaviour.
+    error-tolerant behaviour. A PDF attachment whose file is known to be
+    missing (``_helpers._attachment_has_file`` False) does not count, so the
+    item shows up as needing one. Pass ``storage_dir`` to look it up once
+    per scan rather than once per item.
     """
+    if storage_dir is _helpers._UNSET:
+        storage_dir = _helpers._local_storage_dir()
+
+    def is_pdf_with_file(entry: dict) -> bool:
+        edata = entry.get("data", {}) or {}
+        return (
+            edata.get("itemType") == "attachment"
+            and edata.get("contentType") == "application/pdf"
+            and not edata.get("deleted")
+            and _helpers._attachment_has_file(entry, storage_dir) is not False
+        )
+
     data = item.get("data", {})
-    if data.get("itemType") == "attachment" and data.get("contentType") == "application/pdf":
-        return True
+    if data.get("itemType") == "attachment":
+        return is_pdf_with_file(item)
     key = item.get("key") or data.get("key")
     if not key:
         return False
-    for child in children_by_key.get(key) or []:
-        cdata = child.get("data", {})
-        if cdata.get("itemType") == "attachment" and cdata.get("contentType") == "application/pdf":
-            return True
-    return False
+    return any(is_pdf_with_file(child) for child in children_by_key.get(key) or [])
 
 
 @mcp.tool(
@@ -343,6 +356,7 @@ def library_coverage(
         scanned = 0
         with_pdf = 0
         missing: list[dict] = []
+        storage_dir = _helpers._local_storage_dir()
 
         for item in items or []:
             data = item.get("data", {})
@@ -354,7 +368,7 @@ def library_coverage(
                 continue
 
             scanned += 1
-            if _item_has_pdf(children_by_key, item):
+            if _item_has_pdf(children_by_key, item, storage_dir):
                 with_pdf += 1
             else:
                 title = data.get("title") or data.get("filename") or "Untitled"
