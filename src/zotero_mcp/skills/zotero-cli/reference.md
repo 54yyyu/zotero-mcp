@@ -388,9 +388,10 @@ but not follow a sub-command: `get --json metadata KEY` parses and
 
  - `<item_key>`
  - `--file` -- Path to a local file to upload (or to link in place, with --link)
- - `--url` -- URL to attach as a link
+ - `--url` -- URL of a PDF to download and store (or, with --link, a URL to attach as a web link, such as https://... or zotero://...)
  - `--filename` -- Override the stored filename
- - `--link` -- With --file: link the file where it is instead of uploading a copy (Zotero's 'Add Link to File'; uses no cloud storage)
+ - `--title` -- With --url --link: the web link's title (default: the URL)
+ - `--link` -- Link instead of storing a copy. With --file: link the file where it is (Zotero's 'Add Link to File'; uses no cloud storage). With --url: attach the URL itself as a web link (Zotero's 'Attach Web Link'); nothing is downloaded. For a local file use --file, not a file: URL
 
 ## `delete`
 

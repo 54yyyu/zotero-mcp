@@ -175,6 +175,8 @@ zotero-cli annotations preview --attachment-key ATTACH01 --pages 3-5 --out out/ 
 # Attachments, deletion, bibliographies
 zotero-cli attach ABC123 --file /path/to/paper.pdf
 zotero-cli attach ABC123 --file /path/to/paper.pdf --link   # link in place, nothing uploaded
+zotero-cli attach ABC123 --url https://example.org/paper.pdf   # download the PDF and store it
+zotero-cli attach ABC123 --url https://example.org/dataset --link --title "Dataset"   # web link, nothing downloaded
 zotero-cli delete item ABC123
 zotero-cli export --item-keys ABC123,DEF456 --style apa
 zotero-cli export --collection COLL01 --format bibtex
@@ -197,8 +199,19 @@ zotero-cli batch --query "machine learning" --add-tags survey --limit 100
 `attach --file` accepts any existing regular file, including VTT transcripts,
 TXT files and images. Symlinks and Windows `.lnk` shortcuts are rejected. Unknown
 file types use `application/octet-stream`; storage does not imply preview or
-full-text indexing support. `--url` remains PDF-only. `add` keeps its existing
-document-import formats and parses `.json` / `.bib` as citation data.
+full-text indexing support. `--url` alone remains PDF-only: it downloads the
+PDF and stores it. `add` keeps its existing document-import formats and parses
+`.json` / `.bib` as citation data.
+
+`attach --url URL --link` attaches the URL itself as a web link, as Zotero's
+"Attach Web Link" does. Nothing is downloaded, so the target need not be a PDF
+or even reachable from here: a page behind a sign-in, a host on a private
+network. As in Zotero, the URL may have any scheme (`https://`, `zotero://`,
+`ftp://`, `onenote:` ...) except `javascript:`, `data:`, `chrome:`,
+`resource:` and `mailto:`. A `file:` URL is refused too: link a local file
+with `--file PATH --link`. `--title` names the link, which is otherwise titled
+with the URL. An item that already has a web link to the same URL keeps it and
+gets no second one.
 
 For metadata without a dedicated `edit` flag, repeat `--field NAME=VALUE` using Zotero's field names. Values stay strings; only the first `=` separates the name from the value, and `--field extra=` clears Extra. Generic assignments override matching named flags; the last assignment to the same name wins. Fields use the same item-type schema validation as other edits: unknown names fail, and fields unavailable on the item's type are reported as skipped.
 
