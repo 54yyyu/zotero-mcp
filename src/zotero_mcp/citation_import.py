@@ -144,20 +144,29 @@ CSL_TYPE_MAP = {
 # Author / creator parsing
 # ---------------------------------------------------------------------------
 
+# Matched as the start of a word: " institut" also finds Institutes and Institutet.
 _CORP_SUFFIXES = (
-    " inc", " inc.", " llc", " ltd", " ltd.", " corp", " corp.",
-    " gmbh", " ag", " plc", " co.", " co ", " s.a.", " s.a",
+    " incorporated", " llc", " ltd", " gmbh", " co.",
+    " corporat", " corporac", " corporaç", " agenc", " agent", " agência", " agenzia", " agricultur",
     " university", " universität", " universite", " universidad",
-    " institute", " institut", " academy", " laboratory", " labs",
+    " institute", " institut", " academy", " laboratory",
     " consortium", " foundation", " association", " society",
-    " organization", " organisation", " committee", " council",
+    " organization", " organisation", " committee",
     " group", " team",
+)
+
+# These also start personal names (Ince, Corpuz, Plch, Councilman, Agrawal), so
+# they match whole words only. AG, S.A. and Co can be initials or a given name
+# too: not at the start ("S.A. Newman") or right after a comma ("Newman, S.A.").
+_CORP_WORDS = re.compile(
+    r"\s(?:inc|corps?|plc|labs|councils?|s\.a[\w.]*\sde\sc\.v)\b"
+    r"|[^\s,]\s+(?:(?:ag|s\.a)\b|co\s)"
 )
 
 
 def _looks_corporate(name: str) -> bool:
     lower = " " + name.lower() + " "
-    return any(suffix in lower for suffix in _CORP_SUFFIXES)
+    return any(suffix in lower for suffix in _CORP_SUFFIXES) or bool(_CORP_WORDS.search(lower))
 
 
 def _parse_bibtex_author_list(raw: str) -> list[dict[str, str]]:
@@ -251,7 +260,10 @@ def _is_brace_group(s: str) -> bool:
 
 
 def _is_person_in_braces(name: str) -> bool:
-    """Unchanged behaviour for "{Doe, Jane}": a braced ``Last, First`` stays a person."""
+    """Unchanged behaviour for "{Doe, Jane}": a braced ``Last, First`` stays a person.
+    In braces, S.A. or AG after the comma is a legal form: "{Telefónica, S.A.}"."""
+    if re.search(r",\s*(?:ag|s\.a)\b", name, re.IGNORECASE):
+        return False
     return name.count(",") == 1 and not _looks_corporate(name) and " and " not in name
 
 
