@@ -84,7 +84,8 @@ const addon = JSON.parse(readFileSync(join(root, "addon.json"), "utf8"));
 // --- chat state per run: history and workspace start empty; bridges are cached unless we are faking them ---------
 const chatDir = join(profile, "zotero-chat");
 const bridges = join(chatDir, "bridges");
-for (const d of ["sessions", "workspace"]) rmSync(join(chatDir, d), RM_TREE);
+if (!flag("keep-sessions")) rmSync(join(chatDir, "sessions"), RM_TREE);
+rmSync(join(chatDir, "workspace"), RM_TREE);
 // The default chat folder is ~/Documents/Zotero-Agent; a test must never create that, so it is redirected into .dev.
 const chatDefault = join(dev, "chat-default");
 rmSync(chatDefault, RM_TREE);
@@ -135,7 +136,7 @@ writeFileSync(join(profile, "user.js"), [
 ].map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join("\n") + "\n");
 
 // Load the unpacked build through a proxy file, and force the add-on scan on this launch. The plugin's own prefs (settings
-// a previous test saved) are dropped too: every run starts from the defaults.
+// a previous test saved) are dropped too, unless --keep-settings is used to test a restart.
 // --xpi installs the zipped build instead (its files then live at jar: URLs, as in a real install; the unpacked proxy hides problems
 // that only a packaged plugin has, like a Settings pane or an icon that has to be fetched from inside the .xpi).
 rmSync(join(profile, "extensions", addon.id), { force: true });
@@ -145,7 +146,8 @@ else writeFileSync(join(profile, "extensions", addon.id), join(root, "dist", "ad
 const prefsJs = join(profile, "prefs.js");
 if (existsSync(prefsJs)) {
   const kept = readFileSync(prefsJs, "utf8").split("\n")
-    .filter((l) => !/extensions\.(lastAppBuildId|lastAppVersion|lastPlatformVersion)|extensions\.zotero\.(dataDir|useDataDir)|extensions\.zotero-chat\./.test(l));
+    .filter((l) => !/extensions\.(lastAppBuildId|lastAppVersion|lastPlatformVersion)|extensions\.zotero\.(dataDir|useDataDir)/.test(l))
+    .filter((l) => flag("keep-settings") || !/extensions\.zotero-chat\./.test(l));
   writeFileSync(prefsJs, kept.join("\n"));
 }
 for (const f of ["extensions.json", "addonStartup.json.lz4"]) rmSync(join(profile, f), { force: true });

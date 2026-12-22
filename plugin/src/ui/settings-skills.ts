@@ -68,7 +68,7 @@ export function skillsCard(host: SettingsHost, o: { save(patch: Partial<PanelSet
     const key = keyOf(r);
     if (confirming === key) {
       return [h("div.sp.sp--confirm", { role: "group", "aria-label": t("history.deleteAsk", { title }) },
-        h("span.sp__q", null, r.kind === "skill" ? t("skills.deleteSkillAsk", { name: r.name }) : t("skills.deletePromptAsk", { title })),
+        h("span.sp__q", null, r.kind === "skill" ? t("skills.deleteSkillAsk", { name: r.name }) : t("common.deleteNamed", { title })),
         h("button.btn.btn--sm.btn--danger", { type: "button", dataset: { fid: `del-yes:${key}` }, onclick: () => void del(r) }, t("common.delete")),
         h("button.btn.btn--sm", { type: "button", onclick: () => { confirming = null; o.rerender(); } }, t("common.cancel")))];
     }
@@ -133,7 +133,7 @@ export function skillsCard(host: SettingsHost, o: { save(patch: Partial<PanelSet
       h("label.field", null, h("span.field__l", null, label), h("input.input.input--sm", { type: "text", value, placeholder: ph, spellcheck: "false", dataset: { fid }, oninput: (e: Event) => set((e.target as HTMLInputElement).value) }));
     return h("div.imp", { role: "region", "aria-label": t("skills.addRegion") },
       h("div.imp__warn", { role: "note" }, icon("shield"), h("span", null, t("skills.safety"))),
-      field(t("skills.name"), a.name, "imp:name", (v) => { a.name = v.trim(); }, "annotate-paper"),
+      field(t("common.name"), a.name, "imp:name", (v) => { a.name = v.trim(); }, "annotate-paper"),
       field(t("skills.description"), a.description, "imp:desc", (v) => { a.description = v; }, t("skills.descriptionPh")),
       h("div.imp__h", null, a.loose ? t("skills.becomes", { file: a.source.split("/").pop() ?? "" }) : "SKILL.md", h("span.imp__n", null, t("skills.chars", { n: a.text.length, count: a.text.length.toLocaleString(language()) }))),
       h("pre.imp__pre", { tabindex: "0", "aria-label": t("skills.fullText") }, a.text),

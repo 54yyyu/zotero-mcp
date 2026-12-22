@@ -7,5 +7,6 @@
   "license": "AGPL-3.0-or-later",
   "homepage": "https://github.com/54yyyu/zotero-mcp",
   "updateUrl": "https://raw.githubusercontent.com/54yyyu/zotero-mcp/main/plugin/updates.json",
-  "minZotero": "7.0"
+  "minZotero": "7.0",
+  "maxZotero": "11.*"
 }

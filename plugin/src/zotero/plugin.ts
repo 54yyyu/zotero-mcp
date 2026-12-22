@@ -4,6 +4,7 @@ import type { Panel } from "./panel.ts";
 import { prefs } from "./settings.ts";
 import { maybeRunTestScript } from "./testrunner.ts";
 import { startupWord } from "../locales/languages.ts";
+import { isCustomBackend } from "../custom-agent.ts";
 
 interface InitArgs { id: string; version: string; rootURI: string }
 
@@ -26,9 +27,9 @@ class ChatPlugin {
   async startup(): Promise<void> {
     const t0 = Date.now();
     for (const win of Zotero.getMainWindows()) this.onMainWindowLoad(win);
-    const t1 = Components.utils.now();
+    const t1 = Date.now();
     this.registerPane();
-    this.timing.paneRegisterMs = Components.utils.now() - t1;
+    this.timing.paneRegisterMs = Date.now() - t1;
     Zotero.Reader.registerEventListener("renderTextSelectionPopup", this.onSelectionPopup, this.init.id); // Zotero drops it at shutdown
     this.timing.startupMs = Date.now() - t0;
     const first = Zotero.getMainWindow();
@@ -100,7 +101,7 @@ class ChatPlugin {
    */
   private onSelectionPopup = (event: any): void => {
     const s = prefs.json<{ translate?: boolean; uiLanguage?: string; backend?: string }>("settings", {});
-    if (!event.params?.annotation?.text?.trim() || s.translate === false || s.backend === "custom") return;
+    if (!event.params?.annotation?.text?.trim() || s.translate === false || isCustomBackend(s.backend)) return;
     const box = event.doc.createElement("div");
     const b = event.doc.createElement("button");
     b.className = "toolbar-button wide-button";
