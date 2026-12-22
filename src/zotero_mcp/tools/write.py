@@ -2491,6 +2491,90 @@ def _add_from_embedded_metadata(
     )
 
 
+def add_from_web(url, collections=None, tags=None, attach_mode="auto",
+                 if_exists="file", create_missing_collections=False, *, ctx):
+    """Translate one public landing page, then file the resulting record."""
+    from zotero_mcp.tools import _web_import
+
+    try:
+        if if_exists not in _IF_EXISTS_VALUES or attach_mode not in (
+            "none", "auto", "linked_url", "import_file", "required"
+        ):
+            return "Error: Invalid if_exists or attach_mode."
+        _, zot = _helpers._get_write_client(ctx)
+        page, item, notes = _web_import.translate_page(url)
+        title = item[_schema.resolve_field(item["itemType"], "title")]
+        arxiv = (_helpers._normalize_arxiv_id(page)
+                 if urlparse(page).hostname in {"arxiv.org", "www.arxiv.org"} else None)
+        doi = _helpers._normalize_doi(item.get("DOI"))
+        tags = _helpers._normalize_str_list_input(tags, "tags")
+        if arxiv:
+            kind, identifier = "arxiv", arxiv
+        elif doi:
+            kind, identifier = "doi", doi
+        else:
+            kind, identifier = "url", item["url"]
+        # Use the writer's current tree and library in hybrid mode too:
+        # a previous import may not have synced to the desktop yet.
+        with _helpers.identifier_lock(kind, identifier), zotero_api_lock():
+            coll_keys = _resolve_collections_arg(
+                zot, collections, ctx,
+                create_missing=create_missing_collections, write_zot=zot,
+            )
+            lookup = {"arxiv_id" if kind == "arxiv" else kind: identifier}
+            existing = _reuse_existing(
+                zot, zot, coll_keys, tags, if_exists, ctx, kind, title=title, **lookup,
+            )
+            # A translator can canonicalize the URL, e.g. drop a fragment
+            # saved on an earlier webpage import.
+            if existing is None and kind == "url" and page != identifier:
+                existing = _reuse_existing(
+                    zot, zot, coll_keys, tags, if_exists, ctx, "URL", title=title, url=page,
+                )
+            if existing is not None:
+                return existing
+            item["collections"] = coll_keys
+            item["tags"] = _helpers._apply_tag_changes(
+                item["tags"], add=[{"tag": t} for t in tags],
+            )
+            key, missing = _create_item(zot, item, coll_keys, ctx)
+            if key is None:
+                return f"Failed to create translated item: {missing}"
+    except Exception as exc:
+        return f"Error: Web import failed: {_helpers.format_zotero_error(exc)}"
+
+    lines = [f"Added **{title}**", f"Item key: `{key}`",
+             f"Collections: {_collections_status(coll_keys, missing)}"]
+    if notes:
+        try:
+            saved = 0
+            for start in range(0, len(notes), _CREATE_BATCH_SIZE):
+                with zotero_api_lock():
+                    result = zot.create_items([
+                        {"itemType": "note", "parentItem": key, "note": note}
+                        for note in notes[start:start + _CREATE_BATCH_SIZE]
+                    ])
+                saved += len(result.get("success", {}))
+            lines.append(f"Notes saved: {saved}/{len(notes)}")
+        except Exception as exc:
+            lines.append(f"Warning: could not save notes: {_helpers.format_zotero_error(exc)}")
+    page_pdf = None
+    if attach_mode in ("auto", "import_file", "required"):
+        try:
+            status, page_pdf = _web_import.attach_snapshot(zot, key, page, ctx)
+            lines.append(status)
+        except Exception as exc:
+            lines.append(f"Snapshot failed ({type(exc).__name__}).")
+    if attach_mode != "none":
+        try:
+            lines.append(_web_import.attach_pdf(zot, key, arxiv, doi, page_pdf, attach_mode, ctx))
+        except Exception as exc:
+            lines.append(f"PDF failed: {_helpers.format_zotero_error(exc)}")
+            if attach_mode == "required":
+                return _AddResult("Error: " + "\n".join(lines), key)
+    return _AddResult("\n".join(lines), key, "created")
+
+
 def add_by_url(
     url: str | list[str],
     collections: list[str] | str | None = None,
@@ -6182,7 +6266,7 @@ def add_by_csl_json(
 # zotero_add_item — the single public add facade
 # ---------------------------------------------------------------------------
 
-_ADD_SOURCE_TYPES = ("doi", "url", "isbn", "pmid", "bibtex", "csl_json", "file")
+_ADD_SOURCE_TYPES = ("doi", "url", "web", "isbn", "pmid", "bibtex", "csl_json", "file")
 _LOCAL_FILE_SOURCE_ERROR = (
     "Error: Local file sources are disabled when "
     "ZOTERO_MCP_EXPOSE_LOCAL_PATHS is false. Use a DOI, URL, ISBN, "
@@ -6360,13 +6444,13 @@ def detect_source_type(source: str) -> str:
     name="zotero_add_item",
     description=(
         "Add items from a DOI, URL, ISBN, PMID, BibTeX, CSL JSON or a local "
-        "file; use it for every 'add this to Zotero' request. source: the "
+        "file. source: the "
         "identifier, URL, citation text or ABSOLUTE file path. "
         "DOI/URL/ISBN/PMID also take a comma- or newline-separated batch; "
         "BibTeX and CSL JSON may be inline (many entries) or a .bib/.json "
-        "path. source_type: 'auto' (default) detects it. Prefer a DOI: a URL "
-        "other than doi.org or arxiv.org becomes a bare webpage item, and "
-        "ISBN metadata is noisy (verify it). For a file, its DOI is looked "
+        "path. source_type: 'auto' detects it; 'web' uses a configured local "
+        "Zotero translation-server for one public URL, with optional SingleFile "
+        "snapshot. Verify ISBN metadata. For a file, its DOI is looked "
         "up, else metadata is guessed, then the file is attached; title "
         "overrides a missed title. collections: keys, names or 'Parent/Child' "
         "paths, checked before anything is created "
@@ -6381,7 +6465,7 @@ def detect_source_type(source: str) -> str:
 def add_item(
     source: str,
     source_type: Literal[
-        "auto", "doi", "url", "isbn", "pmid", "bibtex", "csl_json", "file"
+        "auto", "doi", "url", "web", "isbn", "pmid", "bibtex", "csl_json", "file"
     ] = "auto",
     collections: list[str] | str | None = None,
     tags: list[str] | str | None = None,
@@ -6430,6 +6514,8 @@ def add_item(
 
     if resolved == "doi":
         return add_by_doi(doi=source, attach_mode=attach_mode, **common)
+    if resolved == "web":
+        return add_from_web(url=source, attach_mode=attach_mode, **common)
     if resolved == "url":
         return add_by_url(url=source, attach_mode=attach_mode, **common)
     if resolved == "isbn":

@@ -2088,7 +2088,20 @@ def _guess_content_type(filename):
     }.get(ext) or mimetypes.guess_type(filename)[0]
 
 
-def _webdav_first_attach(write_zot, filename, file_path, parent_key, ctx, content_type=None):
+def _file_attachment_template(zot, filename, parent_key, content_type, snapshot_url):
+    """A saved page is an imported URL, so Zotero can open its live source too."""
+    mode = "imported_url" if snapshot_url else "imported_file"
+    template = item_template_for(zot, "attachment", mode)
+    template.update(title=filename, filename=filename, parentItem=parent_key)
+    if content_type:
+        template["contentType"] = content_type
+    if snapshot_url:
+        template.update(title="Snapshot", url=snapshot_url, charset="utf-8")
+    return template
+
+
+def _webdav_first_attach(write_zot, filename, file_path, parent_key, ctx, content_type=None,
+                         *, snapshot_url=None):
     """Create attachment shell + WebDAV upload when WebDAV is configured; else return None.
 
     Returns a user-facing suffix or None (caller falls back to attachment_both).
@@ -2107,12 +2120,7 @@ def _webdav_first_attach(write_zot, filename, file_path, parent_key, ctx, conten
     if not _webdav.is_webdav_configured():
         return None
 
-    template = item_template_for(write_zot, "attachment", "imported_file")
-    template["title"] = filename
-    template["filename"] = filename
-    template["parentItem"] = parent_key
-    if content_type:
-        template["contentType"] = content_type
+    template = _file_attachment_template(write_zot, filename, parent_key, content_type, snapshot_url)
     result = write_zot.create_items([template])
     if not (isinstance(result, dict) and result.get("success")):
         return " (WARNING: could not create attachment shell)"
@@ -2216,7 +2224,8 @@ def _assert_upload_capable(write_zot):
         raise ValueError(write_unavailable_message("file attachments"))
 
 
-def _two_step_attach(write_zot, filename, file_path, parent_key, ctx, content_type=None):
+def _two_step_attach(write_zot, filename, file_path, parent_key, ctx, content_type=None,
+                     *, snapshot_url=None):
     """Create the attachment item, then upload its bytes; verify md5 landed.
 
     Fallback for the case in #403 where ``attachment_both()`` fails
@@ -2227,12 +2236,7 @@ def _two_step_attach(write_zot, filename, file_path, parent_key, ctx, content_ty
     ``(None, reason)`` on failure, cleaning up the orphaned shell so a
     failed upload doesn't leave a fileless attachment behind.
     """
-    template = item_template_for(write_zot, "attachment", "imported_file")
-    template["title"] = filename
-    template["filename"] = filename
-    template["parentItem"] = parent_key
-    if content_type:
-        template["contentType"] = content_type
+    template = _file_attachment_template(write_zot, filename, parent_key, content_type, snapshot_url)
 
     result = write_zot.create_items([template])
     if not (isinstance(result, dict) and result.get("success")):
