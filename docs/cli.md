@@ -147,6 +147,11 @@ zotero-cli db status
 zotero-cli get libraries
 zotero-cli duplicates find
 
+# Copy to another library (the source is left as it is)
+zotero-cli copy --item-keys ABCD1234,EFGH5678 --target-library-id 1234567
+zotero-cli copy --source-collection ABCD1234 --target-collection EFGH5678 --target-library-id 1234567 --if-exists file
+zotero-cli copy --item-keys ABCD1234 --source-library-id 1234567 --no-attachments   # from a group into the active library
+
 # Reading PDFs — find the section first, then read only those pages
 zotero-cli outline ABC123
 zotero-cli read ABC123 --find "robustness check"          # ranked pages with short snippets, not whole pages
@@ -199,6 +204,26 @@ TXT files and images. Symlinks and Windows `.lnk` shortcuts are rejected. Unknow
 file types use `application/octet-stream`; storage does not imply preview or
 full-text indexing support. `--url` remains PDF-only. `add` keeps its existing
 document-import formats and parses `.json` / `.bib` as citation data.
+
+`copy` runs the function behind `zotero_copy_items_between_libraries` without requiring an MCP toolset.
+The command reports what reached the destination so that you can retry individual failures.
+
+- **Libraries** &mdash; Specify at least one of `--target-library-id` and `--source-library-id`.
+  An omitted ID defaults to the active library.
+  Use `0` or `user` for the personal library, or a group ID from `zotero-cli library list`.
+- **Selection** &mdash; Choose either `--item-keys` or `--source-collection`.
+  The latter copies a collection's direct entries into an existing `--target-collection`.
+  Both collection options take eight-character keys.
+- **Contents** &mdash; Copies include child notes, tags and supported attachments.
+  Use `--no-notes`, `--no-tags` and `--no-attachments` to omit them.
+- **Matches** &mdash; By default, `copy` skips matches by DOI, ISBN or URL.
+  Use `--if-exists file` to file existing matches in the target collection and add missing tags.
+  [Copy references to a group collection](tools.md#copy-references-to-a-group-collection-libraries-copy) explains matching and exclusions.
+- **Success** &mdash; Skipped matches count as success.
+  The report goes to stdout, in `data.text` with `--json`.
+- **Failure** &mdash; If an item or child fails, filing or tagging fails, or a rate limit stops the batch, `copy` exits 1.
+  The full report goes to stderr or, with `--json`, to `error.message` on stdout with `ok: false`.
+  Earlier writes remain in the library, so check the target keys and unattempted items before retrying.
 
 For metadata without a dedicated `edit` flag, repeat `--field NAME=VALUE` using Zotero's field names. Values stay strings; only the first `=` separates the name from the value, and `--field extra=` clears Extra. Generic assignments override matching named flags; the last assignment to the same name wins. Fields use the same item-type schema validation as other edits: unknown names fail, and fields unavailable on the item's type are reported as skipped.
 

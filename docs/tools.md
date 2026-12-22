@@ -152,7 +152,9 @@ metadata updates remain available.
 
 #### Copy references to a group collection (`libraries-copy`)
 
-Enable this tool with `ZOTERO_MCP_TOOLSETS=default,libraries-copy`.
+Enable this tool with `ZOTERO_MCP_TOOLSETS=default,libraries-copy`. From a shell,
+`zotero-cli copy` runs the same copy with no toolset to enable; its flags are in
+[CLI and agent skill](cli.md).
 
 For a shared reference list, create the group [on zotero.org](https://www.zotero.org/groups/new),
 then find its ID with `zotero_list_libraries`. In that group, choose an existing

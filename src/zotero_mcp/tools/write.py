@@ -6949,6 +6949,15 @@ def _copy_attachment(child, target_zot, target_key, tags, file_clients, ctx) -> 
     return f"File: {filename}{suffix if ok else ''}", None if ok else suffix
 
 
+class _CopyReport(str):
+    """Keep the MCP text intact and let the CLI check the batch without parsing titles."""
+
+    def __new__(cls, text, *, failed=False):
+        self = super().__new__(cls, text)
+        self.failed = failed
+        return self
+
+
 def _format_copy_results(src, dst, results, not_attempted, *, copy_attachments, target_collection_key=None) -> str:
     lines = [
         "# zotero_copy_items_between_libraries",
@@ -6993,4 +7002,6 @@ def _format_copy_results(src, dst, results, not_attempted, *, copy_attachments, 
     if copy_attachments:
         lines.append("_PDF/image annotations are not copied; add them in the target library._")
     lines.append("_Note: To include copied items in semantic search, run `zotero_update_search_database`._")
-    return "\n".join(lines)
+    # A parent can be copied or reused even if a child, filing or tagging failed.
+    failed = any(r["error"] is not None or r["failed"] or r["stopped"] for r in results)
+    return _CopyReport("\n".join(lines), failed=failed)

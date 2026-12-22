@@ -368,6 +368,20 @@ but not follow a sub-command: `get --json metadata KEY` parses and
  - `--library-id`
  - `--library-type` -- one of `user`, `group` -- default `group`
 
+## `copy`
+
+ - `--item-keys` -- Comma-separated keys of the items to copy
+ - `--source-collection` -- Copy this collection's direct entries instead of --item-keys (not its subcollections); needs --target-collection
+ - `--target-collection` -- File the copies in this existing collection of the target library
+ - `--target-library-id` -- Library to copy into: 0 or user for the personal library, else a group ID from `zotero-cli library list` (default: the active library)
+ - `--target-library-type` -- one of `user`, `group` -- Default: worked out from --target-library-id
+ - `--source-library-id` -- Library to copy from, named the same way, or with --source-library-type feed a feed's library ID from `zotero-cli get feeds` (default: the active library)
+ - `--source-library-type` -- one of `user`, `group`, `feed` -- Default: worked out from --source-library-id
+ - `--if-exists` -- one of `skip`, `file`, `duplicate` -- default `skip` -- When the target already has the item (same DOI, ISBN or URL): 'skip' (default) leaves it untouched; 'file' adds its missing tags and files it in --target-collection; 'duplicate' copies it anyway
+ - `--no-notes` -- Leave out child notes
+ - `--no-attachments` -- Leave out child attachments
+ - `--no-tags` -- Leave out tags
+
 ## `outline`
 
  - `<item_key>`
