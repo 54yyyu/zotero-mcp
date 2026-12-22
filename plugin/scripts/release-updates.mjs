@@ -45,7 +45,7 @@ const manifest = {
         version: addon.version,
         update_link: url,
         update_hash: `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
-        applications: { zotero: { strict_min_version: addon.minZotero } },
+        applications: { zotero: { strict_min_version: addon.minZotero, strict_max_version: addon.maxZotero } },
       }],
     },
   },

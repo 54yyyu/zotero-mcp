@@ -44,6 +44,39 @@ async function start(opts: Partial<StartOpts> & { variant?: string; env?: Record
 
 const ofType = <T extends ChatEvent["t"]>(events: ChatEvent[], t: T) => events.filter((e): e is Extract<ChatEvent, { t: T }> => e.t === t);
 
+describe("browser capability negotiation with the mock ACP agent", () => {
+  it("offers the per-session server on new and resumed chats and limits access to turns", async () => {
+    for (const resumeSessionId of [undefined, "saved-browser-session"]) {
+      const actions: (boolean | string)[] = [];
+      const h = await start({
+        resumeSessionId,
+        startMcpServer() {
+          actions.push("offer");
+          return {
+            config: { type: "http", name: "zotero_browser", url: "http://fixture.invalid/", headers: [] },
+            brief: "Browser available",
+            setTurnActive(active) { actions.push(active); }, close() { actions.push("close"); },
+          };
+        },
+      });
+      const { events } = collect(h.session);
+      // An empty call list exercises the mock's negotiated configuration without opening a socket.
+      await h.session.prompt({ text: "SCENARIO:browser []" });
+      assert.equal(textOf(events), "[]");
+      if (resumeSessionId) assert.equal(h.session.sessionId, resumeSessionId);
+      await h.close();
+      assert.deepEqual(actions, ["offer", true, false, "close"]);
+    }
+  });
+
+  it("does not open a server for probes, locked sessions or agents without HTTP support", async () => {
+    for (const opts of [{ ephemeral: true }, { locked: true }, { variant: "pi" }]) {
+      const h = await start({ ...opts, startMcpServer: () => assert.fail("unexpected browser server") });
+      await h.close();
+    }
+  });
+});
+
 describe("session basics", () => {
   it("reports the account, models, modes and image support from the handshake", async () => {
     const { session } = await start();
