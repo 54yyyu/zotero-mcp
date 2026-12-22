@@ -1415,14 +1415,59 @@ def select_attachment_rows(rows, priority=DEFAULT_ATTACHMENT_PRIORITY) -> list[s
 EXTRACT_REVISION = {"pdf": 1, "html": 1, "text": 1}
 
 
+#: How an HTML document's first tag starts, once any XML declaration and comments are skipped.
+_HTML_FIRST_TAG = re.compile(rb"<!doctype\s+html[\s>]|<html[\s>]|<head[\s>]")
+
+
+def _sniff_kind(path: Path) -> str | None:
+    """``"pdf"`` or ``"html"`` when the file's first bytes say so, else None.
+
+    For names that do not say what the file is: old snapshots stored under
+    the page title with no extension, or under the URL's script name
+    (``retrieve.cgi``). Only the start of the file counts, so a text file that
+    mentions ``<html>`` or ``%PDF-`` later on stays text.
+    """
+    try:
+        if not path.is_file():  # never open a FIFO or a device: the read could block
+            return None
+        with open(path, "rb") as fh:
+            head = fh.read(1024)
+    except OSError:
+        return None
+    head = head.removeprefix(b"\xef\xbb\xbf").lstrip()
+    if head.startswith(b"%PDF-"):
+        return "pdf"
+    head = head.lower()
+    if head.startswith(b"<?xml"):
+        end = head.find(b"?>")
+        if end < 0:
+            return None
+        head = head[end + 2:].lstrip()
+    while head.startswith(b"<!--"):
+        end = head.find(b"-->", 4)
+        if end < 0:
+            return None
+        head = head[end + 3:].lstrip()
+    if _HTML_FIRST_TAG.match(head):
+        return "html"
+    return None
+
+
 def _extraction_kind(path: str | Path) -> str:
-    """``"pdf"``, ``"html"`` or ``"text"``: which parser :func:`extract_file` runs for ``path``."""
-    suffix = Path(path).suffix.lower()
+    """``"pdf"``, ``"html"`` or ``"text"``: which parser :func:`extract_file` runs for ``path``.
+
+    A known suffix decides; any other name is decided by the file's first
+    bytes (:func:`_sniff_kind`), falling back to plain text.
+    """
+    path = Path(path)
+    suffix = path.suffix.lower()
     if suffix == ".pdf":
         return "pdf"
     if suffix in _HTML_SUFFIXES:
         return "html"
-    return "text"
+    if suffix in _TEXTUAL_SUFFIXES:
+        return "text"
+    return _sniff_kind(path) or "text"
 
 
 @functools.cache

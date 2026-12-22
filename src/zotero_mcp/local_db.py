@@ -33,6 +33,7 @@ from .config import load_config
 from .extract import (
     UNREADABLE_CATEGORY,
     ExtractedDoc,
+    _extraction_kind,
     categorize_attachment,
     extract_file,
     extraction_fingerprint,
@@ -267,13 +268,9 @@ class ZoteroItem:
 
 
 def _source_for_path(path: Path) -> str:
-    """The ``fulltextSource`` tag recorded for text extracted from ``path``."""
-    suffix = path.suffix.lower()
-    if suffix == ".pdf":
-        return "pdf"
-    if suffix in {".html", ".htm"}:
-        return "html"
-    return "file"
+    """The ``fulltextSource`` tag recorded for text extracted from ``path``: the parser that read it."""
+    kind = _extraction_kind(path)
+    return kind if kind in ("pdf", "html") else "file"
 
 
 def _pool_context():
