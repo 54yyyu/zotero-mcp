@@ -148,6 +148,95 @@ def test_text_extracted_later_reindexes_the_parent(monkeypatch, tmp_path):
     assert "text that arrived late" in chroma.added[0][0][1]
 
 
+def _saved_fulltext_version(config_path):
+    section = json.loads(open(config_path).read())["semantic_search"]
+    return section.get("last_fulltext_versions", {}).get("0")
+
+
+def _two_version_scales(monkeypatch, config_path, chroma):
+    """Zotero 10's local API: the library is at version 8, its texts are at the sync server's 25,000."""
+    zot = FakeZoteroClient()
+    attachment = _pdf("ATT1", parent="P1")
+    zot.load_scenario(
+        [_paper("P1"), _paper("P2"), attachment],
+        fulltext={"ATT1": {"content": "the full body text"}},
+        children={"P1": [attachment]},
+        library_version=8,
+    )
+    zot.versions_state = {"P1": 3, "P2": 8, "ATT1": 3}
+    zot.texts = {"ATT1": 25000}
+    zot.asked = []
+
+    def new_fulltext(since):
+        zot.asked.append(since)
+        return {key: version for key, version in zot.texts.items() if version > since}
+
+    zot.new_fulltext = new_fulltext
+    return zot, _build_search(monkeypatch, zot, chroma, config_path=config_path)
+
+
+def test_full_text_versions_have_their_own_watermark(monkeypatch, tmp_path):
+    config_path = _write_config(tmp_path, extra={"last_sync_version": 5})
+    chroma = FakeChromaClient(preloaded_ids=["P1", "P2", "ATT1"])
+    zot, search = _two_version_scales(monkeypatch, config_path, chroma)
+
+    search.update_database()
+    assert zot.asked == [5]
+    assert _saved_version(config_path) == 8
+    assert _saved_fulltext_version(config_path) == 25000
+
+    # The next change does not bring every file of the library with it.
+    zot.current_library_version = 9
+    zot.versions_state["P2"] = 9
+    zot.calls.clear()
+    search.update_database()
+    assert zot.asked == [5, 25000]
+    assert ("children", "P1") not in [call[:2] for call in zot.calls]
+
+    # A text that arrives later is still seen.
+    zot.current_library_version = 10
+    zot.versions_state["P2"] = 10
+    zot.texts["ATT1"] = 25001
+    zot.calls.clear()
+    search.update_database()
+    assert _saved_fulltext_version(config_path) == 25001
+    assert "P1" in str(zot.calls)
+
+
+def test_a_full_scan_sets_the_full_text_watermark(monkeypatch, tmp_path):
+    config_path = _write_config(tmp_path)
+    zot, search = _two_version_scales(monkeypatch, config_path, FakeChromaClient())
+
+    search.update_database()
+
+    assert zot.asked == [0]
+    assert _saved_fulltext_version(config_path) == 25000
+
+
+def test_a_limited_run_sets_no_full_text_watermark(monkeypatch, tmp_path):
+    config_path = _write_config(tmp_path)
+    _zot, search = _two_version_scales(monkeypatch, config_path, FakeChromaClient())
+
+    search.update_database(limit=1)
+
+    assert _saved_fulltext_version(config_path) is None
+
+
+def test_the_full_text_watermark_waits_with_the_sync_version(monkeypatch, tmp_path):
+    """A run that could not read an item asks for the same changes again."""
+    config_path = _write_config(tmp_path, extra={"last_sync_version": 5})
+    zot, search = _two_version_scales(monkeypatch, config_path, FakeChromaClient())
+
+    def broken(key):
+        raise RuntimeError("HTTP 500")
+
+    monkeypatch.setattr(zot, "fulltext_item", broken)
+    search.update_database()
+
+    assert _saved_version(config_path) != 8
+    assert _saved_fulltext_version(config_path) is None
+
+
 def test_an_attachment_change_is_ignored_when_text_is_not_indexed(monkeypatch, tmp_path):
     config_path = _write_config(tmp_path, extra={"last_sync_version": 5, "include_fulltext": False})
     zot = FakeZoteroClient()

@@ -85,6 +85,10 @@ class OfflineZotero:
     def last_modified_version(self, **kwargs):
         return 5
 
+    def new_fulltext(self, since, **kwargs):
+        """No text newer than what is indexed."""
+        return {}
+
     def item(self, key, **kwargs):
         self.calls.append(f"item {key}")
         return self._by_key[key]
