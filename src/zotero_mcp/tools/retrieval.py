@@ -1098,22 +1098,14 @@ def list_libraries(*, ctx: Context) -> str:
 SWITCH_SUCCESS_NOTE = "All tools now operate on this library."
 
 
-def _switch_note() -> str:
-    """SWITCH_SUCCESS_NOTE, plus a warning when the switch is server-wide.
-
-    Over HTTP a switch holds for the client session (#739); a stateless
-    request (protocol 2026-07-28) has no session, so it moves the library
-    for every session-less request to the server.
-    """
-    from zotero_mcp._context import on_sessionless_http
-
-    if not on_sessionless_http():
-        return SWITCH_SUCCESS_NOTE
-    return (
-        f"{SWITCH_SUCCESS_NOTE} This request came over HTTP without a client "
-        "session, so the switch is server-wide: it applies to every "
-        "session-less request to this server, from any client."
-    )
+#: The refusal of a switch that could not be kept to the client that asks for it.
+SWITCH_NEEDS_SESSION = (
+    "Error: the library was not switched. This request came over HTTP without a "
+    "client session, so the switch would also apply to the other clients without one, "
+    "and their changes could go to the wrong library. Use a client that starts a "
+    "session and a server without FASTMCP_STATELESS_HTTP, or run a separate server "
+    "with ZOTERO_LIBRARY_ID and ZOTERO_LIBRARY_TYPE set to this library."
+)
 
 
 @mcp.tool(
@@ -1150,6 +1142,11 @@ def switch_library(
         Confirmation message with active library details.
     """
     try:
+        from zotero_mcp._context import on_sessionless_http
+
+        if on_sessionless_http():
+            return SWITCH_NEEDS_SESSION
+
         # TODO(human): Implement validate_library_switch() below
         if library_type == "default":
             _client.clear_active_library()
@@ -1195,7 +1192,7 @@ def switch_library(
         if _library.get_library_backend().name == "sqlite":
             return (
                 f"Successfully switched to library **{library_id}** "
-                f"(type={library_type}). {_switch_note()}"
+                f"(type={library_type}). {SWITCH_SUCCESS_NOTE}"
             )
         try:
             zot = _client.get_zotero_client()
@@ -1203,7 +1200,7 @@ def switch_library(
             zot.items()
             return (
                 f"Successfully switched to library **{library_id}** "
-                f"(type={library_type}). {_switch_note()}"
+                f"(type={library_type}). {SWITCH_SUCCESS_NOTE}"
             )
         except Exception as e:
             # Roll back on failure

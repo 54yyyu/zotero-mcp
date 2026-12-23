@@ -1736,7 +1736,12 @@ def main():
         elif transport == "streamable-http":
             host = getattr(args, "host", "localhost")
             port = getattr(args, "port", 8000)
-            mcp.run(transport="streamable-http", host=host, port=port, **_http_guard_kwargs(mcp, "streamable-http", host))
+            from zotero_mcp._http_sessions import handshake_only_kwargs
+
+            mcp.run(
+                transport="streamable-http", host=host, port=port,
+                **_http_guard_kwargs(mcp, "streamable-http", host), **handshake_only_kwargs(mcp),
+            )
         elif transport == "sse":
             host = getattr(args, "host", "localhost")
             port = getattr(args, "port", 8000)
