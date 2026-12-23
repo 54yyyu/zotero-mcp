@@ -311,6 +311,22 @@ Passage chunking also indexes each item as several overlapping passages, in a se
 | `overlap` | `200` | Characters shared between neighbouring passages. |
 | `max_chunks_per_item` | `20` | Passages kept per file. Text past the last passage is not indexed. |
 
+### Search accuracy on a large index
+
+ChromaDB does not compare a query with every vector. It walks a graph (HNSW) and keeps the best `ef_search` candidates it has seen, 100 by default. In a large index it can miss passages that belong in the results. `semantic_search.hnsw_ef_search` raises the number:
+
+```json
+{
+  "semantic_search": {
+    "hnsw_ef_search": 1500
+  }
+}
+```
+
+In one index of 1.5 million passages, compared with an exact search over 120 queries, the share of the true top 50 that was found went from 95.2% at 100 to 99.2% at 400 and 99.8% at 1500. The median time in the vector index went from 1 ms to 2 ms and 5 ms. The worst query found none of its true top 50 at 100.
+
+The setting applies to the article records and the passages, needs no rebuild and embeds nothing. It takes effect when the index is next opened, so restart the MCP server after a change. The value is stored in the index: to go back, set it to `100`; removing the key leaves the stored value in place.
+
 ### What the index holds
 
 Every record is keyed by the Zotero key of the thing it describes:
