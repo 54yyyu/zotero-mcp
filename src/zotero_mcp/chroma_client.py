@@ -34,6 +34,7 @@ from zotero_mcp.embeddings.providers import (  # noqa: F401
     ensure_embedding_functions_registered,
 )
 from zotero_mcp.embeddings.registry import create_embedding_function, merge_env_config
+from zotero_mcp.semantic_filters import referenced_fields
 from zotero_mcp.utils import ensure_private_dir, install_hint, suppress_stdout
 
 try:
@@ -73,6 +74,68 @@ def _passages_of(item_key: str) -> dict[str, Any]:
     ``item_key`` (the article or bibliographic record) never matches.
     """
     return {"$and": [{"item_key": item_key}, {"chunk_index": {"$gte": 0}}]}
+
+
+def _split_library(where: dict[str, Any] | None) -> tuple[int | None, dict[str, Any] | None]:
+    """``where`` as ``(library, the other conditions)``, or ``(None, where)`` when it is to stay whole.
+
+    That is when it is not limited to one library, and when another condition
+    does more than name items: such a condition can match most of the index
+    as well, and is no quicker without the library.
+    """
+    parts = where["$and"] if where and set(where) == {"$and"} else [where or {}]
+    libraries = [part["group_id"] for part in parts if set(part) == {"group_id"}]
+    if len(libraries) != 1 or type(libraries[0]) is not int:
+        return None, where
+    rest = [part for part in parts if set(part) != {"group_id"}]
+    if any(referenced_fields(part) - {"item_key", "parent_hint"} for part in rest):
+        return None, where
+    return libraries[0], {"$and": rest} if len(rest) > 1 else rest[0] if rest else None
+
+
+def _holds_at_most(collection: Any, count: int, where: dict[str, Any] | None, where_document: Any) -> bool:
+    """Whether no more than ``count`` records of ``collection`` match."""
+    if where is None and where_document is None:
+        return collection.count() <= count
+    found = collection.get(where=where, where_document=where_document, limit=count + 1, include=[])
+    return len(found["ids"]) <= count
+
+
+def _query_in_library(
+    collection: Any, *, n_results: int, where: dict[str, Any] | None, **query: Any
+) -> dict[str, Any]:
+    """``collection.query``, with a condition on the library checked on the hits.
+
+    ChromaDB answers a filter by listing every record that matches it before
+    it searches. For the library that holds most of the index, that is most
+    of the index: about a minute per search at 1.5 million passages, against
+    a hundredth of a second without the filter. So the nearest records are
+    asked for without it, then more of them, and those of other libraries are
+    dropped. Only when that leaves too few is the filter used, which is quick
+    then: the library holds a small part of the index.
+    """
+    library, rest = _split_library(where)
+    if library is None:
+        return collection.query(n_results=n_results, where=where, **query)
+    for asked in (n_results, n_results * 10):
+        results = collection.query(n_results=asked, where=rest, **query)
+        kept = [
+            [i for i, metadata in enumerate(row) if (metadata or {}).get("group_id") == library]
+            for row in results.get("metadatas") or []
+        ]
+        # Too few of this library will do when the hits are all the records there are.
+        if kept and all(
+            len(rows) >= n_results
+            or (len(ids) < asked and _holds_at_most(collection, len(ids), rest, query.get("where_document")))
+            for rows, ids in zip(kept, results["ids"])
+        ):
+            for field in ("ids", "distances", "documents", "metadatas"):
+                if results.get(field):
+                    results[field] = [
+                        [values[i] for i in rows[:n_results]] for values, rows in zip(results[field], kept)
+                    ]
+            return results
+    return collection.query(n_results=n_results, where=where, **query)
 
 
 class ChromaClient:
@@ -510,7 +573,7 @@ class ChromaClient:
             embedding_seconds = time.perf_counter() - embedding_started
 
             collection = self._collection_for_level(level)
-            results = collection.query(**query_kwargs)
+            results = _query_in_library(collection, **query_kwargs)
             # What the distances mean, so they can be reported as a similarity.
             results["space"] = self._distance_space(collection)
             # How long the query took to embed, so a slow first search can be
