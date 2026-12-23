@@ -102,7 +102,8 @@ class ChromaClient:
                  collection_name: str = "zotero_library",
                  persist_directory: str | None = None,
                  embedding_model: str = "default",
-                 embedding_config: dict[str, Any] | None = None):
+                 embedding_config: dict[str, Any] | None = None,
+                 hnsw_ef_search: int | None = None):
         """
         Initialize ChromaDB client.
 
@@ -111,8 +112,12 @@ class ChromaClient:
             persist_directory: Directory to persist the database
             embedding_model: Model to use for embeddings ('default', 'openai', 'gemini', 'ollama', 'qwen', 'embeddinggemma', or HuggingFace model name)
             embedding_config: Configuration for the embedding model
+            hnsw_ef_search: How many candidates a vector search keeps while it
+                walks the index (ChromaDB's default is 100). None leaves each
+                collection as it is.
         """
         self.collection_name = collection_name
+        self.hnsw_ef_search = hnsw_ef_search
         self.embedding_model = embedding_model
         self.embedding_config = embedding_config or {}
 
@@ -213,7 +218,24 @@ class ChromaClient:
                 name=name,
                 embedding_function=self.embedding_function
             )
+        self._apply_ef_search(collection)
         return collection
+
+    def _apply_ef_search(self, collection: Any) -> None:
+        """Store the configured ``ef_search`` in a collection that has another one.
+
+        ChromaDB reads it when it loads the vector index, so it is set as the
+        collection is opened, before the first search. It changes no record.
+        A failure leaves a search that works as before.
+        """
+        if self.hnsw_ef_search is None:
+            return
+        try:
+            stored = ((collection.configuration_json or {}).get("hnsw") or {}).get("ef_search")
+            if stored != self.hnsw_ef_search:
+                collection.modify(configuration={"hnsw": {"ef_search": self.hnsw_ef_search}})
+        except Exception as e:
+            logger.warning(f"Could not set hnsw_ef_search to {self.hnsw_ef_search}: {e}")
 
     def index_layout(self) -> dict[str, Any]:
         """Record counts per level, read from SQLite without loading a vector index.
@@ -725,6 +747,7 @@ class ChromaClient:
                 name=self.collection_name,
                 embedding_function=self.embedding_function
             )
+            self._apply_ef_search(self.collection)
             self._unmigrated = False
             logger.info(f"Reset ChromaDB collection '{self.collection_name}'")
         except Exception as e:
@@ -1149,8 +1172,19 @@ def create_chroma_client(
         collection_name=config["collection_name"],
         persist_directory=persist_directory or config.get("persist_directory"),
         embedding_model=config["embedding_model"],
-        embedding_config=config["embedding_config"]
+        embedding_config=config["embedding_config"],
+        hnsw_ef_search=_ef_search_setting(config.get("hnsw_ef_search")),
     )
+
+
+def _ef_search_setting(value: Any) -> int | None:
+    """``semantic_search.hnsw_ef_search`` as a positive integer, or None when it is unset or unusable."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        logger.warning(f"Ignoring semantic_search.hnsw_ef_search = {value!r}: it must be a positive whole number")
+        return None
+    return value
 
 
 def release_chroma_clients() -> None:
