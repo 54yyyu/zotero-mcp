@@ -4215,6 +4215,13 @@ class ZoteroSemanticSearch:
         return str(row.get("key") or (row.get("data") or {}).get("key") or "")
 
     @staticmethod
+    def _api_is_epub(row: Any) -> bool:
+        """Whether an API attachment row is an EPUB: no parser of ours reads it, but Zotero extracts its text."""
+        data = (row.get("data") if isinstance(row, dict) else None) or {}
+        ctype = str(data.get("contentType") or "").lower().split(";")[0].strip()
+        return ctype == "application/epub+zip" or str(data.get("filename") or "").lower().endswith(".epub")
+
+    @staticmethod
     def _api_category(row: Any) -> str | None:
         """The ``attachment_priority`` category of an API attachment row, or None.
 
@@ -4222,15 +4229,41 @@ class ZoteroSemanticSearch:
         attachment, or a file of no readable kind. The same categorisation
         the local path applies to the file itself (content type, filename).
         """
-        data = (row.get("data") if isinstance(row, dict) else None) or {}
-        if data.get("itemType") != "attachment" or data.get("deleted") or data.get("linkMode") == "linked_url":
+        if not ZoteroSemanticSearch._api_has_live_file(row):
             return None
+        data = row["data"]
         return categorize_attachment(data.get("filename") or "", data.get("contentType"))
 
+    @staticmethod
+    def _api_has_live_file(row: Any) -> bool:
+        """Whether an API row is an attachment with a file: no bare link, and not in the trash."""
+        data = (row.get("data") if isinstance(row, dict) else None) or {}
+        return (
+            data.get("itemType") == "attachment"
+            and not data.get("deleted")
+            and data.get("linkMode") != "linked_url"
+        )
+
     def _select_api_rows(self, rows: list[dict[str, Any]], priority: tuple[str, ...]) -> list[dict[str, Any]]:
-        """Every attachment row ``priority`` selects: all readable files of the first category that has any."""
-        candidates = [(category, 0, row) for row in rows if (category := self._api_category(row))]
-        return select_by_priority(candidates, priority, sort_key=self._row_key)
+        """Every attachment row ``priority`` selects: all files with text of the first category that has any.
+
+        An EPUB counts as ``"other"``, as in the local scan, which reads it
+        from Zotero's text cache. The two must agree: a file one of them
+        indexes and the other calls outranked loses its records on every
+        switch between ``update-db --fulltext`` and plain ``update-db``.
+        """
+        return select_by_priority(self._api_candidates(rows), priority, sort_key=self._row_key)
+
+    def _api_candidates(self, rows: list[dict[str, Any]]) -> list[tuple[str, int, dict[str, Any]]]:
+        """``(category, 0, row)`` of the rows whose files can have text, for ``select_by_priority``."""
+        candidates = []
+        for row in rows:
+            category = self._api_category(row)
+            if category is None and self._api_is_epub(row) and self._api_has_live_file(row):
+                category = UNREADABLE_CATEGORY
+            if category:
+                candidates.append((category, 0, row))
+        return candidates
 
     # Runs a failing request holds the sync version back before it is given up on.
     _GIVE_UP_AFTER_RUNS = 3
@@ -4430,7 +4463,10 @@ class ZoteroSemanticSearch:
 
         Returns ``(standalone units, selected attachment keys, outranked
         keys, complete)``: ``outranked`` is the keys of attachments seen but
-        not selected, whose records must go; ``complete`` is False when a
+        not selected, whose records must go. A file is outranked only by one
+        that has a record or text: when an item's selected files have
+        neither (a PDF that was never downloaded beside a snapshot), the
+        records of its other files stay. ``complete`` is False when a
         request failed, so the selection can't stand for the whole library.
         """
         priority = self._attachment_priority()
@@ -4462,6 +4498,7 @@ class ZoteroSemanticSearch:
             if chosen:
                 # What the item's text must come from before its legacy passages may go.
                 item["_api_selected"] = sorted(chosen_keys)
+        # No standalone EPUBs: the local scan indexes an EPUB only below an item.
         standalone = [
             row for row in (standalone_rows if standalone_rows is not None else (listing[1] if listing else []))
             if self._api_category(row)
@@ -4598,6 +4635,13 @@ class ZoteroSemanticSearch:
                     units = [unit for row in rows if (unit := build(row, key, label, locate))]
                 if units:
                     item["_api_attachments"] = units
+                elif not (recorded - self._api_textless):
+                    # Nothing stands in for the item's other files, so their
+                    # records are the only text of it in the index.
+                    kept = {self._row_key(row) for _c, _n, row in self._api_candidates(listed_rows.get(key, []))}
+                    kept &= outranked
+                    outranked -= kept
+                    selected |= kept
             for row in standalone:
                 if unit := build(row, None, "", locate):
                     standalone_units.append(unit)
