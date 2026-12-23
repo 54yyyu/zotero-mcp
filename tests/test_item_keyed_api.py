@@ -1275,3 +1275,95 @@ def test_changed_files_read_their_parents_stored_metadata_in_one_request(env, mo
 
     assert reads == ["get_documents_metadata"]
     assert all("title" not in meta(search, p) for p in parents)
+
+
+# --- the API path and the local scan agree on which files are indexed ----------
+
+
+def epub(key, parent=None, **kwargs):
+    return attachment(key, parent, ctype="application/epub+zip", filename=f"{key}.epub", **kwargs)
+
+
+@pytest.mark.parametrize("full_scan", [False, True], ids=["incremental", "full-scan"])
+def test_an_epub_indexed_by_the_local_scan_keeps_its_records(env, full_scan):
+    """The local scan indexes an EPUB from Zotero's text cache. The API path
+    called it outranked and deleted its records, though nothing had changed."""
+    library(env, paper("ITEM0001"), epub("EPUBAAAA", "ITEM0001"), EPUBAAAA=TEXT)
+    search = env.search()
+    unit = semantic_search._attachment_unit(
+        "EPUBAAAA", TEXT, file_stamp="ftcache:100:200", date_modified=DATE, group_id=0,
+        owner_key="ITEM0001", label="Paper ITEM0001", extractor=semantic_search.ZOTERO_TEXT,
+    )
+    search._process_item_batch([unit])
+    before = {i for i in all_ids(search) if i.startswith("EPUBAAAA")}
+    assert "EPUBAAAA" in before and "EPUBAAAA#0" in before
+    env.update()
+    # The item changes; its file does not.
+    env.zot.put(paper("ITEM0001", date="2024-06-01T00:00:00Z"), version=6)
+    if full_scan:
+        env.forget_sync_version()
+
+    search, _stats = env.update()
+
+    assert {i for i in all_ids(search) if i.startswith("EPUBAAAA")} == before
+    assert meta(search, "EPUBAAAA")["file_stamp"] == "ftcache:100:200", "it was embedded again"
+
+
+def test_an_epub_is_indexed_from_zoteros_text_over_the_api(env):
+    library(env, paper("ITEM0001"), epub("EPUBAAAA", "ITEM0001"), EPUBAAAA=TEXT)
+
+    search, _stats = env.update()
+
+    assert records(search) == {"ITEM0001", "EPUBAAAA"}
+
+
+def test_a_pdf_with_text_still_outranks_an_epub(env):
+    library(env, paper("ITEM0001"), epub("EPUBAAAA", "ITEM0001"), EPUBAAAA=TEXT)
+    env.update()
+    env.zot.put(attachment("PDFAAAAA", "ITEM0001"), version=6)
+    env.zot.texts["PDFAAAAA"] = TEXT
+
+    search, _stats = env.update()
+
+    assert records(search) == {"ITEM0001", "PDFAAAAA"}
+
+
+def test_a_file_we_cannot_read_and_zotero_does_not_is_not_asked_for(env):
+    library(env, paper("ITEM0001"), attachment("VIDEOAAA", "ITEM0001", ctype="video/mp4", filename="talk.mp4"))
+
+    search, _stats = env.update()
+
+    assert records(search) == {"ITEM0001"}
+    assert env.zot.fulltext_keys() == []
+
+
+@pytest.mark.parametrize("full_scan", [False, True], ids=["incremental", "full-scan"])
+def test_a_pdf_without_text_does_not_remove_the_snapshot_records(env, full_scan):
+    """A PDF that was never downloaded outranked the snapshot beside it, and the
+    item lost the only text it had in the index."""
+    library(env, paper("ITEM0001"), attachment("SNAPSHOT", "ITEM0001", ctype="text/html"), SNAPSHOT=TEXT)
+    search, _stats = env.update()
+    before = all_ids(search)
+    env.zot.put(attachment("PDFAAAAA", "ITEM0001"), version=6)
+    if full_scan:
+        env.forget_sync_version()
+
+    search, _stats = env.update()
+    assert all_ids(search) == before
+
+    # Once Zotero has the PDF's text, the PDF takes over.
+    env.zot.put(env.zot.rows["PDFAAAAA"], version=7)
+    env.zot.texts["PDFAAAAA"] = TEXT
+    search, _stats = env.update()
+    assert records(search) == {"ITEM0001", "PDFAAAAA"}
+
+
+def test_a_trashed_snapshot_goes_even_when_the_pdf_has_no_text(env):
+    library(env, paper("ITEM0001"), attachment("SNAPSHOT", "ITEM0001", ctype="text/html"), SNAPSHOT=TEXT)
+    env.update()
+    env.zot.put(attachment("PDFAAAAA", "ITEM0001"), attachment("SNAPSHOT", "ITEM0001", ctype="text/html", deleted=True), version=6)
+    env.zot.trashed_in_versions = True
+
+    search, _stats = env.update()
+
+    assert records(search) == {"ITEM0001"}
