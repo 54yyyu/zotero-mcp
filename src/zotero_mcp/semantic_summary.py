@@ -65,6 +65,9 @@ def semantic_config_rows(
     if provider in _BATCH_LABELS:
         rows.append((f"{_BATCH_LABELS[provider]} Batch API", _enabled(batch_on)))
 
+    if config.get("library_ids") is not None:
+        rows.append(("Indexed libraries", str(config["library_ids"])))
+
     frequency = update.get("update_frequency") or "manual"
     auto_off = frequency != "manual" and not update.get("auto_update", True)
     rows.append(("Update frequency", frequency + (" (auto update off)" if auto_off else "")))
