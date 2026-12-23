@@ -66,6 +66,10 @@ def record_key(doc_id: str) -> str:
     return doc_id.split("#", 1)[0]
 
 
+#: Ids sent to ChromaDB in one read or delete.
+_ID_BATCH = 5000
+
+
 def _passages_of(item_key: str) -> dict[str, Any]:
     """Where-filter for every passage whose own ``item_key`` is ``item_key``.
 
@@ -567,9 +571,35 @@ class ChromaClient:
         """
         found: list[tuple[str, str]] = []
         for collection in self.collections():
-            got = collection.get(where=_passages_of(item_key), include=["documents"])
-            found.extend(zip(got["ids"], got["documents"] or []))
+            ids = self._passage_ids(collection, {item_key: 0})
+            if ids is None:
+                got = collection.get(where=_passages_of(item_key), include=["documents"])
+                found.extend(zip(got["ids"], got["documents"] or []))
+                continue
+            for start in range(0, len(ids), _ID_BATCH):
+                got = collection.get(ids=ids[start:start + _ID_BATCH], include=["documents"])
+                found.extend(zip(got["ids"], got["documents"] or []))
         return found
+
+    def _passage_ids(self, collection: Any, keep: dict[str, int], group_id: int | None = None) -> list[str] | None:
+        """Ids of the passages of ``keep``'s items from ``chunk_index >= keep[key]`` onward in ``collection``.
+
+        The records a filter on ``item_key`` and ``chunk_index`` selects,
+        found by their ids instead: ChromaDB answers such a filter by going
+        through the metadata of every passage of the collection, which takes
+        about a minute at 1.5 million of them. None when ChromaDB's tables
+        cannot be read, so the caller can use the filter.
+        """
+        try:
+            return read_passage_ids(self.persist_directory, str(collection.id), keep, group_id=group_id)
+        except sqlite3.Error as e:
+            logger.debug(f"Could not look the passages up by id, filtering instead: {e}")
+            return None
+
+    @staticmethod
+    def _delete_ids(collection: Any, ids: list[str]) -> None:
+        for start in range(0, len(ids), _ID_BATCH):
+            collection.delete(ids=ids[start:start + _ID_BATCH])
 
     def delete_item_chunks(self, item_key: str, group_id: int | None = None) -> None:
         """Delete every passage ``<item_key>#<n>`` of one record key.
@@ -590,7 +620,11 @@ class ChromaClient:
             where = {"$and": [*where["$and"], {"group_id": int(group_id)}]}
         try:
             for collection in self.collections():
-                collection.delete(where=where)
+                ids = self._passage_ids(collection, {item_key: 0}, group_id)
+                if ids is None:
+                    collection.delete(where=where)
+                else:
+                    self._delete_ids(collection, ids)
         except Exception as e:
             logger.warning(f"delete_item_chunks({item_key}) failed: {e}")
 
@@ -606,24 +640,31 @@ class ChromaClient:
         where = {"$and": [{"item_key": item_key}, {"chunk_index": {"$gte": int(keep)}}]}
         try:
             for collection in self.collections():
-                collection.delete(where=where)
+                ids = self._passage_ids(collection, {item_key: int(keep)})
+                if ids is None:
+                    collection.delete(where=where)
+                else:
+                    self._delete_ids(collection, ids)
         except Exception as e:
             logger.warning(f"prune_item_chunks({item_key}) failed: {e}")
 
     def prune_items_chunks(self, keep: dict[str, int]) -> None:
         """:meth:`prune_item_chunks` for many items: ``{item_key: passages to keep}``.
 
-        One read per collection finds the passages of all of them, and those
-        past an item's count are deleted by id. A filtered delete per item
-        costs about as much as that read, and nearly every item written has
-        nothing to prune: all of a first build, and any item that did not
-        shrink.
+        The passages past an item's count are looked up by id and deleted by
+        id. Nearly every item written has nothing to prune: all of a first
+        build, and any item that did not shrink. When the lookup fails, one
+        filtered read per 500 items finds them.
         """
         if not keep:
             return
         keys = list(keep)
         try:
             for collection in self.collections():
+                ids = self._passage_ids(collection, keep)
+                if ids is not None:
+                    self._delete_ids(collection, ids)
+                    continue
                 for start in range(0, len(keys), 500):
                     got = collection.get(
                         where={"$and": [
@@ -1382,25 +1423,98 @@ WHERE s.scope = 'METADATA' AND c.name IN (?, ?) AND instr(e.embedding_id, '#') >
   AND NOT EXISTS (SELECT 1 FROM embedding_metadata t WHERE t.id = e.id AND t.key = 'title')
 """ + _NO_PARENT_HINT
 
-_LIBRARY_IDS = """
-SELECT DISTINCT m.int_value
-FROM embedding_metadata m
-JOIN embeddings e ON e.id = m.id
-JOIN segments s ON e.segment_id = s.id
-JOIN collections c ON s.collection = c.id
-WHERE m.key = 'group_id' AND m.int_value IS NOT NULL
-  AND s.scope = 'METADATA' AND c.name = ? AND instr(e.embedding_id, '#') = 0
+# The bare records of the article collection that carry one metadata key. The
+# CROSS JOINs fix the order: SQLite has no statistics for ChromaDB's tables and
+# would start at the metadata rows, of which each passage has several. With
+# 1.5 million passages that took a minute per query; the article records are
+# few, and each needs one lookup.
+_ARTICLE_FIELD_FROM = """
+FROM collections c
+CROSS JOIN segments s ON s.collection = c.id AND s.scope = 'METADATA'
+CROSS JOIN embeddings e ON e.segment_id = s.id
+CROSS JOIN embedding_metadata m ON m.id = e.id
+WHERE c.name = ? AND instr(e.embedding_id, '#') = 0
 """
 
-_TRUNCATED_RECORDS = """
-SELECT count(*)
-FROM embedding_metadata m
-JOIN embeddings e ON e.id = m.id
-JOIN segments s ON e.segment_id = s.id
-JOIN collections c ON s.collection = c.id
-WHERE m.key = 'text_truncated' AND m.bool_value = 1
-  AND s.scope = 'METADATA' AND c.name = ? AND instr(e.embedding_id, '#') = 0
+_LIBRARY_IDS = "SELECT DISTINCT m.int_value" + _ARTICLE_FIELD_FROM + """
+  AND m.key = 'group_id' AND m.int_value IS NOT NULL
 """
+
+_TRUNCATED_RECORDS = "SELECT count(*)" + _ARTICLE_FIELD_FROM + """
+  AND m.key = 'text_truncated' AND m.bool_value = 1
+"""
+
+_HINTED_ARTICLES = "SELECT count(*)" + _ARTICLE_FIELD_FROM + """
+  AND m.key = 'parent_hint' AND m.string_value IS NOT NULL
+"""
+
+
+def _passages_without_hint(con: sqlite3.Connection, collection_name: str, article_id: str | None,
+                           passage_id: str | None, passages: int) -> int:
+    """How many of the index's ``passages`` lack a ``parent_hint``.
+
+    Looking at every passage takes over ten seconds at 1.5 million, and in an
+    index written since hints exist each has one. So the hints are counted
+    first, from their own index: a record holds at most one, so when those not
+    on an article record are as many as the passages, no passage lacks one.
+    Only a database that holds nothing but this index can be judged that way.
+    """
+    if not passages:
+        return 0
+    others = con.execute(
+        "SELECT count(*) FROM collections WHERE id IS NOT ? AND id IS NOT ?", (article_id, passage_id)
+    ).fetchone()[0]
+    if not others:
+        hints = con.execute(
+            "SELECT count(*) FROM embedding_metadata WHERE key = 'parent_hint' AND string_value IS NOT NULL"
+        ).fetchone()[0]
+        if hints - con.execute(_HINTED_ARTICLES, (collection_name,)).fetchone()[0] == passages:
+            return 0
+    return con.execute(
+        "SELECT count(*) " + _PASSAGE_ROWS_WITHOUT_HINT, (collection_name, passage_collection_name(collection_name))
+    ).fetchone()[0]
+
+
+# '#' and '$' are neighbours, so the range holds every "KEY#n" and nothing else.
+_PASSAGE_IDS_OF_KEY = """
+SELECT e.embedding_id
+FROM segments s
+CROSS JOIN embeddings e ON e.segment_id = s.id
+CROSS JOIN embedding_metadata k ON k.id = e.id AND k.key = 'item_key'
+CROSS JOIN embedding_metadata n ON n.id = e.id AND n.key = 'chunk_index'
+WHERE s.collection = :collection AND s.scope = 'METADATA'
+  AND e.embedding_id > :key || '#' AND e.embedding_id < :key || '$'
+  AND k.string_value = :key AND coalesce(n.int_value, n.float_value) >= :keep
+"""
+
+_IN_LIBRARY = """
+  AND EXISTS (SELECT 1 FROM embedding_metadata g
+              WHERE g.id = e.id AND g.key = 'group_id' AND g.int_value = :group_id)
+"""
+
+
+def read_passage_ids(
+    persist_directory: str, collection_id: str, keep: dict[str, int], *, group_id: int | None = None
+) -> list[str]:
+    """Ids of each key's passages with ``chunk_index >= keep[key]`` in one collection, read-only from SQLite.
+
+    ``group_id`` limits them to the passages of that library. Raises
+    ``sqlite3.Error`` when ChromaDB's tables cannot be read.
+    """
+    sql = _PASSAGE_IDS_OF_KEY + (_IN_LIBRARY if group_id is not None else "")
+    db = Path(persist_directory) / "chroma.sqlite3"
+    con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=5)
+    try:
+        return [
+            row[0]
+            for key, first in keep.items()
+            for row in con.execute(sql, {
+                "collection": collection_id, "key": key, "keep": int(first),
+                **({"group_id": int(group_id)} if group_id is not None else {}),
+            })
+        ]
+    finally:
+        con.close()
 
 
 def read_legacy_passage_ids(persist_directory: str, collection_name: str) -> dict[str, list[tuple[str, str]]]:
@@ -1563,9 +1677,9 @@ def read_index_layout(persist_directory: str, collection_name: str) -> dict[str,
         attachments, legacy_records, legacy_text = _record_kind_counts(con, collection_name)
         truncated = con.execute(_TRUNCATED_RECORDS, (collection_name,)).fetchone()[0]
         unhinted = con.execute(_ATTACHMENTS_WITHOUT_HINT, ("file_stamp", collection_name)).fetchone()[0]
-        unhinted_passages = con.execute(
-            "SELECT count(*) " + _PASSAGE_ROWS_WITHOUT_HINT, (collection_name, passage_collection_name(collection_name))
-        ).fetchone()[0]
+        unhinted_passages = _passages_without_hint(
+            con, collection_name, article_id, passage_id, in_articles + in_passages
+        )
         unplaced = con.execute(_ATTACHMENTS_WITHOUT_LIBRARY, ("file_stamp", collection_name)).fetchone()[0]
         library_ids = sorted(row[0] for row in con.execute(_LIBRARY_IDS, (collection_name,)))
     finally:
@@ -1966,11 +2080,9 @@ def read_passage_bearing_keys(persist_directory: str, collection_name: str) -> s
             for row in con.execute(
                 """
                 SELECT DISTINCT e.embedding_id
-                FROM embeddings e
-                JOIN segments s ON e.segment_id = s.id
-                JOIN collections c ON s.collection = c.id
-                JOIN embedding_metadata m ON m.id = e.id
-                WHERE c.name = ? AND s.scope = 'METADATA' AND e.embedding_id NOT LIKE '%#%'
+                """
+                + _ARTICLE_FIELD_FROM
+                + """
                   AND (m.key = 'file_stamp' OR (m.key = 'has_fulltext' AND m.bool_value = 1))
                   AND NOT EXISTS (
                       SELECT 1 FROM embedding_metadata r WHERE r.id = e.id AND r.key = 'rekeyed_to'
