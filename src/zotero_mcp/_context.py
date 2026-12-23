@@ -68,7 +68,8 @@ def http_session_key(request=None) -> str | None:
     handshake-era connections (protocol 2025-11-25 and earlier), SSE in the
     ``session_id`` query parameter of each message. Stateless 2026-07-28
     requests carry neither: each is its own connection, so there is no
-    session to key anything by (#739).
+    session to key anything by (#739). ``serve`` therefore keeps clients on
+    the handshake (see ``_http_sessions``).
     """
     request = request if request is not None else _http_request()
     if request is None:
