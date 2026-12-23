@@ -199,6 +199,13 @@ describe("diagram export", () => {
 });
 
 describe("svg fences in markdown", () => {
+  it("keeps a diagram open when its final fence is too short or of the wrong type", () => {
+    for (const source of ["````svg\n<svg/>\n```", "~~~svg\n<svg/>\n```"]) {
+      const diagram = [...walk(mdToTree(source))].find((e) => e.tag === "diagram");
+      assert.equal(diagram?.attrs?.open, "1");
+    }
+  });
+
   it("a closed ```svg block is a diagram; an unclosed one is open (still streaming)", () => {
     const closed = [...walk(mdToTree("a\n\n```svg\n<svg/>\n```\n\nb"))].find((e) => e.tag === "diagram");
     assert.deepEqual(closed, { tag: "diagram", kids: ["<svg/>"] });
