@@ -51,6 +51,41 @@ ARTICLES = "articles"
 PASSAGES = "passages"
 
 
+#: Room for three vector indexes in each of ChromaDB's 64 cache shards, and the
+#: usual default on Linux.
+_OPEN_FILES = 1024
+
+
+def _raise_open_file_limit() -> None:
+    """Let this process open enough files for ChromaDB to keep both collections in memory.
+
+    ChromaDB caches one vector index per five files the process may open, and
+    spreads the cache over 64 shards. With the default limit of Windows (512)
+    or of a macOS launchd service (256) a shard holds a single index. When the
+    article and the passage collection fall into the same shard, about one
+    start in 64, each search in one drops the other. Until the next start
+    ChromaDB does not replay the records it had not yet written to the index
+    files, so a small collection fails with "Nothing found on disk", and a
+    large one misses its newest records (chroma-core/chroma#7946).
+    """
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            msvcrt = ctypes.cdll.msvcrt  # the C runtime whose limit ChromaDB reads
+            if msvcrt._getmaxstdio() < _OPEN_FILES and msvcrt._setmaxstdio(_OPEN_FILES) == -1:
+                logger.debug("could not raise the open-file limit")
+            return
+        import resource
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        wanted = _OPEN_FILES if hard == resource.RLIM_INFINITY else min(_OPEN_FILES, hard)
+        if soft != resource.RLIM_INFINITY and soft < wanted:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (wanted, hard))
+    except Exception as e:  # the index still opens, with the smaller cache
+        logger.debug(f"could not raise the open-file limit: {e}")
+
+
 def passage_collection_name(collection_name: str) -> str:
     """The collection holding the passages of the article collection ``collection_name``."""
     return f"{collection_name}_passages"
@@ -145,6 +180,7 @@ class ChromaClient:
 
     def _open(self) -> None:
         """Open the persistent client and the collection in ``persist_directory``."""
+        _raise_open_file_limit()
         with suppress_stdout():
             self.client = chromadb.PersistentClient(
                 path=self.persist_directory,
