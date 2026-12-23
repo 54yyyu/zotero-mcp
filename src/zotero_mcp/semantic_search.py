@@ -2227,6 +2227,11 @@ class ZoteroSemanticSearch:
                 versions = {}
             versions[key] = int(last_sync_version)
             full_config["semantic_search"]["last_sync_versions"] = versions
+            if self._fulltext_version_seen is not None and key == str(self._run_group_id):
+                texts = full_config["semantic_search"].get("last_fulltext_versions")
+                texts = texts if isinstance(texts, dict) else {}
+                texts[key] = self._fulltext_version_seen
+                full_config["semantic_search"]["last_fulltext_versions"] = texts
             # Back-compat mirror of the pre-#393 scalar, personal library
             # only: an older zotero-mcp (or a downgrade) reads that key and
             # applies it to whatever library it is pointed at, so a group's
@@ -5051,17 +5056,50 @@ class ZoteroSemanticSearch:
             if isinstance(row, dict) and row.get("key") in wanted
         }
 
+    # The highest full-text version Zotero listed in this run, saved with the
+    # sync version. Reset per run by update_database.
+    _fulltext_version_seen: int | None = None
+
+    def _load_last_fulltext_version(self) -> int:
+        """The highest full-text version an earlier run covered for this library, or 0.
+
+        Kept apart from the sync version, because the two need not count the
+        same thing: from Zotero 10 the local API numbers a library's changes
+        on this machine, but reports full-text versions as the sync server
+        numbered them, which can be far higher. Asked for text newer than the
+        library version, it then lists nearly every file, on every update.
+        """
+        versions = self._semantic_setting("last_fulltext_versions")
+        # The run's library, as the save uses it: another one can become active meanwhile.
+        key = self._active_library_key() if self._run_group_id is None else str(self._run_group_id)
+        try:
+            return int(versions.get(key) or 0) if isinstance(versions, dict) else 0
+        except (TypeError, ValueError):
+            return 0
+
     def _new_fulltext_keys(self, since_version: int) -> list[str]:
-        """Attachments whose extracted text changed since ``since_version``; [] if unknown."""
+        """Attachments whose extracted text changed since the last run; [] if unknown.
+
+        ``since_version``, the sync version, stands in until a run has saved
+        a full-text version of its own. On Zotero 10 that first run can list
+        nearly every file, as every run did before.
+        """
+        stored = self._load_last_fulltext_version()
+        changed = self._fulltext_versions(stored or since_version)
+        self._fulltext_version_seen = max([stored, *changed.values()]) or None
+        return list(changed)
+
+    def _fulltext_versions(self, since: int) -> dict[str, int]:
+        """``{attachment key: full-text version}`` of the texts newer than ``since``; {} if unknown."""
         lookup = getattr(self.zotero_client, "new_fulltext", None)
         if lookup is None:
-            return []
+            return {}
         try:
-            changed = lookup(since_version)
+            changed = lookup(since)
+            return {str(key): int(version or 0) for key, version in changed.items()}
         except Exception as e:
-            logger.debug(f"new_fulltext(since={since_version}) failed: {e}")
-            return []
-        return [str(key) for key in changed] if isinstance(changed, dict) else []
+            logger.debug(f"new_fulltext(since={since}) failed: {e}")
+            return {}
 
     # The library's item keys as _verify_local_snapshot_version listed them,
     # for the deletion pass of the same run. Reset per run by update_database.
@@ -6117,6 +6155,7 @@ class ZoteroSemanticSearch:
             self._run_hash_first = {}
             self._api_outranked = set()
             self._api_fetch_failures = 0
+            self._fulltext_version_seen = None
             self._failed_keys_now = set()
             self._fetch_failure_counts = self._load_fetch_failures()
             self._failure_counts_to_save = None
@@ -6446,6 +6485,10 @@ class ZoteroSemanticSearch:
                     else:
                         logger.warning(f"last_modified_version() failed: {e}")
                     target_sync_version = None
+                reads_text = extract_fulltext or include_fulltext_via_api
+                if target_sync_version is not None and reads_text and limit is None:
+                    # Also before the scan: it reads every text there is now.
+                    self._fulltext_version_seen = max(self._fulltext_versions(0).values(), default=0) or None
                 all_items = self._get_items_from_source(
                     limit=limit,
                     extract_fulltext=extract_fulltext,
