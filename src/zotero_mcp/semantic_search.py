@@ -2607,7 +2607,17 @@ class ZoteroSemanticSearch:
                 sys.stderr.write("Scanning local Zotero database for items...\n")
                 if collection_keys:
                     sys.stderr.write(f"Filtering to collections: {collection_keys}\n")
-                local_items = reader.get_items_with_text(limit=limit, include_fulltext=False, collection_keys=collection_keys)
+                libraries = self._run_libraries
+                scope: dict[str, Any] = {}
+                if libraries is not None:
+                    sys.stderr.write(f"Indexing only these libraries: {sorted(libraries)}\n")
+                    # No library found must not read as "no limit".
+                    scope["library_ids"] = [
+                        i for group in sorted(libraries) for i in reader._resolve_scope_library_ids(group) or []
+                    ] or [-1]
+                local_items = reader.get_items_with_text(
+                    limit=limit, include_fulltext=False, collection_keys=collection_keys, **scope
+                )
                 if excluded_keys:
                     local_items = [it for it in local_items if it.key not in excluded_keys]
                 candidate_count = len(local_items)
@@ -2616,9 +2626,12 @@ class ZoteroSemanticSearch:
                 # Optional deduplication: if preprint and journalArticle share a DOI/title, keep journalArticle
                 # Build index by the shared doi/title match keys (#496): same
                 # rule the duplicate detector uses, so the two agree on what
-                # counts as the same work.
+                # counts as the same work. Within one library only: a journal
+                # article in a group library is no substitute for a preprint in
+                # another library, whose file and collections it does not have.
                 def _work_keys(it):
-                    return metadata_match_keys(it, kinds=("doi", "title"))
+                    library = key_group_map.get(it.key)
+                    return [(library, key) for key in metadata_match_keys(it, kinds=("doi", "title"))]
 
                 key_to_best = {}
                 for it in local_items:
@@ -2682,6 +2695,7 @@ class ZoteroSemanticSearch:
                         force_rebuild=force_rebuild,
                         collection_keys=collection_keys,
                         limit=limit,
+                        library_ids=scope.get("library_ids"),
                     )
                 else:
                     units = [self._local_item_unit(it, key_group_map.get(it.key)) for it in local_items]
@@ -2776,6 +2790,7 @@ class ZoteroSemanticSearch:
         force_rebuild: bool,
         collection_keys: list[str] | None,
         limit: int | None,
+        library_ids: list[int] | None = None,
     ) -> list[dict[str, Any]]:
         """The work units a local ``--fulltext`` scan needs written (#826).
 
@@ -3074,7 +3089,9 @@ class ZoteroSemanticSearch:
                 # Standalone files, in the configured collections if any.
                 members = reader.get_collection_item_keys(collection_keys) if collection_keys else None
                 standalone = []
-                for key, path, ctype, date_modified, _library_id in reader._iter_standalone_attachments():
+                for key, path, ctype, date_modified, _library_id in reader._iter_standalone_attachments(
+                    library_ids
+                ):
                     if key in excluded_keys or (members is not None and key not in members):
                         continue
                     target = reader._resolve_standalone_target(key, path, ctype)
@@ -4203,6 +4220,46 @@ class ZoteroSemanticSearch:
                 return json.load(f).get("semantic_search", {}).get(name)
         except Exception:
             return None
+
+    # The run's answer of _indexed_libraries(), read once by update_database:
+    # an edit of the config during a run does not widen what the run reads.
+    _run_libraries: frozenset[int] | None = None
+
+    def _indexed_libraries(self) -> frozenset[int] | None:
+        """The libraries ``semantic_search.library_ids`` limits the index to, or None for no limit.
+
+        ``0`` is the personal library, any other number a group's ID. A value
+        that names no library, or a config that cannot be read, raises
+        ``ValueError``: read as "no limit", either would send the text of
+        every group library to the embedding API.
+        """
+        if not self.config_path or not os.path.exists(self.config_path):
+            return None
+        try:
+            with open(self.config_path) as f:
+                section = json.load(f).get("semantic_search") or {}
+        except Exception as e:
+            raise ValueError(
+                f"Could not read which libraries to index (semantic_search.library_ids) from {self.config_path}: {e}"
+            ) from e
+        if "library_ids" not in section:
+            return None
+        value = section["library_ids"]
+        try:
+            if isinstance(value, bool):
+                raise ValueError
+            entries = value if isinstance(value, list) else [value]
+            if not entries or any(isinstance(entry, (bool, float)) for entry in entries):
+                raise ValueError
+            libraries = frozenset(int(entry) for entry in entries)
+            if min(libraries) < 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"semantic_search.library_ids is {value!r}, but it must be a list of library IDs: "
+                "0 for your personal library, or a group's ID (for example [0, 2480564])."
+            ) from None
+        return libraries
 
     def _attachment_priority(self) -> tuple[str, ...]:
         """The configured ``attachment_priority``, as the local reader reads it."""
@@ -6120,6 +6177,24 @@ class ZoteroSemanticSearch:
             self._failed_keys_now = set()
             self._fetch_failure_counts = self._load_fetch_failures()
             self._failure_counts_to_save = None
+
+            # Before anything is read, sent or deleted: which libraries may be
+            # indexed at all, and whether this run's library is one of them.
+            try:
+                libraries = self._run_libraries = self._indexed_libraries()
+            except ValueError as e:
+                stats["error"] = str(e)
+                stats["duration"] = str(datetime.now() - start_time)
+                return stats
+            if libraries is not None and int(self._run_group_id) not in libraries:
+                stats["skipped_reason"] = "library_not_indexed"
+                stats["skipped_message"] = (
+                    f"Library {self._active_library_key()} is not in semantic_search.library_ids "
+                    f"({sorted(libraries)}), so it was not indexed."
+                )
+                _report(f"\n{stats['skipped_message']}\n")
+                stats["duration"] = str(datetime.now() - start_time)
+                return stats
 
             # An index ChromaDB cannot read fails every later step with an
             # error that does not say why (#747). Stop with one that does; a

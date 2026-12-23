@@ -311,6 +311,22 @@ Passage chunking also indexes each item as several overlapping passages, in a se
 | `overlap` | `200` | Characters shared between neighbouring passages. |
 | `max_chunks_per_item` | `20` | Passages kept per file. Text past the last passage is not indexed. |
 
+### Which libraries are indexed
+
+`zotero-mcp update-db --fulltext` reads the local Zotero database and indexes every library in it: your personal library and all group libraries. Plain `update-db` and the automatic updates index the active library. To limit both, list the libraries under `semantic_search.library_ids`:
+
+```json
+{
+  "semantic_search": {
+    "library_ids": [0]
+  }
+}
+```
+
+`0` is your personal library; a group library is named by its group ID (`zotero_list_libraries` shows them). Text from other libraries is then not read and not sent to an embedding API, and an update started while another library is active does nothing. A single ID without the brackets works too. Any other value, or a config file that cannot be read, stops the update with an error; remove the key to index every library again. Records of a library that is already in the index stay there until `update-db --force-rebuild`.
+
+A preprint is left out of a `--fulltext` index when the same library holds its journal article. A copy in another library does not count.
+
 ### What the index holds
 
 Every record is keyed by the Zotero key of the thing it describes:
