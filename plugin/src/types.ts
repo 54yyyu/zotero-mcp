@@ -11,7 +11,7 @@
 
 /** Enough to find a thing in Zotero again. Page numbers are 0-based `pageIndex` plus the printed `pageLabel`. */
 export interface ZoteroRef {
-  /** 1 = My Library; a group library's id otherwise. */
+  /** 0 for a pasted image or chat selection with no Zotero target, 1 for My Library, otherwise a group library's id. */
   libraryID: number;
   itemKey?: string;
   /** The PDF/EPUB/snapshot attachment, when the thing lives in one. */

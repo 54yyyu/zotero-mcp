@@ -11,6 +11,7 @@ import type { Key } from "../i18n.ts";
 
 export interface MsgActions {
   open(target: string | ZoteroRef): void;
+  quote(text: string): void;
   copy(text: string): void;
   retry(assistantId: string): void;
   answer(turn: string, permissionId: string, optionId: string): void;

@@ -351,6 +351,72 @@ await test("saving merges text deltas: far fewer writes than events", async (p) 
   assert.ok(w.includes("user") && w.includes("turn_end"));
 });
 
+await test("attach selected history as Text Selection chips alongside a reader selection", async (p) => {
+  await p.evaluate(() => { window.__zmc.shadow.host.style.userSelect = "none"; });
+  await p.locator('button[aria-label="History"]').click();
+  await p.locator(".hrow__main").first().click();
+  const draft = p.locator(".cin");
+  const add = p.getByRole("button", { name: "Add to conversation" });
+  const user = p.locator(".ubub__text").first();
+  const attached = p.locator(".cchips .chip:not(.chip--auto)");
+  const reader = p.locator(".cchips .chip--auto").filter({ hasText: "Text Selection" });
+  await draft.fill("Explain this");
+  await user.click({ button: "right" });
+  assert.equal(await add.count(), 0);
+  const select = async (el) => {
+    await el.scrollIntoViewIfNeeded();
+    const text = await el.evaluate((node) => {
+      const sel = window.getSelection();
+      if (node.matches(".ubub__text")) sel.setBaseAndExtent(node.firstChild, 0, node.firstChild, 16);
+      else sel.selectAllChildren(node);
+      return (sel.toString() || sel.getRangeAt(0).toString()).trim();
+    });
+    await el.click({ button: "right", position: { x: 5, y: 8 } });
+    await add.waitFor({ timeout: 2000 });
+    return text;
+  };
+  await select(user);
+  await p.keyboard.press("Escape");
+  assert.equal(await add.count(), 0);
+  assert.equal(await attached.count(), 0);
+  assert.equal(await draft.inputValue(), "Explain this");
+  const question = await select(user);
+  assert.equal(question, "Compare callback");
+  await add.click();
+  assert.equal(await attached.innerText(), "Text Selection");
+  assert.equal(await attached.getAttribute("title"), "Text Selection: " + question);
+  assert.equal(await reader.count(), 1);
+  await attached.locator(".chip__x").click();
+  assert.equal(await attached.count(), 0);
+  assert.equal(await reader.count(), 1);
+  await select(user);
+  await add.click();
+  const answer = await select(p.locator(".msg--assistant .md p").first());
+  await add.click();
+  assert.deepEqual(await attached.locator(".chip__t").allTextContents(), ["Text Selection", "Text Selection"]);
+  assert.equal(await attached.last().getAttribute("title"), "Text Selection: " + answer);
+  assert.equal(await draft.inputValue(), "Explain this");
+  assert.equal(await sim(p, () => window.__zmc.sim.prompts.length), 0);
+  await p.keyboard.type(" please");
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(() => window.__zmc.sim.prompts.length === 1);
+  const prompt = await sim(p, () => window.__zmc.sim.prompts[0].text);
+  assert.ok(prompt.includes(question) && prompt.includes(answer) && prompt.includes("The table reports"));
+  assert.ok(prompt.endsWith("</zotero-context>\n\nExplain this please"));
+  assert.equal(await attached.count(), 0);
+  const sent = p.locator(".msg--user").last();
+  const sentChips = sent.locator(".chip").filter({ hasText: "Text Selection" });
+  assert.equal(await sent.locator(".ubub__text").innerText(), "Explain this please");
+  assert.equal(await sentChips.count(), 3);
+  await sentChips.last().click();
+  assert.deepEqual(await sim(p, () => window.__zmc.sim.opened), []);
+  await p.locator('button[aria-label="History"]').click();
+  await p.locator(".hrow__main").first().click();
+  await sentChips.last().waitFor();
+  assert.equal(await sentChips.count(), 3);
+  assert.equal(await sentChips.last().getAttribute("title"), "Text Selection: " + answer);
+}, { params: { ctx: "selection" } });
+
 await test("history: resume, continue, delete; new chat clears", async (p) => {
   await p.locator('button[aria-label="History"]').click();
   await p.waitForSelector(".hrow__main");

@@ -497,6 +497,7 @@ const en = {
   "note.show": "Show the note in Zotero",
   "note.readOnly": "this library is read-only",
   // feed
+  "feed.addToConversation": "Add to conversation",
   "feed.label": "Conversation",
   "feed.jump": "Jump to the latest message",
   "feed.jumpTip": "Jump to the latest",

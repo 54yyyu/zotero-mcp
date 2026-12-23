@@ -165,7 +165,8 @@ export class Composer {
       : null;
     const x = h("button.chip__btn.chip__x", { type: "button", "aria-label": t("chip.remove", { label }), title: t("common.remove"), onclick: () => this.opts.onRemoveChip(c) }, icon("close"));
     return h(`div.chip${c.auto ? ".chip--auto" : ""}${c.pinned ? ".chip--pinned" : ""}`, { title: tip },
-      h("button.chip__main", { type: "button", onclick: () => this.opts.open(c.ref), "aria-label": t("chip.open", { label }) },
+      h(c.ref.libraryID ? "button.chip__main" : "span.chip__main",
+        c.ref.libraryID ? { type: "button", onclick: () => this.opts.open(c.ref), "aria-label": t("chip.open", { label }) } : null,
         h("span.chip__i", null, icon(CHIP_ICON[c.kind] ?? "item")), h("span.chip__t", null, label)),
       pin, x);
   }
