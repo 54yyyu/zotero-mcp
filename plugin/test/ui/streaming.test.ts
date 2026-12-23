@@ -68,3 +68,9 @@ test("settledBlock: a callout grows as it arrives, never with its kind, an open 
   assert.equal(shown("so \\ref{def:x"), "so");
   assert.equal(shown("so \\ref{def:x} then"), "so \\ref{def:x} then");
 });
+
+test("a streaming math fence needs a matching marker of at least the opening length", () => {
+  assert.equal(shown("````math\nx\n```"), "");
+  assert.equal(shown("~~~math\nx\n```"), "");
+  assert.equal(shown("~~~math\nx\n~~~~"), "~~~math\nx\n~~~~");
+});

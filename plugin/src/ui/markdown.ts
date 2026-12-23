@@ -394,7 +394,11 @@ export function openLinkAt(s: string): number {
   return label >= 0 && s.length - label <= 80 ? label : -1;
 }
 
-const closedFence = (raw: string) => /\n {0,3}(?:`{3,}|~{3,})[ \t]*\s*$/.test(raw);
+function closedFence(raw: string): boolean {
+  const opening = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1];
+  const closing = /\n {0,3}(`{3,}|~{3,})[ \t]*\s*$/.exec(raw)?.[1];
+  return !!opening && !!closing && closing.startsWith(opening);
+}
 const HAS_INLINE = new Set(["paragraph", "heading", "list", "blockquote", "table", "text", "texEnv"]);
 /** A display environment (align, equation) whose \end has not arrived: still a paragraph of TeX, so not shown yet. */
 const OPEN_MATH_ENV = new RegExp(`^ {0,3}\\\\begin\\{(?:${[...MATH_ENVS].map((n) => n.replace("*", "\\*")).join("|")})\\}`, "i");
@@ -581,7 +585,7 @@ export function blockNodes(t: Token, depth = 0): MdNode[] {
       // A ```svg or ```mermaid block is a diagram (diagram.ts). `open`: its closing fence has not arrived yet (still streaming).
       const kind = lang.toLowerCase();
       if (kind === "svg" || kind === "mermaid") {
-        const closed = /\n {0,3}(?:`{3,}|~{3,})[ \t]*\s*$/.test(c.raw);
+        const closed = closedFence(c.raw);
         return [el("diagram", [c.text], closed && kind === "svg" ? undefined : { ...(closed ? {} : { open: "1" }), ...(kind === "mermaid" ? { lang: "mermaid" } : {}) })];
       }
       return [el("codeblock", [c.text], /^[\w+#.-]{1,24}$/.test(lang) ? { lang } : {})];
