@@ -2817,7 +2817,13 @@ class LocalZoteroReader:
         lib_placeholders = ",".join("?" * len(lib_ids))
         conn = self._get_connection()
         cursor = conn.cursor()
-        pattern = f"%{query}%"
+        # Fold both sides as item search does: SQLite's LIKE only folds ASCII
+        # case, so "привет" would miss "Привет" and "indice" would miss "Índice".
+        folded = _semantics.normalize(query)
+        # A query that folds to nothing (an emoji) would make '%%' match every row.
+        if not folded.strip():
+            return []
+        pattern = f"%{folded}%"
         cursor.execute("""
             SELECT i.key, n.note, n.title,
                    pi.key as parentKey,
@@ -2830,7 +2836,7 @@ class LocalZoteroReader:
             # type (#570) — a note filed under a case rendered "Unknown".
             + _base_field_resolved_join("ptitle", "title", item_alias="pi")
             + """
-            WHERE n.note LIKE ?
+            WHERE """ + _NORM + """(n.note) LIKE ?
             AND i.libraryID IN (""" + lib_placeholders + """)
             AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
         """, (pattern, *lib_ids))
@@ -2846,7 +2852,7 @@ class LocalZoteroReader:
             # Post-filter: skip if query only matches HTML tags, not content
             from zotero_mcp.utils import clean_html
             clean_text = clean_html(note_html)
-            if query.lower() not in clean_text.lower():
+            if folded not in _semantics.normalize(clean_text):
                 continue
             results.append({
                 "type": "note",
@@ -2871,7 +2877,12 @@ class LocalZoteroReader:
         lib_placeholders = ",".join("?" * len(lib_ids))
         conn = self._get_connection()
         cursor = conn.cursor()
-        pattern = f"%{query}%"
+        # Folded on both sides, as in search_notes_local.
+        folded = _semantics.normalize(query)
+        # A query that folds to nothing (an emoji) would make '%%' match every row.
+        if not folded.strip():
+            return []
+        pattern = f"%{folded}%"
         # Two-hop join: annotation -> attachment -> grandparent item (for title)
         cursor.execute("""
             SELECT i.key, ia.text, ia.comment, ia.type, ia.color, ia.pageLabel,
@@ -2887,7 +2898,8 @@ class LocalZoteroReader:
             # Same as search_notes_local, one hop further out (#570).
             + _base_field_resolved_join("gptitle", "title", item_alias="gpi")
             + """
-            WHERE (ia.text LIKE ? OR ia.comment LIKE ?)
+            WHERE (""" + _NORM + """(ia.text) LIKE ?
+                   OR """ + _NORM + """(ia.comment) LIKE ?)
             AND i.libraryID IN (""" + lib_placeholders + """)
             AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
             LIMIT ?
