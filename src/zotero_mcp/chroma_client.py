@@ -819,20 +819,22 @@ class ChromaClient:
         return found
 
     def get_existing_ids(self, ids: list[str]) -> set[str]:
-        """Return the subset of ids that already exist in the collection."""
+        """Return the subset of ids that already exist in the collection.
+
+        Raises on a ChromaDB error, as ``get_metadatas`` does: an empty set
+        read from a failure would say a delete happened when it did not, and
+        that items are not indexed when they are.
+        """
         if not ids:
             return set()
-        try:
-            found: set[str] = set()
-            for collection, part in self._group_existing(ids):
-                # Bounded, for the "too many SQL variables" failure (#368):
-                # a run can ask about every passage of a large library.
-                for start in range(0, len(part), 5000):
-                    result = collection.get(ids=part[start:start + 5000], include=[])
-                    found.update(result.get("ids", []))
-            return found
-        except Exception:
-            return set()
+        found: set[str] = set()
+        for collection, part in self._group_existing(ids):
+            # Bounded, for the "too many SQL variables" failure (#368):
+            # a run can ask about every passage of a large library.
+            for start in range(0, len(part), 5000):
+                result = collection.get(ids=part[start:start + 5000], include=[])
+                found.update(result.get("ids", []))
+        return found
 
     def get_metadatas(self, ids: list[str]) -> dict[str, dict[str, Any]]:
         """Stored metadata of every id in ``ids`` that exists, in as few reads as possible.
