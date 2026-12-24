@@ -526,13 +526,18 @@ _LINE_BREAK = r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]"
 _HARD_HYPHEN_BREAK = re.compile(rf"[-\u2010\u2011](?=\s*{_LINE_BREAK})\s+$")
 _JOIN_HYPHEN = re.compile(r"(?:[-\u2010\u2011]\s*\n\s*|\u00ad\s*)")
 _MARKDOWN = re.compile(r"[*#|`]")
+# Characters that show nothing, so they do not part two digits.
+_INVISIBLE = re.compile(r"[­​-‍⁠﻿]")
+# A match key, and how each pair of neighbouring digits in it meets.
+_Needle = tuple[str, dict[int, str]]
 
 
 def _alnum_key(text: str) -> tuple[str, list[int]]:
     """Letters and digits of ``text``, lowercased, and where each came from.
 
     Compatibility-decomposed (NFKD), so ligatures expand ("fi" for the fi
-    ligature) and accents drop; the same fold is applied to the query. The
+    ligature) and accents drop, and dotless "ı" reads as "i"; the same fold is
+    applied to the query. The
     list maps every key character back to its index in ``text``.
     """
     key: list[str] = []
@@ -543,7 +548,7 @@ def _alnum_key(text: str) -> tuple[str, list[int]]:
             for offset, char in enumerate(piece):
                 for folded in unicodedata.normalize("NFKD", char):
                     if folded.isalnum():
-                        key.append(folded.lower())
+                        key.append("i" if folded == "ı" else folded.lower())
                         idx.append(run.start() + offset)
             continue
         key.append(piece.lower())
@@ -571,9 +576,48 @@ def _midword_hyphen(text: str, prev: int, nxt: int) -> bool:
     return text[before].isalpha()
 
 
-def _word_start_hits(text: str, key: str, idx: list[int], needle: str) -> list[int]:
-    """Key positions where ``needle`` occurs starting at a word start."""
-    hits, pos = [], key.find(needle)
+def _gap(text: str, idx: list[int], i: int) -> str:
+    """What shows between key characters ``i`` and ``i + 1``."""
+    gap = text[idx[i] + 1:idx[i + 1]]
+    return _INVISIBLE.sub("", gap) if gap else gap
+
+
+def _number_goes_on(text: str, key: str, idx: list[int], i: int) -> bool:
+    """True when key characters ``i`` and ``i + 1`` are digits of one number.
+
+    They touch, or only a decimal point parts them.
+    """
+    return 0 <= i < len(key) - 1 and key[i:i + 2].isdigit() and _gap(text, idx, i) in ("", ".")
+
+
+def _digit_join(text: str, key: str, idx: list[int], i: int) -> str:
+    """How the digits at key positions ``i`` and ``i + 1`` meet.
+
+    "either" is one grouping mark before exactly three digits: "1,234" may be
+    1234 or two numbers, so it matches both "touching" and "apart".
+    """
+    gap = _gap(text, idx, i)
+    if not gap:
+        return "touching"
+    if len(gap) == 1 and (gap in ",.'" or unicodedata.category(gap) == "Zs"):
+        end = i + 1
+        while end < i + 4 and key[end + 1:end + 2].isdigit() and not _gap(text, idx, end):
+            end += 1
+        if end - i == 3:
+            return "either"
+    return "apart"
+
+
+def _needle(text: str) -> _Needle:
+    """The match key of query ``text`` and how its neighbouring digits meet."""
+    key, idx = _alnum_key(text)
+    return key, {i: _digit_join(text, key, idx, i) for i in range(len(key) - 1) if key[i:i + 2].isdigit()}
+
+
+def _word_start_hits(text: str, key: str, idx: list[int], needle: _Needle) -> list[int]:
+    """Key positions where ``needle`` occurs at a word start, numbers whole."""
+    wanted, joins = needle
+    hits, pos = [], key.find(wanted)
     while pos != -1:
         if pos == 0:
             ok = True
@@ -581,9 +625,15 @@ def _word_start_hits(text: str, key: str, idx: list[int], needle: str) -> list[i
             prev, nxt = idx[pos - 1], idx[pos]
             gap = text[prev + 1:nxt]
             ok = bool(gap) and not _COMBINING.fullmatch(gap) and not _midword_hyphen(text, prev, nxt)
-        if ok:
+        if (
+            ok
+            and not _number_goes_on(text, key, idx, pos - 1)
+            and not _number_goes_on(text, key, idx, pos + len(wanted) - 1)
+            and all({join, _digit_join(text, key, idx, pos + i)} != {"touching", "apart"}
+                    for i, join in joins.items())
+        ):
             hits.append(pos)
-        pos = key.find(needle, pos + 1)
+        pos = key.find(wanted, pos + 1)
     return hits
 
 
@@ -634,20 +684,23 @@ def find_in_pages(
     Matching ignores case, whitespace, punctuation, ligatures, accents and
     line-break hyphenation, and a match must begin at a word start (prefix
     matches count: "check" finds "checks", "art" does not find "start").
+    Numbers match whole ("2" does not find "2023" or "0.2"), and digits that
+    touch in the query do not match digits that are apart on the page, or the
+    reverse ("2.5" does not find "25"); "1234", "1,234" and "1 234" all match.
     A phrase is tried first; if no page has it and the query has several
     words, pages holding all the words are returned instead (``mode`` says
     which). ``page_numbers`` are 0-based, as ``ExtractedDoc`` carries them.
     Blank pages are a scan unless ``has_text`` says the document has text
     elsewhere: then they simply have no hits (#917).
     """
-    words = _query_words(query)
+    phrase, words = _query_needles(query)
     if not has_text and not any(p.strip() for p in pages):
         raise PdfReadError("This PDF has no text layer to search (it looks scanned).",
                            code="no_text_layer")
     pages = list(zip(page_numbers, pages))
     mode, found = "phrase", []
     for number, text in pages:
-        spans = _phrase_spans(text, words)
+        spans = _phrase_spans(text, phrase)
         if spans:
             found.append((number + 1, len(spans), text, spans, None))
     if not found and len(words) > 1:
@@ -668,10 +721,10 @@ def _find_in_blocks(blocks: list[str], first: int, last: int, query: str, contex
     the line span of each snippet. A blank range has no hits; "no text layer"
     is a PDF's answer.
     """
-    words = _query_words(query)
+    phrase, words = _query_needles(query)
     joined = "\n".join(blocks[first - 1:last])
     by_block: dict[int, list[tuple[int, int]]] = {}
-    for start, end in _phrase_spans(joined, words):
+    for start, end in _phrase_spans(joined, phrase):
         by_block.setdefault(first + joined.count("\n", 0, start) // _TEXT_BLOCK_LINES, []).append((start, end))
     base = (first - 1) * _TEXT_BLOCK_LINES + 1
     mode, found = "phrase", [(block, len(spans), joined, spans, base) for block, spans in by_block.items()]
@@ -684,32 +737,33 @@ def _find_in_blocks(blocks: list[str], first: int, last: int, query: str, contex
     return _ranked(query, mode, last - first + 1, found, context)
 
 
-def _query_words(query: str) -> list[str]:
-    """The query's words as match keys; an error if it has no letters or digits."""
-    words = [w for w in (_alnum_key(w)[0] for w in query.split()) if w]
+def _query_needles(query: str) -> tuple[_Needle, list[_Needle]]:
+    """The query as one phrase and as words; an error if it has no letters or digits."""
+    parts = query.split()
+    words = [n for n in map(_needle, parts) if n[0]]
     if not words:
         raise PdfReadError("Error: the search text has no letters or digits.", code="empty_query")
-    return words
+    return _needle(" ".join(parts)), words
 
 
-def _phrase_spans(text: str, words: list[str]) -> list[tuple[int, int]]:
-    """``(start, end)`` in ``text`` of each match of the words as one phrase."""
+def _phrase_spans(text: str, phrase: _Needle) -> list[tuple[int, int]]:
+    """``(start, end)`` in ``text`` of each match of the phrase."""
     key, idx = _alnum_key(text)
-    phrase = "".join(words)
-    return [(idx[p], idx[p + len(phrase) - 1] + 1) for p in _word_start_hits(text, key, idx, phrase)]
+    size = len(phrase[0])
+    return [(idx[p], idx[p + size - 1] + 1) for p in _word_start_hits(text, key, idx, phrase)]
 
 
-def _all_words(text: str, words: list[str]) -> tuple[int, list[tuple[int, int]]] | None:
+def _all_words(text: str, words: list[_Needle]) -> tuple[int, list[tuple[int, int]]] | None:
     """Hits of all ``words`` in ``text`` and the spans of the rarest; None if one is missing."""
-    # A repeated query word ("renal renal") is one word, so it counts once.
-    words = list(dict.fromkeys(words))
     key, idx = _alnum_key(text)
     per_word = [_word_start_hits(text, key, idx, w) for w in words]
     if not all(per_word):
         return None
+    # A place two words share ("renal renal", "1234 1,234") counts once.
+    places = {(p, len(word)) for (word, _), hits in zip(words, per_word) for p in hits}
     rarest = min(range(len(words)), key=lambda i: len(per_word[i]))
-    size = len(words[rarest])
-    return sum(map(len, per_word)), [(idx[p], idx[p + size - 1] + 1) for p in per_word[rarest]]
+    size = len(words[rarest][0])
+    return len(places), [(idx[p], idx[p + size - 1] + 1) for p in per_word[rarest]]
 
 
 def _ranked(query: str, mode: str, searched: int, found: list, context: int) -> dict:

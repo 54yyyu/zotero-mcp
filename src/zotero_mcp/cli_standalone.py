@@ -2157,7 +2157,8 @@ def build_parser(*, argv: list[str] | None = None) -> argparse.ArgumentParser:
     rd_p.add_argument("--find", metavar="TEXT",
                       help="Locate TEXT instead of reading: ranked pages with short snippets "
                            "(ignores case, punctuation and hyphenation; also folds accents, "
-                           "drops symbols, matches word prefixes, and joins the words of a phrase). "
+                           "drops symbols, matches word prefixes but whole numbers, "
+                           "and joins the words of a phrase). "
                            "Snippets are cleaned, not quotable. --start-page/--end-page narrow the search")
     rd_p.add_argument("--context", type=int, default=12,
                       help="With --find: words of context on each side of a match (1-60, default 12)")

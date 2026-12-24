@@ -153,6 +153,49 @@ class TestMatcher:
         assert len(snippet.split()) == 3
 
 
+class TestNumbers:
+    """Numbers match whole, and dotless "ı" reads as "i" (#953)."""
+
+    @pytest.mark.parametrize("query,page", [
+        ("0.05", "p = 0.055"), ("0,05", "p = 0,057"), ("2.5", "25 patients"),
+        ("25", "a 2.5 mg dose"), ("2", "in 2023"), ("2", "0.2 mg"), ("2", "2.5 mg"),
+        ("5", "0.5 mg"), ("IL-1", "IL-17 levels"), ("12", "refs 1,2"), ("10", "1 0"),
+        ("10", "|1|0|"), ("10", "10⁹ cells"), ("3", "2​3"), ("23", "2\n3"),
+        ("2024", "12.03.2024"), ("1,234", "1 23 4"),
+    ])
+    def test_partial_or_differently_split_number_is_not_a_hit(self, query, page):
+        assert find([page], query)["matches"] == []
+
+    @pytest.mark.parametrize("query", ["1234", "1,234", "1.234", "1'234", "1 234", "1 234"])
+    @pytest.mark.parametrize("page", ["1234", "1,234", "1.234", "1'234", "1 234", "1 234"])
+    def test_grouping_marks_do_not_matter(self, query, page):
+        assert find([f"n = {page} total"], query)["hits"] == 1
+
+    @pytest.mark.parametrize("query,page", [
+        ("2", "2 mg."), ("2", "in group 2."), ("2.5", "2-5"), ("18-65", "aged 18–65"),
+        ("1:2", "a 1-2 ratio"), ("1000", "1.000"), ("1234", "12­34"), ("1234", "12​34"),
+        ("IL-1", "IL-1 levels"), ("10500", "10 500"), ("234", "1,234"), ("chec", "checks"),
+    ])
+    def test_still_a_hit(self, query, page):
+        assert find([page], query)["hits"] == 1
+
+    def test_words_mode_counts_each_number_once(self):
+        r = find(["25 then 2.5"], "2.5 25")
+        assert (r["mode"], r["hits"]) == ("words", 2)
+        r = find(["1,234"], "1234 1,234")
+        assert (r["mode"], r["hits"]) == ("words", 1)
+
+    def test_text_blocks_follow_the_same_rules(self):
+        r = read_pdf_mod._find_in_blocks(["in 2023", "2 mg"], 1, 2, "2", 12)
+        assert r["hits"] == 1 and r["matches"][0]["snippets"] == ["in 2023 2 mg"]
+
+    @pytest.mark.parametrize("query,page", [
+        ("TANI", "tanı konuldu"), ("tanı", "TANI"), ("tani", "Tanı"),
+    ])
+    def test_dotless_i_folds_to_i(self, query, page):
+        assert find([page], query)["hits"] == 1
+
+
 class TestFormat:
     def result(self, **over):
         base = dict(item_key="K1", title="A Paper", total_pages=22,
