@@ -169,6 +169,10 @@ asynchronous: submit the batch, wait for completion, then import the embeddings.
 - **Daily**: Update once per day automatically
 - **Every N days**: Set custom interval
 
+Automatic updates run in the server. `zotero-cli search --mode semantic` does not
+start one. Its text output says when the index is behind the library, and
+`zotero-cli db update` brings it up to date.
+
 ## Building and updating the index
 
 After setup, initialize your search database:

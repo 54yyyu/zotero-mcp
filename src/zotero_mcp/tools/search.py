@@ -37,8 +37,15 @@ def _maybe_fire_presearch_sync(search) -> bool:
     Runs in a daemon thread so the current tool call returns immediately.
     Intentionally swallows exceptions — a failed background sync must never
     surface as a search-tool error to the user. Returns whether it started one.
+
+    Never in zotero-cli. The process ends with the search, so the sync would be
+    cut off, and while it reads the local database it holds ``suppress_stdout``,
+    which would discard the results the command prints meanwhile (#999). The
+    stale-index note tells the user to update instead.
     """
     global _last_presearch_sync_ts
+    if _serverless.ENABLED:
+        return False
     try:
         if not search.should_update_database():
             return False
@@ -100,7 +107,7 @@ def _library_version_check(search, group_id: int):
     return result
 
 
-def _stale_index_note(search, library_version: int | None) -> str | None:
+def _stale_index_note(search, library_version: int | None, ctx=None) -> str | None:
     """One line when the library changed after the index's last update."""
     load = getattr(search, "_load_last_sync_version", None)
     if library_version is None or load is None:
@@ -111,7 +118,11 @@ def _stale_index_note(search, library_version: int | None) -> str | None:
     return (
         "Note: the library has changed since the index was last updated "
         f"(version {library_version}, index at {indexed}); "
-        "zotero_update_search_database adds the changes."
+        + _helpers._format_hint(
+            ctx,
+            "zotero_update_search_database adds the changes.",
+            cli="`zotero-cli db update` adds the changes.",
+        )
     )
 
 
@@ -1623,7 +1634,7 @@ def semantic_search(
             query=query, limit=limit, filters=filters, group_id=group_id,
             **({"level": level} if level else {}),
         )
-        stale_note = _stale_index_note(search, version_check()) if version_check else None
+        stale_note = _stale_index_note(search, version_check(), ctx) if version_check else None
 
         if results.get("error"):
             message = f"Semantic search error: {results['error']}"
