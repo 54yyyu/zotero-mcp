@@ -17,6 +17,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+import unicodedata
 import weakref
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -334,17 +335,105 @@ def _init_extraction_worker() -> None:
     logging.getLogger("pdfminer").setLevel(logging.ERROR)
 
 
+# Quality thresholds for falling back to Zotero's ``.zotero-ft-cache`` when
+# our own PDF parse comes back incomplete or garbled (#932).
+_FT_CACHE_LENGTH_RATIO = 0.8
+_FT_CACHE_GARBLED_WORD_SHARE = 0.5
+_FT_CACHE_CLEAN_WORD_SHARE = 0.7
+
+
+def _strip_edge_punct(token: str) -> str:
+    """Strip leading and trailing Unicode punctuation/symbol characters."""
+    start = 0
+    end = len(token)
+    while start < end and unicodedata.category(token[start])[0] in ("P", "S"):
+        start += 1
+    while end > start and unicodedata.category(token[end - 1])[0] in ("P", "S"):
+        end -= 1
+    return token[start:end]
+
+
+def _word_share(text: str) -> float:
+    """Fraction of whitespace tokens that look like real words (2+ letters)."""
+    tokens = text.split()
+    if not tokens:
+        return 0.0
+    words = 0
+    for tok in tokens:
+        stripped = _strip_edge_punct(tok)
+        if len(stripped) < 2:
+            continue
+        letters = sum(ch.isalpha() for ch in stripped)
+        if letters >= 2 and (letters / len(stripped)) >= 0.7:
+            words += 1
+    return words / len(tokens)
+
+
+def _should_prefer_zotero_cache(
+    parsed: str, cached: str, *, truncated: bool = False
+) -> bool:
+    """Return True when Zotero's ``.zotero-ft-cache`` is clearly better than our parse.
+
+    Covers two failure modes observed on real publisher PDFs (#932):
+    - **Incomplete parse**: our parser lost most of the text (e.g. text inside
+      form XObjects), so the normalized parse is under 80% of Zotero's text.
+      Skipped when ``truncated`` is True because a page-capped read is
+      expected to be shorter than Zotero's full-document cache (#448).
+    - **Garbled parse**: embedded font encoding / missing ``ToUnicode`` maps
+      produce symbol junk (word share < 50%) while Zotero's cache is readable
+      (word share >= 70%).
+    """
+    cached_norm = " ".join(cached.split())
+    if not cached_norm:
+        return False
+    parsed_norm = " ".join(parsed.split())
+    if not parsed_norm:
+        return True
+
+    parsed_ws: float | None = None
+    cached_ws: float | None = None
+
+    if not truncated and len(parsed_norm) < _FT_CACHE_LENGTH_RATIO * len(cached_norm):
+        parsed_ws = _word_share(parsed_norm)
+        cached_ws = _word_share(cached_norm)
+        # Never downgrade from clean parsed text to a garbled cache.
+        if not (
+            cached_ws < _FT_CACHE_GARBLED_WORD_SHARE
+            and parsed_ws >= _FT_CACHE_CLEAN_WORD_SHARE
+        ):
+            return True
+
+    if parsed_ws is None:
+        parsed_ws = _word_share(parsed_norm)
+    if parsed_ws < _FT_CACHE_GARBLED_WORD_SHARE:
+        if cached_ws is None:
+            cached_ws = _word_share(cached_norm)
+        if cached_ws >= _FT_CACHE_CLEAN_WORD_SHARE:
+            return True
+
+    return False
+
+
+def _extract_worker_detailed(path_str: str, max_pages: int) -> tuple[str, bool]:
+    """Parse one attachment in a pool worker, returning ``(text, truncated)``.
+
+    Returns ``("", False)`` rather than raising: a corrupt PDF is ordinary in
+    a real library, and one bad file must not take down a pool worker.
+    """
+    try:
+        doc = extract_file(Path(path_str), max_pages=max_pages)
+        return (doc.text, doc.truncated) if doc else ("", False)
+    except Exception:
+        return ("", False)
+
+
 def _extract_worker(path_str: str, max_pages: int) -> str:
     """Parse one attachment. Runs in a pool worker, so it must be top-level.
 
     Returns "" rather than raising: a corrupt PDF is ordinary in a real
     library, and one bad file must not take down a pool worker.
     """
-    try:
-        doc = extract_file(Path(path_str), max_pages=max_pages)
-        return doc.text if doc else ""
-    except Exception:
-        return ""
+    return _extract_worker_detailed(path_str, max_pages)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -1991,6 +2080,25 @@ class LocalZoteroReader:
                 return cached, "zotero-cache"
         return None
 
+    def _maybe_prefer_zotero_ft_cache(
+        self,
+        attachment_key: str,
+        parsed_text: str,
+        source: str,
+        *,
+        truncated: bool = False,
+    ) -> str | None:
+        """Return Zotero's ``.zotero-ft-cache`` for ``attachment_key`` when a
+        PDF parse came back clearly incomplete or garbled (#932)."""
+        if source != "pdf" or not attachment_key:
+            return None
+        cached = self._read_zotero_ft_cache(attachment_key)
+        if not cached:
+            return None
+        if _should_prefer_zotero_cache(parsed_text, cached, truncated=truncated):
+            return cached
+        return None
+
     def extract_fulltext_detailed(
         self, item_id: int, item_key: str | None = None, *, list_others: bool = False
     ) -> FulltextExtraction | None:
@@ -2006,8 +2114,9 @@ class LocalZoteroReader:
         structure and the page separators chunk provenance needs; the cache is
         flat pdftotext output (see :meth:`_read_zotero_ft_cache`). The cache
         still covers everything the parser cannot reach: attachments whose
-        file won't resolve, formats we don't read (EPUB), and files that fail
-        to parse.
+        file won't resolve, formats we don't read (EPUB), files that fail to
+        parse, and PDFs whose parse comes back incomplete or garbled compared
+        to Zotero's own cache (#932).
 
         If the sqlite-recorded filename doesn't resolve on disk, scan the
         attachment's storage folder for a content-type-matching file before
@@ -2047,6 +2156,14 @@ class LocalZoteroReader:
             doc = self._extract_doc_from_file(target)
             if doc:
                 source = _source_for_path(target)
+                better_cache = self._maybe_prefer_zotero_ft_cache(
+                    attachment_key, doc.text, source, truncated=doc.truncated
+                )
+                if better_cache is not None:
+                    self._cache_store(
+                        target, attachment_key, item_key, better_cache, "zotero-cache"
+                    )
+                    return FulltextExtraction(better_cache, "zotero-cache")
                 self._cache_store(target, attachment_key, item_key, doc.text, source)
                 return FulltextExtraction(
                     doc.text, source, doc.page_count, doc.truncated
@@ -2457,14 +2574,14 @@ class LocalZoteroReader:
                 if hit:
                     yield item_id, hit
                     continue
-                future = pool.submit(_extract_worker, str(target), max_pages)
+                future = pool.submit(_extract_worker_detailed, str(target), max_pages)
                 pending[future] = (item_id, item_key, target, attachment_key)
 
             settled: set[Any] = set()
             for future in as_completed(pending):
                 item_id, item_key, target, attachment_key = pending[future]
                 try:
-                    text = future.result()
+                    text, truncated = future.result()
                 except BrokenProcessPool as e:
                     # A worker *process* died — an OOM on a pathological PDF,
                     # not the ordinary corrupt-file case ``_extract_worker``
@@ -2488,10 +2605,15 @@ class LocalZoteroReader:
                     break
                 except Exception as e:  # this item failed; fall back below
                     logger.debug(f"Extraction worker failed for item {item_id}: {e}")
-                    text = ""
+                    text, truncated = "", False
                 settled.add(future)
                 if text:
                     source = _source_for_path(target)
+                    better_cache = self._maybe_prefer_zotero_ft_cache(
+                        attachment_key, text, source, truncated=truncated
+                    )
+                    if better_cache is not None:
+                        text, source = better_cache, "zotero-cache"
                     self._cache_store(target, attachment_key, item_key, text, source)
                     yield item_id, (text, source)
                 else:
@@ -2523,9 +2645,15 @@ class LocalZoteroReader:
             return hit
         doc = None if target.ft_cache else self._extract_doc_from_file(target.path)
         if doc:
+            text = doc.text
             source = _source_for_path(target.path)
-            self._cache_store(target.path, target.key, target.key, doc.text, source)
-            return doc.text, source
+            better_cache = self._maybe_prefer_zotero_ft_cache(
+                target.key, text, source, truncated=doc.truncated
+            )
+            if better_cache is not None:
+                text, source = better_cache, "zotero-cache"
+            self._cache_store(target.path, target.key, target.key, text, source)
+            return text, source
         return self._zotero_ft_cache_fallback(
             item_id=0,  # unused: ``chosen`` names the file
             chosen=(target.path, target.key),
@@ -2560,13 +2688,13 @@ class LocalZoteroReader:
                 if target.ft_cache:
                     deferred.append(target)  # nothing to parse: its text is the cache
                     continue
-                pending[pool.submit(_extract_worker, str(target.path), max_pages)] = target
+                pending[pool.submit(_extract_worker_detailed, str(target.path), max_pages)] = target
 
             settled: set[Any] = set()
             for future in as_completed(pending):
                 target = pending[future]
                 try:
-                    text = future.result()
+                    text, truncated = future.result()
                 except BrokenProcessPool as e:
                     # As in extract_fulltext_for_items: redo what is left here.
                     logger.warning(
@@ -2577,10 +2705,15 @@ class LocalZoteroReader:
                     break
                 except Exception as e:
                     logger.debug(f"Extraction worker failed for {target.key}: {e}")
-                    text = ""
+                    text, truncated = "", False
                 settled.add(future)
                 if text:
                     source = _source_for_path(target.path)
+                    better_cache = self._maybe_prefer_zotero_ft_cache(
+                        target.key, text, source, truncated=truncated
+                    )
+                    if better_cache is not None:
+                        text, source = better_cache, "zotero-cache"
                     self._cache_store(target.path, target.key, target.key, text, source)
                     yield target.key, (text, source)
                 else:
