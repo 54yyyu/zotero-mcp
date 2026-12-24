@@ -105,6 +105,56 @@ class TestResolutionOrder:
             _client.clear_active_library()
 
 
+class TestZoteroClosed:
+    """Nothing listening on 127.0.0.1:23119. The local API can serve neither a
+    write nor the reads made for it, so web credentials take over for both."""
+
+    @pytest.fixture(autouse=True)
+    def zotero_closed(self, local_mode, monkeypatch):
+        monkeypatch.setattr(_client, "local_server_listening", lambda timeout=None: False)
+
+    def test_a_granted_key_falls_back_to_the_web_api(self, monkeypatch):
+        """Uses the real factories: a key in hand built a local client that
+        was used whether or not Zotero was running, so the write failed with
+        a refused connection although web credentials were there."""
+        monkeypatch.setenv("ZOTERO_LOCAL_API_KEY", "k")
+        monkeypatch.setenv("ZOTERO_API_KEY", "webkey")
+        monkeypatch.setenv("ZOTERO_LIBRARY_ID", "123")
+        read, write, mode = _helpers.resolve_write_client()
+        assert mode == "hybrid"
+        assert read is write
+        assert not write.local
+        assert (write.library_type, write.library_id) == ("users", "123")
+
+    def test_hybrid_reads_come_from_the_web_too(self, monkeypatch):
+        web = object()
+        monkeypatch.setattr(_client, "get_web_zotero_client", lambda: web)
+        monkeypatch.setattr(_client, "get_zotero_client", lambda: pytest.fail("local read client"))
+        read, write, mode = _helpers.resolve_write_client()
+        assert (read, write, mode) == (web, web, "hybrid")
+
+    def test_a_group_override_still_reaches_the_web_client(self, monkeypatch):
+        monkeypatch.setenv("ZOTERO_LOCAL_API_KEY", "k")
+        monkeypatch.setenv("ZOTERO_API_KEY", "webkey")
+        monkeypatch.setenv("ZOTERO_LIBRARY_ID", "123")
+        _client.set_active_library("99", "group")
+        try:
+            _read, write, _mode = _helpers.resolve_write_client()
+            assert (write.library_type, write.library_id) == ("groups", "99")
+        finally:
+            _client.clear_active_library()
+
+    def test_without_web_credentials_the_local_client_says_zotero_is_closed(
+        self, fake_local_zot, monkeypatch
+    ):
+        """No fallback exists, and telling the user to grant a key they hold
+        would send them the wrong way."""
+        monkeypatch.setattr(_client, "get_local_write_client", lambda: fake_local_zot)
+        monkeypatch.setattr(_client, "get_web_zotero_client", lambda: None)
+        read, write, mode = _helpers.resolve_write_client()
+        assert (read, write, mode) == (fake_local_zot, fake_local_zot, "local")
+
+
 class TestBackwardCompatibleWrapper:
     def test_still_returns_a_pair(self, web_mode, monkeypatch, fake_zot):
         monkeypatch.setattr(_client, "get_zotero_client", lambda: fake_zot)

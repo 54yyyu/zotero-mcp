@@ -221,14 +221,20 @@ def resolve_write_client(ctx=None, *, op_description: str = "write operations"):
     """Return (read_client, write_client, mode) for a mutating operation.
 
     Resolution order: web mode uses the web client for both; local mode
-    prefers the local API once a key has been granted; otherwise it falls back
-    to web credentials (hybrid mode); otherwise it raises.
+    prefers the local API once a key has been granted and Zotero is running;
+    otherwise it falls back to web credentials (hybrid mode); otherwise it
+    raises.
 
     In local mode the same client is returned for reads and writes on purpose.
     Local object versions are scoped to the Zotero database that issued them
     and have no relation to web API versions, so reading from one backend and
     writing to the other is precisely the mismatch that forces hybrid mode to
-    re-fetch every item before touching it.
+    re-fetch every item before touching it. With Zotero closed, hybrid mode
+    reads from the web client too, since the local API cannot answer.
+
+    Whether Zotero is running is checked here, before anything is sent, and
+    never by retrying a failed write on the web: a local write that failed
+    partway may already have landed.
     """
     # Every write resolves its client here first. Lift the WAL-snapshot copy
     # throttle so the next local read sees this write instead of a copy taken
@@ -239,7 +245,8 @@ def resolve_write_client(ctx=None, *, op_description: str = "write operations"):
         return zot, zot, "web"
 
     local_write_zot = _client.get_local_write_client()
-    if local_write_zot is not None:
+    zotero_running = _client.local_server_listening()
+    if local_write_zot is not None and zotero_running:
         # No apply_library_override here, unlike the web client below: the
         # factory already read the override, and it maps a user library to
         # users/0 — the only id the local API serves. Re-applying the override
@@ -253,7 +260,17 @@ def resolve_write_client(ctx=None, *, op_description: str = "write operations"):
     if web_zot is not None:
         apply_library_override(web_zot, _client.get_active_library())
         _strict_sqlite.exempt(web_zot, _WRITE_READS)
+        if not zotero_running:
+            return web_zot, web_zot, "hybrid"
         return _strict_sqlite.exempt(_client.get_zotero_client(), _WRITE_READS), web_zot, "hybrid"
+
+    if local_write_zot is not None:
+        # Zotero is closed and nothing else can write. Returning the local
+        # client keeps the failure a refused connection, as before; raising
+        # write_unavailable_message would tell the user to grant the key they
+        # already hold.
+        _strict_sqlite.exempt(local_write_zot, _WRITE_READS)
+        return local_write_zot, local_write_zot, "local"
 
     raise ValueError(write_unavailable_message(op_description))
 

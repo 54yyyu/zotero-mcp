@@ -119,6 +119,11 @@ def isolate_local_write_state(monkeypatch, tmp_path):
         "_local_probe_cache",
         {"server_id": None, "checked_at": time.monotonic()},
     )
+    # The write resolver connects to 127.0.0.1:23119 before every write to
+    # learn whether Zotero is running. Pinned to "running", which every
+    # resolution test before the closed-Zotero fallback assumed; tests of that
+    # fallback set it to False.
+    monkeypatch.setattr(_client, "local_server_listening", lambda timeout=None: True)
     # A developer's own WebDAV settings would send web-API uploads to WebDAV.
     for var in (
         "ZOTERO_LOCAL_API_KEY",

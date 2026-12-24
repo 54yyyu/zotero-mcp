@@ -734,8 +734,11 @@ def _print_write_capabilities(caps):
     print(f"Local mode:            {'yes' if caps['local_mode'] else 'no'}")
     if caps["local_mode"]:
         supported = caps["server_supports_local_writes"]
-        print(f"Zotero supports local writes: "
-              f"{'yes' if supported else 'no (needs Zotero 10 or newer)'}")
+        if caps["zotero_running"] is False:
+            print("Zotero running:        no (nothing listening on 127.0.0.1:23119)")
+        else:
+            print(f"Zotero supports local writes: "
+                  f"{'yes' if supported else 'no (needs Zotero 10 or newer)'}")
         if caps["server_id"]:
             print(f"Server ID:             {caps['server_id']}")
         if caps["has_local_key"]:
@@ -1436,7 +1439,8 @@ def main():
             from zotero_mcp import client as _client_mod
             caps = _client_mod.get_write_capabilities()
             _print_write_capabilities(caps)
-            if caps["mode"] == "hybrid" and caps["server_supports_local_writes"]:
+            if (caps["mode"] == "hybrid" and caps["server_supports_local_writes"]
+                    and not caps["has_local_key"]):
                 print("  💡 This Zotero supports local writes — run "
                       "'zotero-mcp authorize-local' to skip the cloud round-trip.")
             elif caps["mode"] == "none":

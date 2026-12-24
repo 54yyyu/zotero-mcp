@@ -62,6 +62,8 @@ zotero-mcp authorize-local --print     # print it for ZOTERO_LOCAL_API_KEY inste
 Nothing here is required. Without a local key the server behaves exactly as before:
 hybrid mode if web credentials are set, and a message explaining both options if not.
 Set `ZOTERO_LOCAL_WRITE=false` to keep writes on the web API even when a key exists.
+With a key and web credentials both set, writes go to the local API while Zotero is
+running and through the web API while it is closed.
 
 **Revoking.** `--revoke` removes the copy this server stores. Zotero keeps its own
 record of what it has authorized, cleared from **Settings → Advanced → Clear Write
