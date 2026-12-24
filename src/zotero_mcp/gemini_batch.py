@@ -29,7 +29,9 @@ import warnings
 from pathlib import Path
 from typing import Any
 
-from zotero_mcp.embeddings.providers.gemini import GeminiEmbeddingFunction
+# Match chroma_client's import order. Taking the gemini submodule lock before
+# its parent package can deadlock a concurrent first database status check.
+from zotero_mcp.embeddings.providers import GeminiEmbeddingFunction
 from zotero_mcp.embeddings.registry import attach_batch_adapter
 
 from . import batch_common
