@@ -112,6 +112,37 @@ environment variable named in `api_key_env`, so set it where Zotero MCP runs
 `provider` here is only the label search results show. Rebuild the index with
 `zotero-mcp update-db --force-rebuild` after switching embedding models.
 
+### Example: AssetFeed embeddings and re-ranking
+
+[AssetFeed](https://assetfeed.com/models) serves embeddings and re-ranking over
+HTTP, so the generic `base_url` setup applies. Create a key at
+<https://assetfeed.com/api-keys> and export it where Zotero MCP runs
+(`export ASSETFEED_API_KEY=...`):
+
+```json
+{
+  "semantic_search": {
+    "embedding_model": "openai",
+    "embedding_config": {
+      "model_name": "assetfeed/assetfeed-embed-v1.3",
+      "base_url": "https://api.assetfeed.com/api/v1/models",
+      "api_key": "<your AssetFeed key>"
+    },
+    "reranker": {
+      "enabled": true,
+      "provider": "assetfeed",
+      "model": "assetfeed/assetfeed-rerank-v1",
+      "base_url": "https://api.assetfeed.com/api/v1/models/rerank",
+      "api_key_env": "ASSETFEED_API_KEY"
+    }
+  }
+}
+```
+
+Embedding requests take up to 64 inputs and re-ranking requests up to 100
+documents. Model details: [embeddings](https://assetfeed.com/models/embeddings),
+[re-ranker](https://assetfeed.com/models/reranker).
+
 ### Ollama
 
 Install and start Ollama, then pull an embedding model before running `zotero-mcp update-db`:
