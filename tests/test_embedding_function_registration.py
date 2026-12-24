@@ -22,6 +22,10 @@ Fix: decorate the custom classes with ``@register_embedding_function`` so the
 registry maps their names to *our* classes (and our compatible build_from_config).
 """
 
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 # chromadb is an optional extra (``[semantic]``); skip where it isn't installed.
@@ -32,6 +36,43 @@ from chromadb.utils.embedding_functions import (  # noqa: E402
 )
 
 from zotero_mcp import chroma_client  # noqa: E402
+
+
+def test_concurrent_status_and_search_imports():
+    """A cold status check and semantic search must share the same provider (#1000)."""
+    # Run outside pytest's warm module cache. Line up the imports so the status
+    # path holds the providers package lock when the search path needs Gemini.
+    src = Path(__file__).resolve().parents[1] / "src"
+    code = f"""
+import builtins
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from importlib import import_module
+from threading import Barrier
+
+sys.path.insert(0, {str(src)!r})
+ready = Barrier(2, timeout=10)
+original_import = builtins.__import__
+
+def synchronized_import(name, globals=None, locals=None, fromlist=(), level=0):
+    caller = globals and globals.get("__name__")
+    if (
+        (caller == "zotero_mcp.embeddings.providers" and name == "chromadb.utils.embedding_functions")
+        or (caller == "zotero_mcp.gemini_batch" and "GeminiEmbeddingFunction" in (fromlist or ()))
+    ):
+        ready.wait()
+        builtins.__import__ = original_import
+    return original_import(name, globals, locals, fromlist, level)
+
+builtins.__import__ = synchronized_import
+with ThreadPoolExecutor(max_workers=2) as pool:
+    status = pool.submit(import_module, "zotero_mcp.chroma_client")
+    search = pool.submit(import_module, "zotero_mcp.gemini_batch")
+    client, batch = status.result(), search.result()
+    assert client.GeminiEmbeddingFunction is batch.GeminiEmbeddingFunction
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=25)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(
