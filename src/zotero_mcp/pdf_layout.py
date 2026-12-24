@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import re
+import string
 
 from zotero_mcp.pdf_utils import page_label, page_range_error
 from zotero_mcp.utils import install_hint
@@ -448,6 +449,45 @@ def scan_math(page) -> tuple[list[dict], int]:
         pad = 2.0
         equations.append({"bbox": (x0 - pad, y0 - pad, x1 + pad, y1 + pad), "label": label})
     return equations, inline_math_chars
+
+
+# Fonts that set symbols rather than letters: a publisher's Pi font (here
+# AdvP, as seen on the page in #915) and the base Symbol font. Only the
+# families a test shows are listed; a symbol font used for Greek letters or
+# for the symbols themselves is harmless, so the check below keys on what
+# the span yields, not on the font alone.
+_SYMBOL_FONT_RE = re.compile(
+    r"^(?:[A-Z]{6}\+)?(?:AdvP|Symbol)",
+    re.IGNORECASE,
+)
+_SYMBOL_SUBSTITUTION_CHARS = frozenset(string.digits + string.punctuation)
+
+
+def scan_symbol_substitutions(page) -> int:
+    """Characters a symbol font renders as digits or ASCII punctuation.
+
+    Some PDFs set ±, <, > and similar symbols in a symbol font whose text
+    layer maps them to ordinary characters ("11 ± 7" reads as "11 6 7"), so
+    the extracted text is silently wrong and a wrong number reads as a
+    plausible one. A span in such a font that yields a digit or ASCII
+    punctuation is that failure's signature: Greek letters and the symbols
+    themselves come out as non-ASCII, so they are not counted.
+
+    Pages whose font list has no symbol font are skipped without extracting
+    text, which keeps this cheap for ordinary pages.
+
+    Returns the count of substituted characters.
+    """
+    if not any(_SYMBOL_FONT_RE.match(font[3] or "") for font in page.get_fonts()):
+        return 0
+    count = 0
+    # 128 = TEXT_CID_FOR_UNKNOWN_UNICODE: without it a font with no Unicode map reads as U+FFFD.
+    for block in page.get_text("dict", flags=128)["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                if _SYMBOL_FONT_RE.match(span["font"]):
+                    count += sum(ch in _SYMBOL_SUBSTITUTION_CHARS for ch in span["text"])
+    return count
 
 
 def _ruled_table_boxes(
