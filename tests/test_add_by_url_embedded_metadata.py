@@ -54,9 +54,37 @@ def _html_response(body: str, content_type: str = "text/html; charset=utf-8"):
     return resp
 
 
+@pytest.fixture(autouse=True)
+def _public_hosts(monkeypatch):
+    """The example hosts are made up: take them as public, without asking DNS."""
+    from zotero_mcp.tools import _helpers
+
+    monkeypatch.setattr(_helpers, "_url_resolves_to_public_host", lambda url: "internal" not in url)
+
+
 @pytest.fixture
 def fake_zot():
     return FakeZotero()
+
+
+class TestTheFetchIsGuarded:
+    """The page is fetched for a caller-supplied URL and what it says is stored and shown,
+    so it must not reach this computer's own network (Zotero on 23119, a router)."""
+
+    def test_a_local_address_is_not_fetched(self, patched):
+        get = MagicMock(return_value=_html_response(OJS_PAGE))
+        with patch("zotero_mcp.tools.write.requests.get", get):
+            meta, reason = write._fetch_embedded_metadata("http://internal.lan/admin", DummyContext())
+        assert meta is None and "refused" in reason
+        get.assert_not_called()
+
+    def test_a_redirect_to_a_local_address_is_not_followed(self, patched):
+        hop = MagicMock(status_code=302, headers={"Location": "http://internal.lan/admin"})
+        get = MagicMock(return_value=hop)
+        with patch("zotero_mcp.tools.write.requests.get", get):
+            meta, reason = write._fetch_embedded_metadata(ARTICLE_URL, DummyContext())
+        assert meta is None and "refused" in reason
+        assert [c.args[0] for c in get.call_args_list] == [ARTICLE_URL]
 
 
 @pytest.fixture

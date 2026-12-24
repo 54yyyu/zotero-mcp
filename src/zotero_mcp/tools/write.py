@@ -2337,15 +2337,21 @@ def _fetch_embedded_metadata(
     URL-titled stubs nobody notices.
     """
     try:
-        resp = requests.get(
-            url,
+        # The URL is the caller's, or a CrossRef record's landing page, and
+        # what the page says is stored and shown: the same guard as an
+        # attached PDF's download, so it cannot read an address on this
+        # computer's network (Zotero's own port 23119, a router).
+        resp = _helpers._guarded_pdf_get(
+            url, ctx,
             headers={
                 "User-Agent": _utils.USER_AGENT,
                 "Accept": "text/html,application/xhtml+xml",
             },
             timeout=_EMBEDDED_METADATA_TIMEOUT,
-            stream=True,
         )
+        if resp is None:
+            return None, ("the URL was refused (it leads to a private or local network "
+                          "address, or redirects too often)")
         resp.raise_for_status()
 
         content_type = resp.headers.get("Content-Type", "").lower()
