@@ -169,3 +169,34 @@ def test_real_registry_advertises_no_parameter_descriptions():
         if "description" in prop
     ]
     assert not leaked, f"docstring Args leaked into parameter schemas: {leaked}"
+
+
+def test_real_registry_exposes_complete_tool_annotations():
+    from zotero_mcp._tool_annotations import TOOL_ANNOTATIONS, validate_annotations
+    from zotero_mcp.server import mcp
+
+    async def go():
+        return await mcp.list_tools()
+
+    tools = asyncio.run(go())
+    assert tools
+    for tool in tools:
+        ann = getattr(tool, "annotations", None)
+        assert ann is not None, f"tool {tool.name!r} is missing MCP ToolAnnotations"
+        expected = TOOL_ANNOTATIONS[tool.name]
+        for field, value in expected.items():
+            assert getattr(ann, field) is value, (
+                f"tool {tool.name!r} annotation {field} expected {value!r}, got {getattr(ann, field)!r}"
+            )
+
+    # Also verify no drift across ALL registered tools (including disabled optional toolsets).
+    all_names = set()
+    if hasattr(mcp, "_local_provider") and hasattr(mcp._local_provider, "_components"):
+        for key, comp in mcp._local_provider._components.items():
+            if str(key).startswith("tool:"):
+                all_names.add(getattr(comp, "name", str(key).split(":", 1)[1].split("@")[0]))
+    if all_names:
+        missing, extra = validate_annotations(all_names)
+        assert not missing, f"registered tools missing from TOOL_ANNOTATIONS: {missing}"
+        assert not extra, f"unknown tools in TOOL_ANNOTATIONS: {extra}"
+

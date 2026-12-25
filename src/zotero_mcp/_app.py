@@ -222,6 +222,7 @@ if _serverless.ENABLED:
 else:
     from fastmcp import FastMCP
 
+    from zotero_mcp._tool_annotations import TOOL_ANNOTATIONS
     from zotero_mcp._tool_schema import advertise, drop_null_defaults
 
     class _ZoteroMCP(FastMCP):
@@ -243,6 +244,9 @@ else:
 
         def tool(self, name_or_fn=None, **kwargs):
             kwargs.setdefault("output_schema", None)
+            tool_name = name_or_fn if isinstance(name_or_fn, str) else kwargs.get("name")
+            if tool_name and "annotations" not in kwargs and tool_name in TOOL_ANNOTATIONS:
+                kwargs["annotations"] = dict(TOOL_ANNOTATIONS[tool_name])
 
             def register(fn, decorator):
                 registered = sync_context(fn)
