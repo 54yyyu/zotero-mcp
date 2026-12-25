@@ -114,11 +114,7 @@ def synthesize_annotations(
         if collection_key:
             try:
                 coll_items = backend.collection_items(collection_key) or []
-                allowed_keys = {
-                    key for it in coll_items
-                    if it.get("data", {}).get("itemType") != "attachment"
-                    and (key := it.get("key"))
-                }
+                allowed_keys = {key for it in coll_items if (key := it.get("key"))}
             except Exception as e:
                 ctx.warning(f"Could not load collection items: {e}")
                 allowed_keys = set()
@@ -204,7 +200,12 @@ def synthesize_annotations(
             text = _utils.clean_html(raw).strip()
             if not text:
                 continue
-            if parent_key and not _in_scope(parent_key):
+            # A standalone note is in scope only if it is filed there itself,
+            # which its own key answers without a lookup.
+            if parent_key:
+                if not _in_scope(parent_key):
+                    continue
+            elif allowed_keys is not None and note.get("key") not in allowed_keys:
                 continue
             context = (
                 _resolve_paper_context(backend, parent_key, context_cache)

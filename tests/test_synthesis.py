@@ -175,6 +175,43 @@ def test_synthesize_annotations_json_empty_result_is_structured(monkeypatch):
     }
 
 
+def test_synthesize_annotations_collection_scope_covers_standalone_items(monkeypatch):
+    """A standalone PDF in the collection counts; a standalone note outside it does not."""
+
+    class _Scoped(_DigestZotero):
+        def collection(self, key):
+            return {"key": key, "data": {}}
+
+        def collection_items(self, key, **kwargs):
+            return [
+                {"key": "ATTACH09", "data": {"itemType": "attachment"}},
+                {"key": "NOTE_IN", "data": {"itemType": "note"}},
+            ]
+
+        def items(self, **kwargs):
+            if kwargs.get("itemType") == "annotation":
+                return [{"key": "ANN9", "data": {"annotationText": "from the loose PDF", "parentItem": "ATTACH09"}}]
+            if kwargs.get("itemType") == "note":
+                return [
+                    {"key": "NOTE_IN", "data": {"note": "<p>filed here</p>"}},
+                    {"key": "NOTE_OUT", "data": {"note": "<p>filed elsewhere</p>"}},
+                ]
+            return []
+
+    fake = _Scoped()
+    fake._title_map["ATTACH09"] = {"itemType": "attachment", "title": "Loose.pdf"}
+    monkeypatch.setattr(zotero_client, "get_zotero_client", lambda: fake)
+    fetched, item = [], fake.item
+    fake.item = lambda key: fetched.append(key) or item(key)
+
+    out = synthesis.synthesize_annotations(collection_key="COLL1234", ctx=DummyContext())
+
+    assert "NOTE_OUT" not in fetched
+    assert "from the loose PDF" in out
+    assert "filed here" in out
+    assert "filed elsewhere" not in out
+
+
 # ---------------------------------------------------------------------------
 # export_bibliography
 # ---------------------------------------------------------------------------
