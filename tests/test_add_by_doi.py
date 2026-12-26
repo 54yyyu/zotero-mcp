@@ -1,12 +1,12 @@
 """Tests for the DOI source of zotero_add_item (formerly zotero_add_by_doi)."""
 
+from unittest.mock import MagicMock
+
 import pytest
-from unittest.mock import MagicMock, patch
+from conftest import DummyContext, FakeZotero, fake_crossref_get
 
 from zotero_mcp import server
 from zotero_mcp.tools import write
-from conftest import DummyContext, FakeZotero, fake_crossref_get
-
 
 # ---------------------------------------------------------------------------
 # Sample CrossRef response data
@@ -170,7 +170,7 @@ class TestAddByDoiHappyPath:
             "requests.get", lambda *a, **kw: _make_crossref_response()
         )
 
-        result = write.add_item(
+        write.add_item(
             source="10.1234/test.2024.001",
             source_type="doi",
             ctx=dummy_ctx,
@@ -641,7 +641,7 @@ class TestTagsAndCollections:
             "requests.get", lambda *a, **kw: _make_crossref_response()
         )
 
-        result = write.add_item(
+        write.add_item(
             source="10.1234/test.2024.001",
             source_type="doi",
             ctx=dummy_ctx,

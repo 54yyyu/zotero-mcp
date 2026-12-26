@@ -105,8 +105,8 @@ def test_fallback_wildcard_tag_is_not_guessed_at(semantic_only):
 
 def test_fallback_note_follows_the_tag_header(semantic_only):
     lines = _search(tag="thesis", limit=10).splitlines()
-    tag_line = next(i for i, l in enumerate(lines) if "with tags: 'thesis'" in l)
-    note_line = next(i for i, l in enumerate(lines) if l.startswith("*Note:"))
+    tag_line = next(i for i, line in enumerate(lines) if "with tags: 'thesis'" in line)
+    note_line = next(i for i, line in enumerate(lines) if line.startswith("*Note:"))
     assert tag_line < note_line
     assert lines[0].startswith("# Search Results")
 

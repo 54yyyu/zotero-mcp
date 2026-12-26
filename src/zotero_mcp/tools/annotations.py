@@ -491,7 +491,7 @@ def list_annotations(
             # PDF Extraction fallback
             if use_pdf_extraction and not (better_bibtex_annotations or zotero_api_annotations):
                 try:
-                    from zotero_mcp.pdfannots_helper import extract_annotations_from_pdf, ensure_pdfannots_installed
+                    from zotero_mcp.pdfannots_helper import ensure_pdfannots_installed, extract_annotations_from_pdf
 
                     # Ensure PDF annotation tool is installed
                     if ensure_pdfannots_installed():

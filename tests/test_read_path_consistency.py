@@ -5,8 +5,8 @@ import threading
 from unittest.mock import Mock
 
 import pytest
-
 from _full_db import FullDb
+
 from zotero_mcp import client as _client
 from zotero_mcp import library
 from zotero_mcp.library import ApiBackend, SqliteBackend

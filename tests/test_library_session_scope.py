@@ -17,6 +17,7 @@ pytest.importorskip("fastmcp")
 httpx = pytest.importorskip("httpx")
 
 from fastmcp import Client  # noqa: E402
+
 try:  # fastmcp 4 only; CI installs fastmcp<4
     from fastmcp.utilities.tests import asgi_server  # noqa: E402
 except ImportError:

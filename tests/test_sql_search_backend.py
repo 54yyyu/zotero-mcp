@@ -9,9 +9,9 @@ between the SQL backend and the existing pyzotero-based path.
 import sqlite3
 from pathlib import Path
 
+import _search_corpus
 import pytest
 
-import _search_corpus
 from zotero_mcp.local_db import LocalZoteroReader
 
 GROUP_ID = 6015547

@@ -3,8 +3,8 @@ Helper for accessing Zotero via Better BibTeX JSON-RPC API.
 Provides direct access to Zotero's annotations without requiring PDF extraction.
 """
 
-import logging
 import json
+import logging
 import os
 import re
 from typing import Any

@@ -5,6 +5,7 @@ carried only by a trashed item appeared on one backend and not the other.
 """
 
 import _search_corpus as corpus
+
 from zotero_mcp.local_db import LocalZoteroReader
 
 

@@ -7,8 +7,8 @@ attachments". The SQLite backend returned neither; the API backend listed
 """
 
 import pytest
-
 from _full_db import FullDb
+
 from zotero_mcp.library import ApiBackend, SqliteBackend
 from zotero_mcp.local_db import LocalZoteroReader
 

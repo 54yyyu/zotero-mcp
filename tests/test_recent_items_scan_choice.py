@@ -8,9 +8,9 @@ the same items.
 
 import sqlite3
 
+import _search_corpus as corpus
 import pytest
 
-import _search_corpus as corpus
 from zotero_mcp.local_db import LocalZoteroReader
 
 # Tables the full-record hydration reads that the search corpus leaves out.

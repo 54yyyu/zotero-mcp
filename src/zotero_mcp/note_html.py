@@ -182,7 +182,7 @@ _PH = "ZQMATH{}Q"
 
 
 #: A "<" that opens no tag the sanitizer knows (kept or dropped) is text ("x<y and y>z"), not a tag to lose.
-_STRAY_LT = re.compile(r"<(?!/?(?:%s)\b)" % "|".join(sorted(_TAGS | _DROP, key=len, reverse=True)), re.I)
+_STRAY_LT = re.compile(r"<(?!/?(?:" + "|".join(sorted(_TAGS | _DROP, key=len, reverse=True)) + r")\b)", re.I)
 
 
 def _protect_math(text: str) -> tuple[str, list[tuple[str, bool]]]:

@@ -16,11 +16,18 @@ import re
 import sqlite3
 
 import pytest
-
 from _search_corpus import (
-    CORPUS, DELETED_KEYS, GROUP_ID, GROUP_LIBRARY_ID, USER_LIBRARY_ID, Item,
-    _FIELD_IDS, _ITEM_TYPE_IDS, build_sqlite,
+    _FIELD_IDS,
+    _ITEM_TYPE_IDS,
+    CORPUS,
+    DELETED_KEYS,
+    GROUP_ID,
+    GROUP_LIBRARY_ID,
+    USER_LIBRARY_ID,
+    Item,
+    build_sqlite,
 )
+
 from zotero_mcp import search_semantics as semantics
 from zotero_mcp.local_db import LocalZoteroReader
 from zotero_mcp.utils import _generate_search_variants

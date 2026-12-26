@@ -11,7 +11,6 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
-
 from conftest import DummyContext
 
 from zotero_mcp.cli_standalone import cmd_library

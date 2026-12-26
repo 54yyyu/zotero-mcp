@@ -11,9 +11,9 @@ match was hydrated, creators and tags included, to show that page.
 import re
 
 import pytest
+from _search_corpus import Item, build_sqlite
 from conftest import DummyContext
 
-from _search_corpus import Item, build_sqlite
 from zotero_mcp import client as _client
 from zotero_mcp import server
 from zotero_mcp import utils as _utils

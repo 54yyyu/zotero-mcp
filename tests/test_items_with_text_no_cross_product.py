@@ -8,7 +8,8 @@ stores that text.
 
 import sqlite3
 
-from _search_corpus import Item, _ITEM_TYPE_IDS, USER_LIBRARY_ID, build_sqlite
+from _search_corpus import _ITEM_TYPE_IDS, USER_LIBRARY_ID, Item, build_sqlite
+
 from zotero_mcp.local_db import LocalZoteroReader
 
 

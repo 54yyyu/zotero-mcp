@@ -2,14 +2,14 @@
 Utility for downloading and installing the pdfannots2json tool.
 """
 
+import hashlib
 import logging
 import os
 import platform
-import tempfile
 import tarfile
-import zipfile
-import hashlib
+import tempfile
 import urllib.request
+import zipfile
 
 logger = logging.getLogger(__name__)
 

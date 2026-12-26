@@ -8,6 +8,7 @@ holding the dependencies is rebuilt only when pyproject.toml changes.
 
 import re
 import sys
+
 import tomllib
 
 
