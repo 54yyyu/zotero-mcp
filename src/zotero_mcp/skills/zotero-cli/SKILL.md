@@ -1,13 +1,15 @@
 ---
 name: zotero-cli
-description: Read and write a Zotero library from the shell with the `zotero-cli` command - search papers by keyword or meaning, read PDF full text and page ranges, get and set metadata, manage collections, tags, notes and annotations, add items by DOI/URL/ISBN, and export bibliographies. Use whenever the user asks about their Zotero library, references, citations, papers they have saved, or their reading notes.
+description: Use `zotero-cli` for Zotero tasks in shell scripts, when the user requests the CLI, or when no suitable Zotero MCP tool is available. Search papers, read PDFs, manage metadata, collections, tags, notes and annotations, add items by DOI/URL/ISBN, and export bibliographies.
 ---
 
 # Zotero from the shell
 
-When you have shell access, prefer `zotero-cli` for direct library access.
+Follow the user's choice of interface. If a connected Zotero MCP tool covers
+the request, use it rather than switching to the CLI just because a shell is
+available.
 
-Before using the library, check settings and read access.
+Before using the CLI, check settings and read access.
 
 ```bash
 zotero-cli config
