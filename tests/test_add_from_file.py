@@ -96,7 +96,10 @@ def _patch_path_valid(monkeypatch):
     monkeypatch.setattr("os.path.exists", lambda p: True)
     monkeypatch.setattr("os.path.isfile", lambda p: True)
     monkeypatch.setattr("os.path.islink", lambda p: False)
-    monkeypatch.setattr("os.path.isabs", lambda p: str(p).startswith("/"))
+    # Paths of this machine stay absolute: since Python 3.13 pathlib asks
+    # os.path.isabs too, so on Windows tempfile and pytest itself would break.
+    real_isabs = os.path.isabs
+    monkeypatch.setattr("os.path.isabs", lambda p: str(p).startswith("/") or real_isabs(p))
 
 
 def _patch_hybrid_mode(monkeypatch, fake_write_zot):
