@@ -115,10 +115,9 @@ class TestDoiUrlRouting:
 
     def test_doi_org_url_delegates(self, dummy_ctx, patch_write_client):
         """https://doi.org/10.xxx should be routed through DOI handling."""
-        fake_zot = patch_write_client
         with patch("zotero_mcp.tools.write.add_by_doi") as mock_doi:
             mock_doi.return_value = "Added via DOI: 10.1234/test.2024"
-            result = write.add_item(
+            write.add_item(
                 source="https://doi.org/10.1234/test.2024",
                 source_type="url",
                 ctx=dummy_ctx,
@@ -132,7 +131,7 @@ class TestDoiUrlRouting:
         """http://dx.doi.org/10.xxx should also route to DOI logic."""
         with patch("zotero_mcp.tools.write.add_by_doi") as mock_doi:
             mock_doi.return_value = "Added via DOI"
-            result = write.add_item(
+            write.add_item(
                 source="http://dx.doi.org/10.1038/nature12373",
                 source_type="url",
                 ctx=dummy_ctx,
@@ -153,7 +152,7 @@ class TestArxivUrl:
         mock_resp = _make_arxiv_response(ARXIV_ATOM_XML)
 
         with patch("zotero_mcp.tools.write.requests.get", return_value=mock_resp) as mock_get:
-            result = write.add_item(
+            write.add_item(
                 source="https://arxiv.org/abs/2401.00001",
                 source_type="url",
                 ctx=dummy_ctx,
@@ -176,7 +175,7 @@ class TestArxivUrl:
         mock_resp = _make_arxiv_response(ARXIV_ATOM_XML)
 
         with patch("zotero_mcp.tools.write.requests.get", return_value=mock_resp) as mock_get:
-            result = write.add_item(
+            write.add_item(
                 source="https://arxiv.org/pdf/2401.00001.pdf",
                 source_type="url",
                 ctx=dummy_ctx,
@@ -192,7 +191,7 @@ class TestArxivUrl:
         mock_resp = _make_arxiv_response(ARXIV_OLD_FORMAT_XML)
 
         with patch("zotero_mcp.tools.write.requests.get", return_value=mock_resp) as mock_get:
-            result = write.add_item(
+            write.add_item(
                 source="https://arxiv.org/abs/hep-ph/9901234",
                 source_type="url",
                 ctx=dummy_ctx,
@@ -211,7 +210,7 @@ class TestArxivUrl:
         mock_resp = _make_arxiv_response(ARXIV_ATOM_XML)
 
         with patch("zotero_mcp.tools.write.requests.get", return_value=mock_resp):
-            result = write.add_item(
+            write.add_item(
                 source="arXiv:2401.00001",
                 source_type="url",
                 ctx=dummy_ctx,
@@ -298,9 +297,9 @@ class TestGenericUrl:
         """A plain URL creates a webpage item."""
         fake_zot = patch_write_client
 
-        with patch("zotero_mcp.tools.write.requests.get") as mock_get:
+        with patch("zotero_mcp.tools.write.requests.get"):
             # Don't let it try to actually fetch for arXiv
-            result = write.add_item(
+            write.add_item(
                 source="https://example.com/interesting-article",
                 source_type="url",
                 ctx=dummy_ctx,
@@ -508,17 +507,14 @@ class TestArxivXmlNamespace:
         mock_resp = _make_arxiv_response(ARXIV_ATOM_XML)
 
         with patch("zotero_mcp.tools.write.requests.get", return_value=mock_resp):
-            result = write.add_item(
+            write.add_item(
                 source="https://arxiv.org/abs/2401.00001",
                 source_type="url",
                 ctx=dummy_ctx,
             )
 
-        # The category info (cs.CL) should appear somewhere in the result
-        # or in the item's extra field — exact location depends on implementation
+        # The category itself is not stored; its element must not get in the way.
         item = fake_zot.created[0]
-        item_str = str(item)
-        # At minimum the item should have been created successfully
         assert item["itemType"] == "preprint"
 
 
@@ -707,7 +703,7 @@ class TestTagsAndCollections:
         """Tags should also be applied when creating a generic webpage item."""
         fake_zot = patch_write_client
 
-        result = write.add_item(
+        write.add_item(
             source="https://example.com/article",
             source_type="url",
             tags=["reference"],

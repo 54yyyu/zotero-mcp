@@ -170,7 +170,7 @@ class TestAddByDoiHappyPath:
             "requests.get", lambda *a, **kw: _make_crossref_response()
         )
 
-        result = write.add_item(
+        write.add_item(
             source="10.1234/test.2024.001",
             source_type="doi",
             ctx=dummy_ctx,
@@ -641,7 +641,7 @@ class TestTagsAndCollections:
             "requests.get", lambda *a, **kw: _make_crossref_response()
         )
 
-        result = write.add_item(
+        write.add_item(
             source="10.1234/test.2024.001",
             source_type="doi",
             ctx=dummy_ctx,

@@ -130,7 +130,7 @@ class TestHappyPathNoDoi:
         fake_doc = FakeFitzDocument(metadata={"subject": "", "keywords": ""}, first_page_text="No doi here.")
         _patch_fitz(monkeypatch, fake_doc)
 
-        result = write.add_item(
+        write.add_item(
             source="/Users/test/Documents/paper.pdf",
             source_type="file",
             title="My Paper",
@@ -164,7 +164,7 @@ class TestHappyPathNoDoi:
         fake_doc = FakeFitzDocument(metadata={}, first_page_text="Some text without DOI.")
         _patch_fitz(monkeypatch, fake_doc)
 
-        result = write.add_item(
+        write.add_item(
             source="/Users/test/Documents/report.pdf",
             source_type="file",
             title=None,
@@ -213,7 +213,7 @@ class TestDoiFromMetadata:
 
         monkeypatch.setattr("zotero_mcp.tools.write.add_by_doi", mock_add_by_doi)
 
-        result = write.add_item(
+        write.add_item(
             source="/Users/test/Documents/paper.pdf",
             source_type="file",
             title=None,

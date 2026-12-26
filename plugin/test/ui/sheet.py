@@ -13,5 +13,6 @@ H = max(i.height for i in ims)
 sheet = Image.new("RGB", (W, H), (120, 120, 120))
 x = 0
 for im in ims:
-    sheet.paste(im, (x, 0)); x += im.width + gap
+    sheet.paste(im, (x, 0))
+    x += im.width + gap
 sheet.save(out)
