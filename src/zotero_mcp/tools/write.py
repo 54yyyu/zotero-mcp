@@ -1685,8 +1685,9 @@ def _crossref_to_item_data(cr: dict, normalized: str, template_fn,
     if creators:
         item_data["creators"] = creators
 
-    # Date
-    date_parts = cr.get("published", cr.get("created", {})).get("date-parts", [[]])
+    # Date. Print first, as Zotero's own Crossref translator does: "published" is the
+    # earlier of print and online, so an online-first article got the wrong year.
+    date_parts = (cr.get("published-print") or cr.get("published") or cr.get("created", {})).get("date-parts", [[]])
     if date_parts and date_parts[0]:
         # Month and day zero-padded, as the CSL import writes them and as
         # Zotero's own Crossref translator does: "2020-1-5" is not ISO.
