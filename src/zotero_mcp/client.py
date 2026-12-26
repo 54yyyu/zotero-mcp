@@ -41,6 +41,7 @@ from zotero_mcp.utils import (
 )
 from zotero_mcp.webdav import (
     WebDAVNotConfiguredError,
+    check_webdav,
     download_attachment_from_webdav,
 )
 
@@ -809,8 +810,76 @@ def authorize_local_api(
         _local_auth_lock.release()
 
 
+def _check_web_key() -> tuple[str, str]:
+    """Ask the web API what ZOTERO_API_KEY may do: (status, detail), never the key.
+
+    ``status`` is "read/write", "read-only" or "no access" for the configured
+    library, "rejected" when the API refuses the key, or "unknown" when it gave
+    no answer to go by (no network, a server error).
+    """
+    import requests
+
+    base = os.getenv("ZOTERO_API_URL", "").strip().rstrip("/") or "https://api.zotero.org"
+    try:
+        response = requests.get(
+            f"{base}/keys/current",
+            headers={"Zotero-API-Key": os.getenv("ZOTERO_API_KEY", "")},
+            timeout=5,
+        )
+        if not response.ok:
+            status = "rejected" if response.status_code in (401, 403) else "unknown"
+            return status, f"HTTP {response.status_code}"
+        access = response.json().get("access") or {}
+    except (requests.RequestException, ValueError) as e:
+        return "unknown", type(e).__name__
+    if os.getenv("ZOTERO_LIBRARY_TYPE", "user").startswith("group"):
+        groups = access.get("groups") or {}
+        library = groups.get(os.getenv("ZOTERO_LIBRARY_ID", "")) or groups.get("all") or {}
+    else:
+        library = access.get("user") or {}
+    if library.get("write"):
+        return "read/write", ""
+    return ("read-only" if library.get("library") else "no access"), ""
+
+
+def describe_credential_checks(caps: dict[str, Any]) -> list[tuple[str, str]]:
+    """(label, text) rows on the web API credentials and the WebDAV login."""
+    status, detail = caps["web_key_check"] or ("", "")
+    if not caps["has_web_credentials"]:
+        web = "not set"
+    elif not status:
+        web = "set"
+    elif status == "read/write":
+        web = "set, key accepted (read/write)"
+    elif status == "unknown":
+        web = f"set, but the key could not be checked ({detail})"
+    else:
+        problem = {
+            "rejected": f"the web API rejects the key ({detail})",
+            "read-only": "the key is read-only for this library",
+            "no access": "the key has no access to this library",
+        }[status]
+        web = (
+            f"set, but {problem}, so writes through the web API will fail. Change or "
+            "create the key at https://www.zotero.org/settings/security#applications"
+        )
+    rows = [("Web API credentials", web)]
+    if caps["webdav_check"]:
+        status, detail = caps["webdav_check"]
+        rows.append(("WebDAV login", {
+            "ok": "accepted",
+            "rejected": f"rejected ({detail}), so attaching files through WebDAV will fail",
+            "unknown": f"could not be checked ({detail})",
+        }[status]))
+    return rows
+
+
 def get_write_capabilities(probe: bool = True) -> dict[str, Any]:
-    """Describe how (and whether) writes can reach Zotero right now."""
+    """Describe how (and whether) writes can reach Zotero right now.
+
+    ``probe=False`` makes no request: the write path asks this while it formats
+    an error.
+    """
     local_mode = is_local_mode()
     key, server_id, source = get_local_write_credentials()
     has_web = bool(os.getenv("ZOTERO_LIBRARY_ID") and os.getenv("ZOTERO_API_KEY"))
@@ -835,6 +904,8 @@ def get_write_capabilities(probe: bool = True) -> dict[str, Any]:
         "local_key_source": source,
         "local_key_remember": _local_key_remembered(),
         "has_web_credentials": has_web,
+        "web_key_check": _check_web_key() if (probe and has_web) else None,
+        "webdav_check": check_webdav() if probe else None,
     }
 
 

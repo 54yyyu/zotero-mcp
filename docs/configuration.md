@@ -51,7 +51,8 @@ An MCP client can do the same thing without dropping to a shell: the
 `zotero_authorize_local_writes` tool opens the same dialog, and
 `zotero_write_capabilities` reports which write path is currently available. If a write
 is refused, that second tool tells you whether the fix is authorizing or supplying web
-credentials.
+credentials. It also asks the web API whether your key is accepted and may write, and logs in
+to your WebDAV server if one is set, so a revoked or read-only key shows up here.
 
 ```bash
 zotero-mcp authorize-local --status    # what can write right now

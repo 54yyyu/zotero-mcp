@@ -40,6 +40,25 @@ def get_webdav_config() -> tuple[str, str, str] | None:
     return (base_url.rstrip("/") + "/", username, password)
 
 
+def check_webdav() -> tuple[str, str] | None:
+    """Log in to the configured WebDAV folder: ("ok" | "rejected" | "unknown", detail).
+
+    None when WebDAV is not configured. Reads nothing and writes nothing.
+    """
+    config = get_webdav_config()
+    if config is None:
+        return None
+    url, username, password = config
+    try:
+        response = requests.request(
+            "PROPFIND", url, auth=(username, password), headers={"Depth": "0"}, timeout=5
+        )
+    except requests.RequestException as e:
+        return "unknown", type(e).__name__
+    status = "ok" if response.ok else "rejected" if response.status_code < 500 else "unknown"
+    return status, f"HTTP {response.status_code}"
+
+
 def is_webdav_configured() -> bool:
     """Return True when direct WebDAV access is configured."""
     return get_webdav_config() is not None

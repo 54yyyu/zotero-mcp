@@ -119,8 +119,8 @@ def authorize_local_writes(
 @mcp.tool(
     name="zotero_write_capabilities",
     description=(
-        "Report whether this server can write to Zotero (local API, web API, "
-        "hybrid, or not at all) and what is missing. Instant; opens no "
+        "Report how this server can write to Zotero (local API, web API, "
+        "hybrid, or not at all) and whether the credentials work. Opens no "
         "dialog. Call it when a write tool reports no writable backend, "
         "before asking the user: if local writes are supported but no key is "
         "held, call zotero_authorize_local_writes; otherwise web API "
@@ -166,9 +166,7 @@ def write_capabilities(*, ctx: Context) -> str:
         if not caps["local_write_enabled"]:
             lines.append("- Local writes are switched off by ZOTERO_LOCAL_WRITE")
 
-    lines.append(
-        f"- Web API credentials: {'set' if caps['has_web_credentials'] else 'not set'}"
-    )
+    lines += [f"- {label}: {text}" for label, text in _client.describe_credential_checks(caps)]
 
     if caps["mode"] == "none":
         lines += ["", "**To enable writes:**"]

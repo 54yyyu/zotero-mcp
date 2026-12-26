@@ -119,6 +119,9 @@ def isolate_local_write_state(monkeypatch, tmp_path):
         "_local_probe_cache",
         {"server_id": None, "checked_at": time.monotonic()},
     )
+    # The write report asks api.zotero.org about the key; test_credential_checks.py
+    # restores the real check, with the request faked.
+    monkeypatch.setattr(_client, "_check_web_key", lambda: None)
     # A developer's own WebDAV settings would send web-API uploads to WebDAV.
     for var in (
         "ZOTERO_LOCAL_API_KEY",
