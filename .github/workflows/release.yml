@@ -39,7 +39,7 @@ jobs:
             python-version: "3.12"
           - os: windows-latest
             python-version: "3.12"
-            # About five times slower than Linux; say which tests.
+            # About twice as slow as Linux; say which tests.
             pytest-args: "--durations=25"
           # Existing installs stay on fastmcp 3 until they upgrade.
           - os: ubuntu-latest
@@ -66,7 +66,14 @@ jobs:
           # versions a matrix leg holds back are named here.
           python -m pip install -e ".[test]" "fastmcp${{ matrix.fastmcp || '>=4,<5' }}" "pyzotero${{ matrix.pyzotero }}"
       - name: Run tests
-        run: pytest ${{ matrix.pytest-args }}
+        # One process per vCPU of the runner. A file stays on one process, so
+        # its module-scoped fixtures are built once. The temporary files go to
+        # the work drive: on Windows the system drive is so slow that four
+        # processes there take as long as one.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: pytest -n 4 --dist loadfile ${{ matrix.pytest-args }}
 
   build:
     needs: test
