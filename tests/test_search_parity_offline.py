@@ -21,10 +21,10 @@ changes, a test says so.
 
 from __future__ import annotations
 
+import _search_corpus as corpus
 import pytest
 from conftest import DummyContext
 
-import _search_corpus as corpus
 from zotero_mcp import client as _client
 from zotero_mcp import server
 from zotero_mcp import utils as _utils

@@ -39,9 +39,10 @@ import time
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from pyzotero.zotero_errors import ResourceNotFoundError
+
 from zotero_mcp import strict_sqlite as _strict_sqlite
 from zotero_mcp import utils as _utils
-from pyzotero.zotero_errors import ResourceNotFoundError
 
 logger = logging.getLogger(__name__)
 

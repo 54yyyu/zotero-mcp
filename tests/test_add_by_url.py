@@ -1,11 +1,11 @@
 """Tests for the URL source of zotero_add_item (formerly zotero_add_by_url)."""
 
+from unittest.mock import MagicMock, patch
+
 import pytest
-from unittest.mock import patch, MagicMock
+from conftest import FakeZotero
 
 from zotero_mcp.tools import write
-from conftest import DummyContext, FakeZotero
-
 
 # ---------------------------------------------------------------------------
 # Sample arXiv Atom XML response

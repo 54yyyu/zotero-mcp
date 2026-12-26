@@ -1,11 +1,8 @@
 """Tests for Feature 9: PDF Outline Extraction (zotero_get_pdf_outline)."""
 
-import pytest
 
-from conftest import DummyContext, FakeZotero
 from zotero_mcp import server
 from zotero_mcp.tools import write as write_tools
-
 
 # ---------------------------------------------------------------------------
 # Helpers: canned outcomes from the isolated TOC reader

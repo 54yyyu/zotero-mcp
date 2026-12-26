@@ -4,10 +4,9 @@ import json
 import re
 
 import pytest
+from conftest import FakeZotero, _FakeResponse
 
-from conftest import DummyContext, FakeZotero, _FakeResponse
 from zotero_mcp import server
-
 
 # ---------------------------------------------------------------------------
 # Helpers: item factory and extended FakeZotero for duplicates

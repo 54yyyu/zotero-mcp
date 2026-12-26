@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from pyzotero.zotero import Zotero
 from pyzotero.errors import CallDoesNotExistError
+from pyzotero.zotero import Zotero
 
 # Always exercise the source tree that these tests live in, not whatever
 # `zotero_mcp` an editable install happens to resolve to. Without this, running

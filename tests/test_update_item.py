@@ -1,11 +1,9 @@
 """Tests for Feature 6: update_item (zotero_update_item)."""
 
-import pytest
 from conftest import DummyContext, FakeZotero, _FakeResponse
 
 from zotero_mcp import server
 from zotero_mcp.utils import EXPOSE_LOCAL_PATHS_ENV_VAR
-
 
 # ---------------------------------------------------------------------------
 # Helpers

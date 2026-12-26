@@ -143,7 +143,7 @@ _MEMO_MAX_ENTRIES = 3
 _MEMO_MAX_CHARS = 8_000_000
 
 _ParseKey = tuple[str, int, int]
-_parse_memo: "OrderedDict[_ParseKey, ExtractedDoc]" = OrderedDict()
+_parse_memo: OrderedDict[_ParseKey, ExtractedDoc] = OrderedDict()
 _memo_lock = threading.Lock()
 _parse_lock = threading.Lock()
 

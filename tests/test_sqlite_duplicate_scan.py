@@ -1,10 +1,10 @@
 """Local duplicate scans bypass the HTTP ceiling without changing grouping."""
 
 import os
-from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import _search_corpus as corpus

@@ -1,8 +1,8 @@
 import contextlib
+import html
 import json
 import logging
 import os
-import html
 import re
 import sys
 import tempfile

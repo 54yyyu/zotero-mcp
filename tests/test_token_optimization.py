@@ -1,12 +1,11 @@
 """Tests for token usage optimization fixes (A through F)."""
 
-import pytest
-from typing import Literal
 
-from conftest import DummyContext, FakeZotero, _FakeResponse
+import pytest
+from conftest import DummyContext, FakeZotero
+
 from zotero_mcp import server
 from zotero_mcp.tools import _helpers
-
 
 # ---------------------------------------------------------------------------
 # Helpers: collection items fixture with children

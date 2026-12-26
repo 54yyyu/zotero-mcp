@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from typing import Iterable, Sequence
+from collections.abc import Iterable, Sequence
 
 from .utils import _normalize_for_search
 

@@ -3,12 +3,11 @@
 import os
 import sys
 import types
-import pytest
-from unittest.mock import patch, MagicMock, PropertyMock
+from unittest.mock import MagicMock
+
+from conftest import FakeZotero, skip_on_windows
 
 from zotero_mcp.tools import write
-from conftest import DummyContext, FakeZotero, _FakeResponse, skip_on_windows
-
 
 # ---------------------------------------------------------------------------
 # Helpers

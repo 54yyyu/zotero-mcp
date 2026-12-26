@@ -9,9 +9,9 @@ import time as _time
 from pathlib import Path
 from typing import Literal
 
+from zotero_mcp import _serverless
 from zotero_mcp import client as _client
 from zotero_mcp import library as _library
-from zotero_mcp import _serverless
 from zotero_mcp import search_semantics as _semantics
 from zotero_mcp import utils as _utils
 from zotero_mcp._app import mcp

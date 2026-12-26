@@ -2,9 +2,9 @@
 Helper functions for PDF annotation extraction using pdfannots2json.
 """
 
+import json
 import logging
 import os
-import json
 import platform
 import subprocess
 import tempfile

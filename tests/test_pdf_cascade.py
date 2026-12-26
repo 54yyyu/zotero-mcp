@@ -2,10 +2,10 @@
 _try_arxiv_from_crossref, _try_semantic_scholar, _try_pmc, _download_and_attach_pdf,
 _try_attach_oa_pdf)."""
 
-import json
 
 import pytest
 import requests
+from conftest import DummyContext, FakeZotero
 
 from zotero_mcp.server import (
     _download_and_attach_pdf,
@@ -16,8 +16,6 @@ from zotero_mcp.server import (
     _try_semantic_scholar,
     _try_unpaywall,
 )
-from conftest import DummyContext, FakeZotero
-
 
 # ---------------------------------------------------------------------------
 # Helpers

@@ -1,12 +1,12 @@
 """Tests for the DOI source of zotero_add_item (formerly zotero_add_by_doi)."""
 
+from unittest.mock import MagicMock
+
 import pytest
-from unittest.mock import MagicMock, patch
+from conftest import DummyContext, FakeZotero, fake_crossref_get
 
 from zotero_mcp import server
 from zotero_mcp.tools import write
-from conftest import DummyContext, FakeZotero, fake_crossref_get
-
 
 # ---------------------------------------------------------------------------
 # Sample CrossRef response data
