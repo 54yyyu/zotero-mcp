@@ -747,7 +747,10 @@ def _print_write_capabilities(caps):
             print("Local API key:         none")
         if not caps["local_write_enabled"]:
             print("Local writes:          disabled via ZOTERO_LOCAL_WRITE")
-    print(f"Web API credentials:   {'set' if caps['has_web_credentials'] else 'not set'}")
+    from zotero_mcp.client import describe_credential_checks
+
+    for label, text in describe_credential_checks(caps):
+        print(f"{label + ':':<23}{text}")
 
 
 def cmd_authorize_local(args):
