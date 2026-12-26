@@ -170,9 +170,7 @@ def _pointer_block(skill_path: Path, root: Path) -> str:
         "",
         skill_description(),
         "",
-        f"Read `{rel}` before using it. Prefer it over the Zotero MCP server "
-        f"when you have shell access: the MCP tool schemas cost ~13k tokens of "
-        f"context on every request, this costs only what you run.",
+        f"Read `{rel}` before using the CLI.",
         "",
         "Quick check that it is set up: `zotero-cli config`. "
         "Pass `--json` whenever you will parse the output.",
