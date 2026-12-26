@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Two optional limits for HuggingFace embedding models on a small GPU** (#885). `max_seq_length` (tokens kept per text) and `batch_size` (texts encoded at once) under `semantic_search.embedding_config` keep a long-context model such as Qwen3-Embedding from running out of GPU memory during a full-text `update-db`. Unset, nothing changes, for existing indexes too. See [HuggingFace models on a small GPU](docs/semantic-search.md#huggingface-models-on-a-small-gpu).
+
 ### Fixed
 
 - **Zotero Agent on Windows finds node, zotero-cli and the agent when PATH has an empty entry** (#949, #950). 0.18.0 looked programs up through Gecko's `Subprocess.pathSearch`, which throws on an empty or relative PATH entry; the error was swallowed, so every lookup after the bad entry came back "not found" and node, zotero-cli and the agent all showed as missing at once. Lookups now skip entries that are not absolute (a drive or UNC path), strip quotes and use backslashes; the environment of the programs it starts is unchanged. If you hit this on 0.18.0 or 0.18.1, remove the empty entry from PATH and restart Zotero, or update. Thanks @akutaa for the report and @nithish-27 for the fix.

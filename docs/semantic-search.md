@@ -112,6 +112,25 @@ environment variable named in `api_key_env`, so set it where Zotero MCP runs
 `provider` here is only the label search results show. Rebuild the index with
 `zotero-mcp update-db --force-rebuild` after switching embedding models.
 
+### HuggingFace models on a small GPU
+
+A long-context model such as Qwen3-Embedding (32k tokens) can run out of GPU
+memory during a full-text `update-db`, because each batch is padded to its
+longest text. Two optional `semantic_search.embedding_config` keys cap it:
+
+```jsonc
+"embedding_config": {
+  "model_name": "Qwen/Qwen3-Embedding-0.6B",
+  "max_seq_length": 2048,   // tokens kept per text (the model's own limit if unset or larger)
+  "batch_size": 8           // texts encoded at once (sentence-transformers' default, 32, if unset)
+}
+```
+
+With these values, a batch of 8,800-token texts peaks at about 1.6 GB of GPU
+memory; with neither key it runs out of memory on a 6 GB GPU. Changing
+`max_seq_length` changes what is embedded, so rebuild the index afterwards
+(`update-db --force-rebuild`); `batch_size` only changes speed and memory.
+
 ### Ollama
 
 Install and start Ollama, then pull an embedding model before running `zotero-mcp update-db`:
