@@ -692,6 +692,13 @@ def test_crossref_dates_are_zero_padded():
     assert write._crossref_to_item_data(cr, "10.1234/x", _template)[0]["date"] == "2020"
 
 
+def test_crossref_date_is_the_print_date_not_the_online_first_one():
+    # As deposited for 10.1093/bioinformatics/btp616 (edgeR), cited as Bioinformatics 2010;26(1).
+    cr = {"type": "journal-article", "title": ["T"], "published": {"date-parts": [[2009, 11, 11]]},
+          "published-online": {"date-parts": [[2009, 11, 11]]}, "published-print": {"date-parts": [[2010, 1, 1]]}}
+    assert write._crossref_to_item_data(cr, "10.1093/bioinformatics/btp616", _template)[0]["date"] == "2010-01-01"
+
+
 def test_batch_extra_errors_are_explained_like_the_other_tools(monkeypatch):
     def not_running(ctx):
         raise ConnectionError("connection refused 127.0.0.1:23119")
