@@ -1,5 +1,6 @@
 """Shared test fixtures for Zotero MCP tests."""
 
+import mimetypes
 import os
 import sys
 from pathlib import Path
@@ -17,6 +18,11 @@ if _SRC.is_dir():
     sys.path.insert(0, str(_SRC))
     for _name in [n for n in sys.modules if n == "zotero_mcp" or n.startswith("zotero_mcp.")]:
         del sys.modules[_name]
+
+# Load the MIME table now. Some tests make os.path.isfile() always true, and a
+# first load inside one of them opens /etc/mime.types whether it exists or not,
+# so they passed or failed depending on which tests ran before.
+mimetypes.init()
 
 # Marker for tests that use tmp_path and fail on GitHub Actions
 skip_on_ci = pytest.mark.skipif(
