@@ -476,9 +476,8 @@ def _print_migration_report(report) -> None:
             )
             if report.skipped_items:
                 print(
-                    f"- Items skipped because Zotero could not be asked about them (Zotero unreachable): "
-                    f"{report.skipped_items} ({report.skipped_passages} passages left as they are; "
-                    "start Zotero and run this again)"
+                    f"- Items whose source attachment could not be identified: "
+                    f"{report.skipped_items} ({report.skipped_passages} passages left as they are)"
                 )
             if report.failed_items:
                 print(

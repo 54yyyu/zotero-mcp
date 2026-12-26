@@ -345,9 +345,18 @@ An index built with chunking on by an earlier version holds its passages in `zot
 3. `zotero-mcp migrate-index` backs up the entire configured persistence directory before opening ChromaDB for writes. It renames the collection to `zotero_library_passages` and moves any article records into a new `zotero_library` using the existing vectors. It embeds nothing. The server can start again after it finishes.
 4. `zotero-mcp update-db --fulltext`, with the options you usually use, embeds one article vector for each item that has passages but no article record. In local mode, without `--fulltext`, items indexed with their full text wait for it and get no article vector; status leaves the flag out only when no such item was indexed with full text. With the web API, `--fulltext` is not available: run `zotero-mcp update-db`, which uses the text Zotero has already extracted (unless `include_fulltext` is `false`), and status gives it that way. This is the only step that embeds anything, and with a paid embedding API it is billed: status gives the number of items and an estimated token total, from the length of each item's indexed text, cut to the model's input limit. An interrupted run carries on where it stopped.
 
-Allow free space for index growth and for [SQLite temporary files](https://www.sqlite.org/tempfiles.html#tempfileloc) on the volume used for temporary files. The default backup can require as much additional space as the full index on the index volume. If you already have a copy of the full index directory, use `zotero-mcp migrate-index --no-backup`.
+If the system drive is short on space, create a writable temporary directory on a roomier volume and set the temporary directory for the shell that runs the migration. For example, in Windows PowerShell:
 
-The backup is published as a sibling named `<index-name>.pre-migrate` after the copy completes. A leftover staging directory named `.<index-name>.pre-migrate-*` may contain an incomplete copy and can be removed after the migration process has stopped. A retry reuses the published backup. Move a retained backup aside before starting a separate migration so the command can save a fresh copy.
+```powershell
+New-Item -ItemType Directory -Force 'D:\ZoteroTemp'
+$env:TMP = 'D:\ZoteroTemp'
+$env:TEMP = $env:TMP
+zotero-mcp migrate-index
+```
+
+On macOS or Linux, run `SQLITE_TMPDIR=/path/to/temp TMPDIR=/path/to/temp zotero-mcp migrate-index` with an existing writable directory. These settings redirect [SQLite's temporary workspace](https://www.sqlite.org/tempfiles.html#tempfileloc). The index volume still needs room for index growth, SQLite's adjacent journal files, and the default backup, which can take as much space as the index. To save space on that volume, copy the entire index directory to a private location on another volume first, then run the migration with `--no-backup`.
+
+The backup is published as a private sibling directory named `<index-name>.pre-migrate` after the copy completes. A leftover staging directory named `.<index-name>.pre-migrate-*` may contain an incomplete copy and can be removed after the migration process has stopped. A retry reuses a backup that matches the current index. Move a retained backup aside before starting a separate migration so the command can save a fresh copy. If the index path is a drive root, make a separate backup and use `--no-backup`.
 
 A rerun can complete an interrupted migration if ChromaDB can still read the index. If the index is unreadable, follow the [restore or repair instructions](troubleshooting.md#repairing-an-unreadable-index).
 

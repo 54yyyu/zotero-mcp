@@ -5,6 +5,7 @@ import sys
 
 import pytest
 
+from zotero_mcp import utils
 from zotero_mcp.utils import write_json_atomic
 
 
@@ -20,6 +21,28 @@ def test_replaces_an_existing_file(tmp_path):
     path.write_text('{"old": true}')
     write_json_atomic(path, {"new": True})
     assert json.loads(path.read_text()) == {"new": True}
+
+
+def test_retries_windows_access_denied_on_replace(tmp_path, monkeypatch):
+    path = tmp_path / "data.json"
+    path.write_text('{"old": true}')
+    replace = utils.os.replace
+    attempts = []
+
+    def blocked_once(source, destination):
+        attempts.append(source)
+        if len(attempts) == 1:
+            error = PermissionError("Access is denied")
+            error.winerror = 5
+            raise error
+        replace(source, destination)
+
+    monkeypatch.setattr(utils.os, "replace", blocked_once)
+    monkeypatch.setattr(utils.time, "sleep", lambda _seconds: None)
+    write_json_atomic(path, {"new": True})
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert json.loads(path.read_text()) == {"new": True}
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_failed_write_keeps_the_old_file_and_cleans_up(tmp_path):

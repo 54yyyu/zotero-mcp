@@ -5,11 +5,13 @@ Real persisted indexes in temp directories, with given vectors, so nothing embed
 
 import importlib.util
 import json
+import os
+import shutil
 import sqlite3
 import subprocess
 import sys
 import textwrap
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -280,9 +282,18 @@ def test_interrupted_move_of_bare_records_finishes_on_the_next_run(index, monkey
     assert len(_read(directory, PASSAGES)) == 4
 
 
-def test_failed_chroma_open_keeps_pre_migration_backup(index, monkeypatch):
+@pytest.mark.parametrize("failure_stage", ["open", "rekey"])
+def test_hnsw_failure_keeps_pre_migration_backup(index, monkeypatch, capsys, failure_stage):
+    from zotero_mcp import cli, semantic_search
+
     directory, config = index
-    _seed_chunked(directory)
+    if failure_stage == "rekey":
+        ids = ["AAA#0"]
+        _write(_legacy_client(directory), ids, [
+            _passage_meta("AAA", 0, 1) | {"title": "A paper", "fulltext_source": "web-api:attachment:ATT"},
+        ], _vectors(ids))
+    else:
+        _seed_chunked(directory)
     live = Path(directory)
     backup = live.with_name(f"{live.name}.pre-migrate")
     message = "Failed to apply logs to the hnsw segment writer"
@@ -290,21 +301,37 @@ def test_failed_chroma_open_keeps_pre_migration_backup(index, monkeypatch):
     def snapshot(root):
         return {
             path.relative_to(root): None if path.is_dir() else path.read_bytes()
-            for path in root.rglob("*")
+            for path in root.rglob("*") if path.name != index_migration._BACKUP_ORIGIN
         }
 
     original = snapshot(live)
     messages = []
 
-    def fail_open(*args, **kwargs):
-        (live / "failed-open").write_text("the writable opener touched the index")
+    def fail_hnsw(*args, **kwargs):
+        (live / "failed-hnsw").write_text("the writable client touched the index")
         raise RuntimeError(message)
 
-    monkeypatch.setattr(chroma_client, "create_chroma_client", fail_open)
+    if failure_stage == "open":
+        monkeypatch.setattr(chroma_client, "create_chroma_client", fail_hnsw)
+    else:
+        monkeypatch.setattr(ChromaClient, "upsert_embeddings", fail_hnsw)
+        monkeypatch.setattr(sys, "argv", ["zotero-mcp", "migrate-index", "--config-path", config])
+        monkeypatch.setattr(cli, "setup_zotero_environment", lambda: None)
+        monkeypatch.setattr(semantic_search, "_update_lock_path", lambda: live.parent / "update.lock")
+        monkeypatch.setenv("ZOTERO_LOCAL", "false")
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main()
+        assert exit_info.value.code == 1
+        output = capsys.readouterr()
+        assert "Migration completed" not in output.out
+        assert message in output.err
+        assert f"Pre-migration backup: {backup}" in output.err
+        assert "To restore it" in output.err
+
     for _ in range(2):
-        with pytest.raises((RuntimeError, MigrationError), match=message) as caught:
+        with pytest.raises(MigrationError, match=message) as caught:
             _migrate(config, progress=messages.append)
-        assert (live / "failed-open").is_file()
+        assert (live / "failed-hnsw").is_file()
         assert backup.is_dir()
         assert snapshot(backup) == original
         assert isinstance(caught.value, MigrationError)
@@ -312,6 +339,9 @@ def test_failed_chroma_open_keeps_pre_migration_backup(index, monkeypatch):
         assert isinstance(caught.value.__cause__, RuntimeError)
     assert f"Using existing pre-migration backup at {backup}" in messages
 
+    if os.name == "posix":
+        assert backup.stat().st_mode & 0o077 == 0
+    release_chroma_clients()
     (live / "chroma.sqlite3").write_bytes(b"unreadable SQLite")
     with pytest.raises(MigrationError, match="file is not a database") as caught:
         _migrate(config, **QUIET)
@@ -327,7 +357,8 @@ def test_failed_backup_copy_leaves_index_unopened(index, monkeypatch):
 
     def fail_copy(source, staging, **kwargs):
         assert source == Path(directory)
-        assert staging.parent == parent
+        assert staging.parent.parent == parent
+        staging.mkdir(exist_ok=True)
         (staging / "partial").touch()
         raise OSError("No space left on device")
 
@@ -344,13 +375,41 @@ def test_failed_backup_copy_leaves_index_unopened(index, monkeypatch):
     assert not list(parent.glob("*pre-migrate*"))
 
 
-def test_invalid_backup_is_left_in_place(index, monkeypatch):
+@pytest.mark.skipif(os.name != "nt", reason="Windows ACL inheritance")
+def test_windows_backup_and_sqlite_file_have_owner_only_access(index):
+    directory, _config = index
+    live = Path(directory)
+    _seed_chunked(directory)
+    backup = live.with_name(f"{live.name}.pre-migrate")
+    index_migration._backup_index(live, backup, NAME, QUIET["progress"])
+
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", textwrap.dedent("""
+            $ErrorActionPreference = 'Stop'
+            if (!(Get-Acl -LiteralPath '.').AreAccessRulesProtected) { exit 1 }
+            $sid = [System.Security.Principal.SecurityIdentifier]
+            foreach ($path in '.', 'chroma.sqlite3') {
+                $acl = Get-Acl -LiteralPath $path
+                $rules = $acl.GetAccessRules($true, $true, $sid)
+                if ($rules.Count -ne 1) { exit 2 }
+                if ($rules[0].IdentityReference.Value -notin ('S-1-3-4', $acl.GetOwner($sid).Value)) { exit 3 }
+            }
+        """)],
+        cwd=backup, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, (result.returncode, result.stderr)
+
+
+@pytest.mark.parametrize("has_sqlite", [False, True])
+def test_invalid_backup_is_left_in_place(index, monkeypatch, has_sqlite):
     directory, config = index
     _seed_chunked(directory)
     backup = Path(f"{directory}.pre-migrate")
     backup.mkdir()
     marker = backup / "keep"
     marker.touch()
+    if has_sqlite:
+        shutil.copyfile(Path(directory) / "chroma.sqlite3", backup / "chroma.sqlite3")
 
     def unexpected_open(*args, **kwargs):
         pytest.fail("ChromaDB was opened with an invalid backup")
@@ -360,7 +419,46 @@ def test_invalid_backup_is_left_in_place(index, monkeypatch):
         _migrate(config, **QUIET)
 
     assert str(backup) in str(caught.value)
-    assert list(backup.iterdir()) == [marker]
+    assert marker.exists()
+    assert "To restore it" not in str(caught.value)
+
+
+def test_backup_of_replaced_index_is_not_reused(index, monkeypatch):
+    directory, config = index
+    live = Path(directory)
+    replacement = live.parent / "replacement"
+    _seed_chunked(directory)
+    _seed_chunked(str(replacement), items=("NEW",))
+    backup = live.with_name(f"{live.name}.pre-migrate")
+    index_migration._backup_index(live, backup, NAME, QUIET["progress"])
+    # Overwriting in place leaves the file identity unchanged.
+    shutil.copyfile(replacement / "chroma.sqlite3", live / "chroma.sqlite3")
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("ChromaDB was opened with a stale backup")
+
+    monkeypatch.setattr(chroma_client, "create_chroma_client", unexpected_open)
+    with pytest.raises(MigrationError, match="Invalid pre-migration backup") as caught:
+        _migrate(config, **QUIET)
+    assert "To restore it" not in str(caught.value)
+    assert index_migration._ids_in(backup / "chroma.sqlite3", NAME, passages=True) == [
+        "AAA#0", "AAA#1", "BBB#0", "BBB#1",
+    ]
+
+
+@pytest.mark.parametrize("options", [{"dry_run": True}, {"backup": False}])
+def test_drive_root_does_not_need_sibling_backup(monkeypatch, options):
+    root = PureWindowsPath("D:/")
+    monkeypatch.setattr("zotero_mcp.config.resolve_chroma_dir", lambda _: root)
+    report = object()
+
+    def migrate(_config, persist_dir, _collection, **kwargs):
+        assert persist_dir == root
+        assert kwargs["backup_dir"] is None
+        return report
+
+    monkeypatch.setattr(index_migration, "_migrate_index", migrate)
+    assert migrate_index(**options) is report
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="os._exit leaves the files open for this test's reopening")

@@ -162,3 +162,18 @@ def test_migrate_index_forwards_backup_option(flags, backup, tmp_path, monkeypat
     with patch("zotero_mcp.cli._print_migration_report") as print_report:
         main()
     print_report.assert_called_once_with(report)
+
+
+def test_migration_report_describes_unidentified_attachment(capsys):
+    from zotero_mcp.cli import _print_migration_report
+    from zotero_mcp.index_migration import MigrationReport
+
+    _print_migration_report(MigrationReport(
+        "index", dry_run=True, needed=True, passage_records=2,
+        legacy_items=1, skipped_items=1, skipped_passages=2,
+    ))
+    output = capsys.readouterr().out
+    assert "source attachment could not be identified" in output
+    assert "2 passages left as they are" in output
+    assert "Zotero unreachable" not in output
+    assert "start Zotero" not in output

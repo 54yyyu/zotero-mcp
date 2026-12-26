@@ -38,7 +38,7 @@ import shutil
 import sqlite3
 import tempfile
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -76,7 +76,7 @@ class MigrationReport:
     rekeyed_passages: int = 0
     dropped_items: int = 0
     dropped_passages: int = 0
-    # Left as they are because Zotero could not be asked (unreachable).
+    # Left as they are because the source attachment could not be identified.
     skipped_items: int = 0
     skipped_passages: int = 0
     # Left as they are because the run may not drop (an update); ``migrate-index`` would.
@@ -547,12 +547,16 @@ def _rekey_batch(
     try:
         return _rekey_together(client, sources, batch)
     except Exception as e:
+        if "hnsw" in str(e).lower():
+            raise
         logger.warning(f"Could not re-key {len(batch)} items together ({e}); one at a time instead")
     failed = []
     for item, attachment, ids in batch:
         try:
             _rekey_item(client, sources, item, attachment, ids)
         except Exception as e:
+            if "hnsw" in str(e).lower():
+                raise
             logger.error(f"Could not re-key the passages of {item.key} ({e}); they stay as they are")
             failed.append((item, ids))
     return failed
@@ -743,15 +747,17 @@ def migrate_index(
         collection_name = section.get("collection_name", collection_name)
         configured_dir = section.get("persist_directory")
     persist_dir = resolve_chroma_dir(configured_dir)
-    backup_dir = persist_dir.with_name(f"{persist_dir.name}.pre-migrate")
+    backup_dir = None
     try:
+        if backup and not dry_run and persist_dir.name:
+            backup_dir = persist_dir.with_name(f"{persist_dir.name}.pre-migrate")
         return _migrate_index(
             config_path, persist_dir, collection_name,
-            dry_run=dry_run, backup_dir=backup_dir if backup else None,
+            dry_run=dry_run, backup_dir=backup_dir, backup=backup,
             progress=progress, sources=sources, parents_of=parents_of,
         )
     except Exception as e:
-        if _is_migration_backup(backup_dir):
+        if backup_dir is not None and _is_migration_backup(persist_dir, backup_dir, collection_name):
             recovery = (
                 f"Pre-migration backup: {backup_dir}\n"
                 f"To restore it, stop all index users, move {persist_dir} aside, "
@@ -762,31 +768,107 @@ def migrate_index(
         raise MigrationError(f"Migration failed for {persist_dir}: {e}\n{recovery}") from e
 
 
-def _is_migration_backup(path: Path) -> bool:
-    """Recognize the published directory by its regular SQLite file."""
-    db = path / "chroma.sqlite3"
+_BACKUP_ORIGIN = ".zotero-mcp-backup-origin.json"
+
+
+def _file_id(path: Path) -> list[int]:
+    info = path.stat()
+    return [info.st_dev, info.st_ino]
+
+
+def _collection_ids(db: Path, collection_name: str) -> set[str]:
+    from .chroma_client import passage_collection_name
+
+    with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=5)) as con:
+        return {
+            row[0] for row in con.execute(
+                "SELECT id FROM collections WHERE name IN (?, ?)",
+                (collection_name, passage_collection_name(collection_name)),
+            )
+        }
+
+
+def _is_migration_backup(persist_dir: Path, path: Path, collection_name: str) -> bool:
+    """Check that the published copy belongs to this index, including after a split."""
+    copied_db = path / "chroma.sqlite3"
+    manifest = path / _BACKUP_ORIGIN
+    live_db = persist_dir / copied_db.name
     try:
-        return not path.is_symlink() and path.is_dir() and not db.is_symlink() and db.is_file()
-    except OSError:
+        if path.is_symlink() or copied_db.is_symlink() or not copied_db.is_file():
+            return False
+        if manifest.is_symlink() or not manifest.is_file():
+            return False
+        origin = json.loads(manifest.read_text(encoding="utf-8"))
+        if origin["file_id"] != _file_id(live_db) or origin["collection_name"] != collection_name:
+            return False
+        original_ids = set(origin["collection_ids"])
+        if not original_ids:
+            return False
+        try:
+            # A readable replacement can also have been copied over the same file.
+            return bool(original_ids & _collection_ids(live_db, collection_name))
+        except sqlite3.DatabaseError as e:
+            # The same file may have become unreadable during the migration.
+            return str(e) in {"file is not a database", "database disk image is malformed"}
+    except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
-def _backup_index(persist_dir: Path, backup_dir: Path, progress: Callable[[str], None]) -> None:
-    if _is_migration_backup(backup_dir):
+def _restrict_windows_backup(path: Path) -> None:
+    """Give an empty directory a protected, inheritable owner-only NTFS DACL."""
+    import ctypes
+    from ctypes import wintypes
+
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    convert = security.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p)
+    set_security = security.SetFileSecurityW
+    set_security.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p)
+    free = ctypes.WinDLL("kernel32").LocalFree
+    free.argtypes = (ctypes.c_void_p,)
+    free.restype = ctypes.c_void_p
+
+    descriptor = ctypes.c_void_p()
+    if not convert("D:P(A;OICI;FA;;;OW)", 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        protected_dacl = 0x80000004  # PROTECTED_DACL_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        if not set_security(str(path), protected_dacl, descriptor):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        free(descriptor)
+
+
+def _backup_index(
+    persist_dir: Path, backup_dir: Path, collection_name: str, progress: Callable[[str], None]
+) -> None:
+    if _is_migration_backup(persist_dir, backup_dir, collection_name):
         progress(f"Using existing pre-migration backup at {backup_dir}")
         return
     if backup_dir.exists() or backup_dir.is_symlink():
         raise MigrationError(f"Invalid pre-migration backup at {backup_dir}. Move it aside before retrying.")
 
     progress(f"Backing up the index to {backup_dir} ...")
-    staging = Path(tempfile.mkdtemp(prefix=f".{backup_dir.name}-", dir=backup_dir.parent))
-    try:
+    db = persist_dir / "chroma.sqlite3"
+    origin = {
+        "file_id": _file_id(db),
+        "collection_name": collection_name,
+        "collection_ids": sorted(_collection_ids(db, collection_name)),
+    }
+    with tempfile.TemporaryDirectory(prefix=f".{backup_dir.name}-", dir=backup_dir.parent) as temporary:
+        staging = Path(temporary) / backup_dir.name
+        if os.name == "nt":
+            staging.mkdir()
+            _restrict_windows_backup(staging)
         # Copy the SQLite sidecars and HNSW files together before publishing.
+        # On POSIX copytree copies the source mode onto the destination, so
+        # keep it inside the private temporary directory until it is restricted.
         shutil.copytree(persist_dir, staging, dirs_exist_ok=True)
+        if os.name == "posix":
+            staging.chmod(0o700)
+        (staging / _BACKUP_ORIGIN).unlink(missing_ok=True)
+        (staging / _BACKUP_ORIGIN).write_text(json.dumps(origin), encoding="utf-8")
         staging.rename(backup_dir)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
     progress(f"Pre-migration backup saved at {backup_dir}")
 
 
@@ -797,6 +879,7 @@ def _migrate_index(
     *,
     dry_run: bool,
     backup_dir: Path | None,
+    backup: bool,
     progress: Callable[[str], None],
     sources: LocalSources | None,
     parents_of: Callable[[list[str]], dict[str, str | None]] | None,
@@ -847,8 +930,10 @@ def _migrate_index(
     if not report.needed and not report.parent_hints_missing:
         return report
 
-    if backup_dir is not None:
-        _backup_index(persist_dir, backup_dir, progress)
+    if backup:
+        if backup_dir is None:
+            raise MigrationError("Cannot back up a filesystem root. Make a separate backup and rerun with --no-backup.")
+        _backup_index(persist_dir, backup_dir, collection_name, progress)
     client = create_chroma_client(config_path, persist_directory=str(persist_dir))
     if report.needed:
         _split(client, report, layout, unmigrated, stray_articles, stray_passages, progress)

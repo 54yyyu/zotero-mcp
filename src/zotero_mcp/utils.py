@@ -7,6 +7,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from urllib.parse import parse_qsl
 
@@ -94,7 +95,15 @@ def write_json_atomic(path, data) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
-        os.replace(temp_path, path)
+        for attempt in range(4):
+            try:
+                os.replace(temp_path, path)
+                break
+            except OSError as e:
+                # A Windows reader or scanner can briefly block replacement.
+                if getattr(e, "winerror", None) != 5 or attempt == 3:
+                    raise
+                time.sleep(0.05 * 2**attempt)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(temp_path)
