@@ -13,7 +13,7 @@ deleted records included, so article searches would stay as expensive as before.
 Mixed indexes need a little more: records with a bare ``KEY`` id were article
 vectors, so they move to the new article collection using their stored vectors.
 Each batch is written to its destination before it is deleted from its source,
-so a run that dies part way loses nothing and the next run carries on.
+so a rerun carries on where it left off if ChromaDB can still read the index.
 
 This does not embed anything. Article vectors are missing after a migration, and
 the next ``update-db`` finds and embeds them through its normal gap fill.
@@ -34,7 +34,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import sqlite3
+import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -488,9 +490,8 @@ def rekey_legacy_passages(
     Items go in rounds of 200, a few ChromaDB calls per round. In each round
     the passages are written under the attachment keys, the article records
     (if any) marked ``rekeyed_to`` and read back, and only then are the old
-    ids deleted, so an interrupted run leaves every item either with its old
-    passages (and maybe the new ones beside them) or fully re-keyed, and a
-    rerun carries on. Nothing is embedded.
+    ids deleted. If ChromaDB can still read the index after an interruption,
+    a rerun carries on from the records already written. Nothing is embedded.
     """
     from . import file_hash
 
@@ -714,6 +715,7 @@ def migrate_index(
     config_path: str | None = None,
     *,
     dry_run: bool = False,
+    backup: bool = True,
     progress: Callable[[str], None] = print,
     sources: LocalSources | None = None,
     parents_of: Callable[[list[str]], dict[str, str | None]] | None = None,
@@ -722,21 +724,15 @@ def migrate_index(
 
     The split comes first, and only an unmigrated or half-moved index needs it;
     the re-key moves every legacy passage ``KEY#n`` to its attachment's key
-    (see the module docstring). Safe to run again at any point: it only
-    finishes what is left, and finding nothing it does nothing. ``sources``
-    answers which attachment a passage came from; by default it reads the
-    local Zotero database. Attachment records and passages written before
-    ``parent_hint`` get one, from the same database or, without one, from
-    ``parents_of`` (the Zotero web API, supplied by the command); nothing is
-    embedded.
+    (see the module docstring). A rerun finishes the remaining work if ChromaDB
+    can still read the index. Before a writable open, keep a sibling copy
+    unless ``backup`` is false. Stop all index users before copying or restoring
+    the index. ``sources`` answers which attachment a passage came from and
+    defaults to reading the local Zotero database. Attachment records and
+    passages written before ``parent_hint`` get one from the same database or
+    from ``parents_of`` (the Zotero web API, supplied by the command) when there
+    is no local database. Nothing is embedded.
     """
-    from .chroma_client import (
-        create_chroma_client,
-        passage_collection_name,
-        read_index_layout,
-        read_item_keys_by_level,
-        read_unhinted_attachment_keys,
-    )
     from .config import resolve_chroma_dir
 
     collection_name = "zotero_library"
@@ -747,6 +743,72 @@ def migrate_index(
         collection_name = section.get("collection_name", collection_name)
         configured_dir = section.get("persist_directory")
     persist_dir = resolve_chroma_dir(configured_dir)
+    backup_dir = persist_dir.with_name(f"{persist_dir.name}.pre-migrate")
+    try:
+        return _migrate_index(
+            config_path, persist_dir, collection_name,
+            dry_run=dry_run, backup_dir=backup_dir if backup else None,
+            progress=progress, sources=sources, parents_of=parents_of,
+        )
+    except Exception as e:
+        if _is_migration_backup(backup_dir):
+            recovery = (
+                f"Pre-migration backup: {backup_dir}\n"
+                f"To restore it, stop all index users, move {persist_dir} aside, "
+                "and copy the backup back to that path."
+            )
+        else:
+            recovery = "If the index is unreadable, try zotero-mcp repair-db --dry-run with the same configuration."
+        raise MigrationError(f"Migration failed for {persist_dir}: {e}\n{recovery}") from e
+
+
+def _is_migration_backup(path: Path) -> bool:
+    """Recognize the published directory by its regular SQLite file."""
+    db = path / "chroma.sqlite3"
+    try:
+        return not path.is_symlink() and path.is_dir() and not db.is_symlink() and db.is_file()
+    except OSError:
+        return False
+
+
+def _backup_index(persist_dir: Path, backup_dir: Path, progress: Callable[[str], None]) -> None:
+    if _is_migration_backup(backup_dir):
+        progress(f"Using existing pre-migration backup at {backup_dir}")
+        return
+    if backup_dir.exists() or backup_dir.is_symlink():
+        raise MigrationError(f"Invalid pre-migration backup at {backup_dir}. Move it aside before retrying.")
+
+    progress(f"Backing up the index to {backup_dir} ...")
+    staging = Path(tempfile.mkdtemp(prefix=f".{backup_dir.name}-", dir=backup_dir.parent))
+    try:
+        # Copy the SQLite sidecars and HNSW files together before publishing.
+        shutil.copytree(persist_dir, staging, dirs_exist_ok=True)
+        staging.rename(backup_dir)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    progress(f"Pre-migration backup saved at {backup_dir}")
+
+
+def _migrate_index(
+    config_path: str | None,
+    persist_dir: Path,
+    collection_name: str,
+    *,
+    dry_run: bool,
+    backup_dir: Path | None,
+    progress: Callable[[str], None],
+    sources: LocalSources | None,
+    parents_of: Callable[[list[str]], dict[str, str | None]] | None,
+) -> MigrationReport:
+    from .chroma_client import (
+        create_chroma_client,
+        passage_collection_name,
+        read_index_layout,
+        read_item_keys_by_level,
+        read_unhinted_attachment_keys,
+    )
+
     db = persist_dir / "chroma.sqlite3"
     if not db.exists():
         raise MigrationError(f"no index at {persist_dir}; nothing to migrate. Run: zotero-mcp update-db")
@@ -785,6 +847,8 @@ def migrate_index(
     if not report.needed and not report.parent_hints_missing:
         return report
 
+    if backup_dir is not None:
+        _backup_index(persist_dir, backup_dir, progress)
     client = create_chroma_client(config_path, persist_directory=str(persist_dir))
     if report.needed:
         _split(client, report, layout, unmigrated, stray_articles, stray_passages, progress)
@@ -919,10 +983,10 @@ def status_note(migration: dict[str, Any], update_command: str, *, local_mode: b
         "Search keeps working as it does now until you migrate. Migrating gives articles their own "
         "ChromaDB collection, so article searches stop loading every passage.",
         "To migrate:",
-        "  1. Stop any running zotero-mcp server, and upgrade every other copy of zotero-mcp that "
+        "  1. Stop all processes using the index, and upgrade every other copy of zotero-mcp that "
         "uses this index; an older version would put passages back in the article-level collection.",
         "  2. zotero-mcp migrate-index --dry-run   (shows what would change)",
-        "  3. zotero-mcp migrate-index             (moves the existing vectors; embeds nothing, takes seconds)",
+        "  3. zotero-mcp migrate-index             (backs up the index and moves the existing vectors without embedding)",
         f"  4. {update}   (embeds an article record for each of those items; "
         "add the options you usually use)",
     ]

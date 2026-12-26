@@ -5,9 +5,11 @@ Real persisted indexes in temp directories, with given vectors, so nothing embed
 
 import importlib.util
 import json
+import sqlite3
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -22,7 +24,7 @@ if importlib.util.find_spec("chromadb") is None:
 
 import numpy as np
 
-from zotero_mcp import index_migration
+from zotero_mcp import chroma_client, index_migration
 from zotero_mcp.chroma_client import ChromaClient, read_index_layout, release_chroma_clients
 from zotero_mcp.index_migration import MigrationError, migrate_index
 
@@ -180,6 +182,7 @@ def test_dry_run_changes_nothing(index):
     layout = read_index_layout(directory, NAME)
     assert layout["unmigrated_passages"] == 4
     assert layout["passage_collection_exists"] is False
+    assert not Path(f"{directory}.pre-migrate").exists()
 
 
 def test_item_level_index_has_nothing_to_migrate(index):
@@ -192,6 +195,7 @@ def test_item_level_index_has_nothing_to_migrate(index):
 
     assert report.needed is False
     assert set(_read(directory, NAME)) == {"AAA", "BBB"}
+    assert not Path(f"{directory}.pre-migrate").exists()
 
 
 def test_running_twice_changes_nothing_more(index):
@@ -261,8 +265,9 @@ def test_interrupted_move_of_bare_records_finishes_on_the_next_run(index, monkey
         real(collection, ids)
 
     monkeypatch.setattr(index_migration, "_delete_moved", fail_second)
-    with pytest.raises(RuntimeError, match="interrupted"):
+    with pytest.raises(MigrationError, match="interrupted") as caught:
         _migrate(config, **QUIET)
+    assert isinstance(caught.value.__cause__, RuntimeError)
     monkeypatch.setattr(index_migration, "_delete_moved", real)
 
     report = _migrate(config, **QUIET)
@@ -273,6 +278,89 @@ def test_interrupted_move_of_bare_records_finishes_on_the_next_run(index, monkey
     assert stored["OLD2"][2] == pytest.approx(vectors["OLD2"], abs=1e-5)
     assert not [i for i in _read(directory, PASSAGES) if "#" not in i]
     assert len(_read(directory, PASSAGES)) == 4
+
+
+def test_failed_chroma_open_keeps_pre_migration_backup(index, monkeypatch):
+    directory, config = index
+    _seed_chunked(directory)
+    live = Path(directory)
+    backup = live.with_name(f"{live.name}.pre-migrate")
+    message = "Failed to apply logs to the hnsw segment writer"
+
+    def snapshot(root):
+        return {
+            path.relative_to(root): None if path.is_dir() else path.read_bytes()
+            for path in root.rglob("*")
+        }
+
+    original = snapshot(live)
+    messages = []
+
+    def fail_open(*args, **kwargs):
+        (live / "failed-open").write_text("the writable opener touched the index")
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(chroma_client, "create_chroma_client", fail_open)
+    for _ in range(2):
+        with pytest.raises((RuntimeError, MigrationError), match=message) as caught:
+            _migrate(config, progress=messages.append)
+        assert (live / "failed-open").is_file()
+        assert backup.is_dir()
+        assert snapshot(backup) == original
+        assert isinstance(caught.value, MigrationError)
+        assert str(backup) in str(caught.value)
+        assert isinstance(caught.value.__cause__, RuntimeError)
+    assert f"Using existing pre-migration backup at {backup}" in messages
+
+    (live / "chroma.sqlite3").write_bytes(b"unreadable SQLite")
+    with pytest.raises(MigrationError, match="file is not a database") as caught:
+        _migrate(config, **QUIET)
+    assert isinstance(caught.value.__cause__, sqlite3.DatabaseError)
+    assert str(backup) in str(caught.value)
+    assert snapshot(backup) == original
+
+
+def test_failed_backup_copy_leaves_index_unopened(index, monkeypatch):
+    directory, config = index
+    _seed_chunked(directory)
+    parent = Path(directory).parent
+
+    def fail_copy(source, staging, **kwargs):
+        assert source == Path(directory)
+        assert staging.parent == parent
+        (staging / "partial").touch()
+        raise OSError("No space left on device")
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("ChromaDB was opened after the backup failed")
+
+    monkeypatch.setattr(index_migration.shutil, "copytree", fail_copy)
+    monkeypatch.setattr(chroma_client, "create_chroma_client", unexpected_open)
+    with pytest.raises(MigrationError, match="No space left on device") as caught:
+        _migrate(config, **QUIET)
+
+    assert isinstance(caught.value.__cause__, OSError)
+    assert "repair-db --dry-run" in str(caught.value)
+    assert not list(parent.glob("*pre-migrate*"))
+
+
+def test_invalid_backup_is_left_in_place(index, monkeypatch):
+    directory, config = index
+    _seed_chunked(directory)
+    backup = Path(f"{directory}.pre-migrate")
+    backup.mkdir()
+    marker = backup / "keep"
+    marker.touch()
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("ChromaDB was opened with an invalid backup")
+
+    monkeypatch.setattr(chroma_client, "create_chroma_client", unexpected_open)
+    with pytest.raises(MigrationError, match="Invalid pre-migration backup") as caught:
+        _migrate(config, **QUIET)
+
+    assert str(backup) in str(caught.value)
+    assert list(backup.iterdir()) == [marker]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="os._exit leaves the files open for this test's reopening")

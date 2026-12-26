@@ -1229,6 +1229,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     migrate_index_parser.add_argument("--dry-run", action="store_true",
                                       help="Report what would change; change nothing")
+    migrate_index_parser.add_argument("--no-backup", action="store_true",
+                                      help="Skip the pre-migration backup if you already have a copy")
     migrate_index_parser.add_argument("--config-path",
                                       help="Path to semantic search configuration file")
 
@@ -1613,6 +1615,7 @@ def main():
                 report = migrate_index(
                     str(config_path),
                     dry_run=args.dry_run,
+                    backup=not args.no_backup,
                     # Without a local database the attachments' parents come from the web API.
                     parents_of=None if is_local_mode() else (
                         lambda keys: create_semantic_search(str(config_path))._attachment_parents(keys)

@@ -1,4 +1,5 @@
 import re
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
@@ -128,3 +129,36 @@ def test_help_covers_the_0_16_commands_and_flags(capsys):
                  "--allow-mass-deletion", "--allow-unauthenticated"):
         assert text in out
     assert "%(" not in out  # help strings are printed as written, not %-expanded
+
+
+@pytest.mark.parametrize(("flags", "backup"), [([], True), (["--no-backup"], False)])
+def test_migrate_index_forwards_backup_option(flags, backup, tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    lock = tmp_path / "update.lock"
+    locked = False
+
+    @contextmanager
+    def acquire(path):
+        nonlocal locked
+        assert path == lock
+        locked = True
+        try:
+            yield True
+        finally:
+            locked = False
+
+    def migrate(config_path, **kwargs):
+        assert locked
+        assert config_path == str(config)
+        assert kwargs["backup"] is backup
+        return report
+
+    report = object()
+    monkeypatch.setattr("sys.argv", ["zotero-mcp", "migrate-index", "--config-path", str(config), *flags])
+    monkeypatch.setattr("zotero_mcp.cli.setup_zotero_environment", lambda: None)
+    monkeypatch.setattr("zotero_mcp.semantic_search._update_lock_path", lambda: lock)
+    monkeypatch.setattr("zotero_mcp.semantic_search._acquire_update_lock", acquire)
+    monkeypatch.setattr("zotero_mcp.index_migration.migrate_index", migrate)
+    with patch("zotero_mcp.cli._print_migration_report") as print_report:
+        main()
+    print_report.assert_called_once_with(report)

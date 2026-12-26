@@ -68,7 +68,9 @@ A forced rebuild deletes the whole ChromaDB collection and re-embeds every item 
 
 ### Repairing an unreadable index
 
-When ChromaDB cannot read the index, `db-status` and `zotero_get_search_database_status` say the index is unreadable and show ChromaDB's error (for example `Failed to apply logs to the metadata segment`), the size of the index, the last successful update and when the index was last written. A last write after the last successful update means an update was most likely interrupted part way through. `update-db` and semantic search stop with the same explanation instead of failing later with ChromaDB's error alone. `repair-db` rebuilds the index from its own files without calling the embedding provider:
+If an interrupted `migrate-index` leaves the index unreadable, restore the backup from the path printed by the command, normally `<index-name>.pre-migrate` beside the configured index directory. Stop every process using the index, move the damaged directory aside, and copy the entire backup directory back to the configured persistence path. Keep the backup until you have verified the restored index.
+
+When ChromaDB cannot read the index, `db-status` and `zotero_get_search_database_status` say the index is unreadable and show ChromaDB's error (for example `Failed to apply logs to the metadata segment`), the size of the index, the last successful update and when the index was last written. A last write after the last successful update means an update was most likely interrupted part way through. `update-db` and semantic search stop with the same explanation instead of failing later with ChromaDB's error alone. If you lack a usable backup, start with `repair-db --dry-run`. Use the same `--config-path` if you specified one for the migration. `repair-db` rebuilds the index from its own files without calling the embedding provider.
 
 ```bash
 zotero-mcp repair-db --dry-run   # report what can be recovered; changes nothing
