@@ -38,7 +38,7 @@ from typing import Any
 
 import numpy as np
 
-from .chroma_client import record_key
+from .chroma_client import record_key, rename_index_dir
 
 logger = logging.getLogger(__name__)
 
@@ -678,14 +678,14 @@ def repair_index(
         gc.collect()
         broken_dir = persist_dir.with_name(f"{persist_dir.name}.broken-{stamp}")
         try:
-            os.rename(persist_dir, broken_dir)
+            rename_index_dir(persist_dir, broken_dir)
         except PermissionError as e:  # Windows: something still has the index files open
             raise RepairError(
                 f"the rebuilt index is ready at {new_dir}, but {persist_dir} could not be renamed ({e}). "
                 f"Stop every Zotero MCP server and client using it, then rename {persist_dir} out of the way "
                 f"and {new_dir} to {persist_dir.name}."
             ) from e
-        os.rename(new_dir, persist_dir)
+        rename_index_dir(new_dir, persist_dir)
         report.broken_directory = str(broken_dir)
 
     report_path = persist_dir.with_name(f"{persist_dir.name}.repair-{stamp}.json")
