@@ -114,6 +114,10 @@ def isolate_local_write_state(monkeypatch, tmp_path):
 
     from zotero_mcp import client as _client
 
+    # Cached for the whole process: resolve it before a test swaps zotero.Zotero
+    # for a stub, or every later test gets the fallback library.
+    _client._pyzotero_httpx()
+
     monkeypatch.setattr(_client, "ZOTERO_MCP_CONFIG_PATH", tmp_path / "config.json")
     monkeypatch.setattr(_client, "_local_write_state", {})
     # Seed the probe cache with a negative answer rather than stubbing the
