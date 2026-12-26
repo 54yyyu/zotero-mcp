@@ -101,6 +101,7 @@ test = [
     "pytest>=7.0.0",
     "pytest-asyncio>=0.21",
     "pytest-timeout>=2.0.0",
+    "pytest-xdist>=3.6",
     "chromadb>=1.0.2",
     "tiktoken>=0.7.0",
     "openai>=1.30.0",
