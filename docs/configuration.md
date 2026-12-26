@@ -94,7 +94,8 @@ rather than opening a dialog that can't help.
   When set, attachments added to your personal library through the web API are written to it
   directly rather than to Zotero Storage (group libraries always use Zotero Storage), and
   attachments are downloaded from it in remote mode. `zotero-mcp setup --no-local` asks for
-  this and the two settings below
+  this and the two settings below. In local mode, if Zotero on this computer syncs its files
+  through WebDAV and these are not set, a file that would go to Zotero Storage is refused
 - `ZOTERO_WEBDAV_USERNAME`: Optional WebDAV username
 - `ZOTERO_WEBDAV_PASSWORD`: Optional WebDAV password
 
