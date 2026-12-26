@@ -705,7 +705,7 @@ class ChromaClient:
         current = Path(self.persist_directory)
         moved = current.with_name(f"{current.name}.broken-{datetime.now():%Y%m%d-%H%M%S}")
         try:
-            os.rename(current, moved)
+            rename_index_dir(current, moved)
         except PermissionError as e:  # Windows: ChromaDB or another process still has the files open
             raise RuntimeError(
                 f"Could not move the unreadable index at {current} aside ({e}). Stop every Zotero MCP "
@@ -1165,6 +1165,21 @@ def release_chroma_clients() -> None:
         SharedSystemClient.clear_system_cache()
     except Exception as e:  # pragma: no cover - best effort
         logger.debug(f"could not clear the ChromaDB client cache: {e}")
+
+
+def rename_index_dir(source: Path, target: Path) -> None:
+    """``os.rename`` for an index directory that has just been released.
+
+    Windows refuses to rename a directory while a file in it is open, and
+    ChromaDB closes some of its files a moment after release_chroma_clients().
+    """
+    for _ in range(20):
+        try:
+            os.rename(source, target)
+            return
+        except PermissionError:
+            time.sleep(0.1)
+    os.rename(source, target)
 
 
 def unreadable_index_facts(persist_directory: str) -> dict[str, Any]:

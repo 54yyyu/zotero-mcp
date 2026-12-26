@@ -3,6 +3,7 @@ record ``ATT`` and its passages ``ATT#n`` are one key, not a mixed item."""
 
 import importlib.util
 import json
+import os
 import sys
 
 import pytest
@@ -97,6 +98,24 @@ def test_a_split_new_shape_index_is_kept_whole(tmp_path):
     assert report.chunks_kept == 29
     assert {"ATT00001", "BIB00001"} <= set(_ids(persist, "zotero_library"))
     assert {"ATT00001#0", "ATT00001#1", "ATT00001#2"} <= set(_ids(persist, PASSAGES))
+
+
+def test_a_rename_refused_for_a_moment_is_tried_again(tmp_path, monkeypatch):
+    """Windows refuses to rename a directory while ChromaDB is closing a file in it."""
+    persist, config = _make(tmp_path, {"zotero_library": [("BIB00001", BIB)]})
+    real, refused = os.rename, []
+
+    def rename(source, target):
+        if source not in refused:
+            refused.append(source)
+            raise PermissionError(5, "Access is denied")
+        real(source, target)
+
+    monkeypatch.setattr("os.rename", rename)
+    repair_index(config, **QUIET)
+
+    assert len(refused) == 2  # the old index, then the rebuilt one
+    assert "BIB00001" in _ids(persist, "zotero_library")
 
 
 def test_an_attachment_record_beside_its_passages_in_one_collection_is_not_mixed(tmp_path):
