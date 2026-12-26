@@ -2211,9 +2211,42 @@ def _assert_upload_capable(write_zot):
     fast here beats a confusing "No endpoint found". A local client that
     holds a key uploads fine on Zotero 10 — ``attach_files`` routes it past
     the missing ``/items/new`` — so it is not rejected.
+
+    Nor can a web client whose upload Zotero would never find: the library's
+    files are on WebDAV, and the bytes would go to Zotero Storage.
     """
     if getattr(write_zot, "local", False) and not getattr(write_zot, "local_api_key", None):
         raise ValueError(write_unavailable_message("file attachments"))
+    if (
+        not getattr(write_zot, "local", False)
+        and not _is_group_client(write_zot)
+        and _utils.is_local_mode()
+        and _zotero_files_on_webdav()
+    ):
+        # _webdav_first_attach takes the upload when WebDAV is configured here,
+        # so this one would go to Zotero Storage.
+        raise ValueError(
+            "Cannot attach the file: Zotero on this computer syncs this library's "
+            "files through WebDAV, so it would not find one uploaded to Zotero "
+            "Storage. Set ZOTERO_WEBDAV_URL, ZOTERO_WEBDAV_USERNAME and "
+            "ZOTERO_WEBDAV_PASSWORD, or on Zotero 10 run `zotero-mcp "
+            "authorize-local` so uploads go straight to the local library."
+        )
+
+
+def _zotero_files_on_webdav() -> bool:
+    """True when every Zotero profile on this machine syncs its files through WebDAV.
+
+    A profile whose prefs.js does not mention the preference is at Zotero's
+    default, Zotero Storage, so one such profile is enough to say no.
+    """
+    from zotero_mcp.local_db import _profile_prefs_files, _read_string_pref
+
+    prefs_files = _profile_prefs_files()
+    return bool(prefs_files) and all(
+        _read_string_pref(p, "extensions.zotero.sync.storage.protocol") == "webdav"
+        for p in prefs_files
+    )
 
 
 def _two_step_attach(write_zot, filename, file_path, parent_key, ctx, content_type=None):
