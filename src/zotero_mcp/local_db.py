@@ -41,6 +41,7 @@ from .extract import (
     row_category,
     select_by_priority,
 )
+from .identifiers import doi_match_key
 from .semantic_filters import equality_clauses
 from .utils import _generate_search_variants, is_local_mode
 
@@ -3395,6 +3396,28 @@ class LocalZoteroReader:
             ).fetchall()
         ]
         return self._hydrate_ids(conn, lib_ids, page)
+
+    def matching_dois(
+        self, doi_keys: set[str], group_id: int = PERSONAL_LIBRARY_GROUP_ID,
+    ) -> set[str] | None:
+        """Return matching DOI keys, or None if the library is unavailable."""
+        if not doi_keys:
+            return set()
+        library_id = self._resolve_scope_library_id(group_id)
+        if library_id is None:
+            return None
+
+        rows = self._get_connection().execute(
+            f"""SELECT DISTINCT v.value FROM {_DATA_VALUES}
+                JOIN items i ON i.itemID = d.itemID
+                JOIN itemTypes it ON it.itemTypeID = i.itemTypeID
+                WHERE d.fieldID = {_field_id('DOI')}
+                AND i.libraryID = ?
+                AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
+                AND it.typeName NOT IN ('attachment', 'note', 'annotation')""",
+            (library_id,),
+        )
+        return doi_keys.intersection(doi_match_key(row[0]) for row in rows)
 
     def advanced_search_sql(
         self,

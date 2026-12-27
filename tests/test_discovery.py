@@ -5,8 +5,13 @@ Network calls to OpenAlex are stubbed by monkeypatching
 monkeypatching ``zotero_mcp.client.get_zotero_client``.
 """
 
+import pytest
+from _search_corpus import GROUP_ID, GROUP_LIBRARY_ID, Item, build_sqlite
 from conftest import DummyContext, FakeZotero
 
+from zotero_mcp import library
+from zotero_mcp.library import ApiBackend, FallbackBackend, SqliteBackend
+from zotero_mcp.local_db import LocalZoteroReader
 from zotero_mcp.tools import discovery
 
 # --- Fake HTTP plumbing ----------------------------------------------------
@@ -278,6 +283,68 @@ def test_library_membership_flagging(monkeypatch):
     assert "in library ✓" in out
     assert "not in library" in out
     assert "1 already in library" in out
+
+
+@pytest.mark.parametrize("scenario", ["doi-field-only", "sixth-keyword-hit"])
+def test_sqlite_library_membership_uses_doi_field(monkeypatch, tmp_path, scenario):
+    items = [
+        Item("REFA0001", title="Ref A", library_id=GROUP_LIBRARY_ID),
+        Item("PERSONAL", title="Ref B", doi="10.1234/refb"),
+        Item("DELETED1", title="Ref B", doi="10.1234/refb", library_id=GROUP_LIBRARY_ID),
+        Item("PREFIX01", doi="10.1234/refb-extra", library_id=GROUP_LIBRARY_ID),
+    ]
+    target = items[0]
+    if scenario == "doi-field-only":
+        target.doi = " https://doi.org/10.1234%2FREFA "
+    else:
+        target.doi = "10.1234/refa"
+        target.abstract = "Discusses 10.1234/refa."
+        items.extend(
+            Item(
+                f"DECOY00{i}",
+                doi=f"10.1234/decoy{i}",
+                abstract=target.abstract,
+                library_id=GROUP_LIBRARY_ID,
+                date_added="2025-01-01 00:00:00",
+                date_modified="2025-01-01 00:00:00",
+            )
+            for i in range(5)
+        )
+
+    db_path = tmp_path / "zotero.sqlite"
+    build_sqlite(db_path, items)
+    api_calls = []
+
+    def api_factory():
+        api_calls.append(True)
+        return ApiBackend(FakeZoteroDiscovery())
+
+    source = _refs_source(2)
+    ref_results = {
+        "results": [
+            _work("https://openalex.org/W100", "Ref A", 2010, "10.1234/refa", 5),
+            _work("https://openalex.org/W101", "Ref B", 2012, "10.1234/refb", 9),
+        ]
+    }
+
+    def handler(url, params):
+        if url.endswith("/works/https://doi.org/10.1234/x"):
+            return FakeResponse(200, source)
+        if url.endswith("/works") and params.get("filter") == "openalex_id:W100|W101":
+            return FakeResponse(200, ref_results)
+        return FakeResponse(404)
+
+    _patch_requests(monkeypatch, handler)
+    with LocalZoteroReader(db_path=str(db_path)) as reader:
+        backend = FallbackBackend(SqliteBackend(reader, GROUP_ID), api_factory)
+        monkeypatch.setattr(library, "get_library_backend", lambda: backend)
+        out = discovery.find_related_papers("10.1234/x", direction="references", ctx=DummyContext())
+
+    assert api_calls == []
+    summary, papers = out.split("1. **Ref A**", 1)
+    ref_a, ref_b = papers.split("2. **Ref B**", 1)
+    assert "   - not in library" in ref_b
+    assert ("   - in library ✓" in ref_a, "1 already in library" in summary) == (True, True), out
 
 
 def test_library_membership_matches_url_form_doi_stored_in_zotero(monkeypatch):

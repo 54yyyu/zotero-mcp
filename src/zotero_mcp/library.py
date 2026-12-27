@@ -85,6 +85,9 @@ class LibraryBackend(Protocol):
     def duplicate_scan_items(self, collection_key: str | None = None) -> list[dict] | None:
         """Unbounded local scan, or None to request the caller's bounded API path."""
         ...
+    def matching_dois(self, doi_keys: set[str]) -> set[str] | None:
+        """Find normalized DOI keys in the active library, or request API search with None."""
+        ...
     def list_items(
         self,
         item_type: str | None = None,
@@ -199,6 +202,12 @@ class SqliteBackend:
         return self._reader.get_duplicate_scan_items(
             collection_key=collection_key, group_id=self._group_id,
         )
+
+    def matching_dois(self, doi_keys: set[str]) -> set[str]:
+        matches = self._reader.matching_dois(doi_keys, group_id=self._group_id)
+        if matches is None:
+            raise UnsupportedByBackend("The active library is unavailable in SQLite")
+        return matches
 
     # -- items ------------------------------------------------------------
 
@@ -354,6 +363,10 @@ class ApiBackend:
 
     def duplicate_scan_items(self, collection_key: str | None = None) -> None:
         # HTTP scans must retain the caller's request/count ceiling.
+        return None
+
+    def matching_dois(self, doi_keys: set[str]) -> None:
+        # The API uses the caller's bounded keyword search.
         return None
 
     # -- items ------------------------------------------------------------
