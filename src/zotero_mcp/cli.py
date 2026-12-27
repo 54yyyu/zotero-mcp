@@ -1706,11 +1706,12 @@ def main():
         try:
             setup_zotero_environment(validate_http_auth=transport != "stdio")
             if transport != "stdio":
-                from zotero_mcp._http_auth import configure_http_auth
+                from zotero_mcp._http_auth import configure_http_auth, register_health_route
 
                 configure_http_auth(
                     mcp, args.host, allow_unauthenticated=args.allow_unauthenticated,
                 )
+                register_health_route(mcp)
         except ValueError as e:
             parser.error(str(e))
         # Re-apply the toolset profile now that the transport is known. The

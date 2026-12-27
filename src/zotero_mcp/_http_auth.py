@@ -11,6 +11,9 @@ from fastmcp.server.auth import AccessToken, TokenVerifier
 
 _TOKEN_ENV = "ZOTERO_MCP_AUTH_TOKEN"
 
+#: Liveness path served on the HTTP transports without credentials (#960).
+HEALTH_PATH = "/health"
+
 
 def validate_auth_token(value: object) -> str:
     """Reject malformed secrets without including their contents in errors."""
@@ -36,6 +39,27 @@ class _SharedSecretVerifier(TokenVerifier):
         if not hmac.compare_digest(digest, self._token_digest):
             return None
         return AccessToken(token=token, client_id="zotero-mcp", scopes=[])
+
+
+def register_health_route(mcp) -> None:
+    """Serve `GET /health` without credentials, for container health checks (#960).
+
+    An orchestrator probing a container usually has no bearer token. FastMCP's
+    auth guards the MCP endpoint only, so a custom route answers without one.
+    The answer is a fixed `{"status": "ok"}`: no version, library, tool or
+    configuration details, so a caller without the token learns only that the
+    process is serving HTTP. The Host/Origin guard, when on, still applies.
+
+    Calling it twice does not add a second route.
+    """
+    routes = getattr(mcp, "_additional_http_routes", [])
+    if any(getattr(route, "path", None) == HEALTH_PATH for route in routes):
+        return
+    from starlette.responses import JSONResponse
+
+    @mcp.custom_route(HEALTH_PATH, methods=["GET"], include_in_schema=False)
+    async def _health(request):
+        return JSONResponse({"status": "ok"})
 
 
 def _is_loopback_host(host: str) -> bool:
