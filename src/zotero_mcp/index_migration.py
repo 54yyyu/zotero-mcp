@@ -96,16 +96,25 @@ class MigrationReport:
     legacy_records: int = 0
 
 
+_note_committed_write: Callable[[], None] | None = None
+
+
 def _after_rename() -> None:
     """Runs right after the rename, so a test can kill the process at that point."""
+    if _note_committed_write is not None:
+        _note_committed_write()
 
 
 def _after_rekey_upsert() -> None:
     """Runs after an item's passages are written under the attachment's key, before the old ones go."""
+    if _note_committed_write is not None:
+        _note_committed_write()
 
 
 def _delete_moved(collection: Any, ids: list[str]) -> None:
     collection.delete(ids=ids)
+    if _note_committed_write is not None:
+        _note_committed_write()
 
 
 def _ids_in(db: Path, collection_name: str, *, passages: bool) -> list[str]:
@@ -157,6 +166,8 @@ def _move(
                 metadatas=[got["metadatas"][i] for i in positions],
                 embeddings=[got["embeddings"][i] for i in positions],
             )
+            if _note_committed_write is not None:
+                _note_committed_write()
         if found:
             _delete_moved(source, found)
         moved += len(found)
@@ -528,6 +539,8 @@ def rekey_legacy_passages(
             if client is not None:
                 if to_drop:
                     client.delete_records(to_drop)
+                    if _note_committed_write is not None:
+                        _note_committed_write()
                 for item, ids in _rekey_batch(client, sources, to_rekey):
                     # Its old passages are still there, so nothing is lost and
                     # a rerun carries on from this item; the others go on.
@@ -604,6 +617,8 @@ def _rekey_together(
     }
     if marks:
         client.update_metadatas(list(marks), list(marks.values()))
+        if _note_committed_write is not None:
+            _note_committed_write()
         landed = client.get_metadatas(list(marks))
     else:
         landed = {}
@@ -616,6 +631,8 @@ def _rekey_together(
         else:
             deletable.extend(ids)
     client.delete_records(deletable)
+    if _note_committed_write is not None:
+        _note_committed_write()
     return failed
 
 
@@ -644,10 +661,14 @@ def _rekey_item(client: Any, sources: LocalSources, item: LegacyItem, attachment
     stored = client.get_metadatas([item.key]).get(item.key)
     if stored is not None and stored.get("rekeyed_to") != attachment:
         client.update_metadatas([item.key], [{**stored, "rekeyed_to": attachment}])
+        if _note_committed_write is not None:
+            _note_committed_write()
         landed = client.get_metadatas([item.key]).get(item.key)
         if landed is None or landed.get("rekeyed_to") != attachment:
             raise MigrationError(f"the mark that {item.key}'s passages moved to {attachment} did not land")
     client.delete_records(ids)
+    if _note_committed_write is not None:
+        _note_committed_write()
 
 
 def _split(
@@ -668,6 +689,8 @@ def _split(
         if layout["passage_collection_exists"]:
             # Empty, or the index would not count as unmigrated.
             client.client.delete_collection(name=passages_name)
+            if _note_committed_write is not None:
+                _note_committed_write()
         progress(f"Renaming {collection_name} to {passages_name} ...")
         client.collection.modify(name=passages_name)
         report.renamed = True
@@ -760,21 +783,34 @@ def migrate_index(
             raise MigrationError("Cannot back up a filesystem root. Make a separate backup and rerun with --no-backup.")
         origin = _backup_index(persist_dir, backup_dir, collection_name, progress)
 
+    global _note_committed_write
+
+    def note_committed_write() -> None:
+        if backup_dir is not None and origin is not None:
+            _record_retry_sequence(persist_dir, backup_dir, origin)
+
+    previous_note = _note_committed_write
+    _note_committed_write = note_committed_write
     try:
         if backup and not dry_run:
             persist_dir = persist_dir.resolve()
             if persist_dir.name:
                 backup_dir = persist_dir.with_name(f"{persist_dir.name}.pre-migrate")
-        return _migrate_index(
+        report = _migrate_index(
             config_path, persist_dir, collection_name,
             dry_run=dry_run, prepare_backup=prepare_backup if backup and not dry_run else None,
             progress=progress, sources=sources, parents_of=parents_of,
         )
+        note_committed_write()
+        return report
     except _BackupVolumeError:
         raise
     except Exception as e:
-        if backup_dir is not None and origin is not None:
-            _record_retry_sequence(persist_dir, backup_dir, origin)
+        backup_exists = backup_dir is not None and backup_dir.exists()
+        invalid_backup = "Invalid pre-migration backup" in str(e)
+        if backup_dir is not None and not invalid_backup and (origin is not None or backup_exists):
+            if origin is not None:
+                _record_retry_sequence(persist_dir, backup_dir, origin)
             recovery = (
                 f"Pre-migration backup: {backup_dir}\n"
                 f"To restore it, stop all index users, move {persist_dir} aside, "
@@ -783,6 +819,8 @@ def migrate_index(
         else:
             recovery = "If the index is unreadable, try zotero-mcp repair-db --dry-run with the same configuration."
         raise MigrationError(f"Migration failed for {persist_dir}: {e}\n{recovery}") from e
+    finally:
+        _note_committed_write = previous_note
 
 
 _BACKUP_ORIGIN = ".zotero-mcp-backup-origin.json"

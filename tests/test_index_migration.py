@@ -228,6 +228,8 @@ def test_passages_written_to_the_article_collection_after_a_split_move_over(inde
     _migrate(config, **QUIET)
     stray = _vectors(["BBB#0"])
     _write(_legacy_client(directory), ["BBB#0"], [_passage_meta("BBB", 0, 1)], stray)
+    # The write after the first migration makes the retained backup stale.
+    shutil.rmtree(Path(f"{directory}.pre-migrate"), ignore_errors=True)
 
     report = _migrate(config, **QUIET)
 
@@ -247,6 +249,8 @@ def test_a_stray_passage_does_not_overwrite_a_newer_one(index):
     )
     del legacy
     release_chroma_clients()  # the stray writer is gone before the migration runs again, as in real use
+    # The write after the first migration makes the retained backup stale.
+    shutil.rmtree(Path(f"{directory}.pre-migrate"), ignore_errors=True)
 
     _migrate(config, **QUIET)
 
@@ -356,7 +360,8 @@ def test_hnsw_failure_keeps_pre_migration_backup(index, monkeypatch, capsys, fai
     assert snapshot(backup) == original
     with pytest.raises(MigrationError, match="file is not a database") as caught:
         _migrate(config, **QUIET)
-    assert "To restore it" not in str(caught.value)
+    assert str(backup) in str(caught.value)
+    assert "To restore it" in str(caught.value)
 
 
 def test_failed_backup_copy_leaves_index_unopened(index, monkeypatch):
