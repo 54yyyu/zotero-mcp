@@ -447,18 +447,25 @@ def test_windows_backup_and_sqlite_file_have_owner_only_access(index):
     index_migration._backup_index(live, backup, NAME, QUIET["progress"])
 
     result = subprocess.run(
+        # .NET calls instead of Get-Acl: Windows PowerShell cannot autoload its
+        # security module when a PowerShell 7 PSModulePath is inherited.
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", textwrap.dedent("""
             $ErrorActionPreference = 'Stop'
-            if (!(Get-Acl -LiteralPath '.').AreAccessRulesProtected) { exit 1 }
             $sid = [System.Security.Principal.SecurityIdentifier]
-            foreach ($path in '.', 'chroma.sqlite3') {
-                $acl = Get-Acl -LiteralPath $path
+            $here = [System.IO.Path]::GetFullPath('.')
+            $acls = @(
+                [System.IO.Directory]::GetAccessControl($here),
+                [System.IO.File]::GetAccessControl([System.IO.Path]::Combine($here, 'chroma.sqlite3'))
+            )
+            if (!$acls[0].AreAccessRulesProtected) { exit 1 }
+            foreach ($acl in $acls) {
                 $rules = $acl.GetAccessRules($true, $true, $sid)
                 if ($rules.Count -ne 1) { exit 2 }
                 if ($rules[0].IdentityReference.Value -notin ('S-1-3-4', $acl.GetOwner($sid).Value)) { exit 3 }
             }
         """)],
         cwd=backup, capture_output=True, text=True, timeout=15,
+        env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"},
     )
     assert result.returncode == 0, (result.returncode, result.stderr)
 

@@ -564,8 +564,9 @@ def _rekey_batch(
     try:
         return _rekey_together(client, sources, batch)
     except Exception as e:
-        if "hnsw" in str(e).lower():
-            raise
+        # A broken HNSW segment fails the single-item retries below too, and
+        # those re-raise it. Some readers only fail for the batch (Windows can
+        # report "Nothing found on disk" before the first flush).
         logger.warning(f"Could not re-key {len(batch)} items together ({e}); one at a time instead")
     failed = []
     for item, attachment, ids in batch:
@@ -819,6 +820,11 @@ def migrate_index(
         else:
             recovery = "If the index is unreadable, try zotero-mcp repair-db --dry-run with the same configuration."
         raise MigrationError(f"Migration failed for {persist_dir}: {e}\n{recovery}") from e
+    except BaseException:
+        # Ctrl-C or a stop signal: record the writes made so far so the next
+        # run can reuse this backup.
+        note_committed_write()
+        raise
     finally:
         _note_committed_write = previous_note
 
