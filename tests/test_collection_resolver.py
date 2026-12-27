@@ -206,12 +206,94 @@ class TestCreateMissing:
         assert out == ["ROOT0003"]
         assert zot.created_collections == []
 
-    def test_ambiguous_parent_prefix_errors(self, zot):
-        with pytest.raises(ValueError, match="ambiguous"):
+    def test_parent_that_exists_only_below_root_errors(self, zot):
+        # 'Deep Learning' exists only as 'Machine Learning/Deep Learning' and
+        # '_project/Deep Learning'. Creation reads the path from the root, so
+        # it must not pick one of them, nor add a third top-level one (#961).
+        with pytest.raises(ValueError, match="exists only below the root") as exc:
             _helpers.resolve_collection_specs(
                 zot, ["Deep Learning/subtopic"], create_missing=True,
                 write_zot=zot,
             )
+        assert "'Machine Learning/Deep Learning' (CHLD0001)" in str(exc.value)
+        assert "'_project/Deep Learning' (CHLD0003)" in str(exc.value)
+        assert zot.created_collections == []
+
+    def test_ambiguous_root_parent_errors(self, zot):
+        zot._collections.append(_coll("ROOT0005", "_Project"))
+        with pytest.raises(ValueError, match="ambiguous"):
+            _helpers.resolve_collection_specs(
+                zot, ["_project/new"], create_missing=True, write_zot=zot,
+            )
+        assert zot.created_collections == []
+
+
+# ---------------------------------------------------------------------------
+# create_missing is stricter than lookup (#961)
+# ---------------------------------------------------------------------------
+
+class TestCreateMissingStrict:
+    def test_key_shaped_spec_is_not_created(self, zot):
+        with pytest.raises(ValueError, match="looks like a collection key"):
+            _helpers.resolve_collection_specs(
+                zot, ["AWXNCYFH"], create_missing=True, write_zot=zot,
+            )
+        assert zot.created_collections == []
+
+    def test_trashed_key_is_not_created(self, zot):
+        zot._trashed = [_coll("DEAD0001", "Old Stuff")]
+        with pytest.raises(ValueError, match="Trash"):
+            _helpers.resolve_collection_specs(
+                zot, ["DEAD0001"], create_missing=True, write_zot=zot,
+            )
+        assert zot.created_collections == []
+
+    def test_key_shaped_name_of_live_collection_still_resolves(self, zot):
+        zot._collections.append(_coll("ROOT0004", "ARCHIVES"))
+        out = _helpers.resolve_collection_specs(
+            zot, ["ARCHIVES"], create_missing=True, write_zot=zot,
+        )
+        assert out == ["ROOT0004"]
+        assert zot.created_collections == []
+
+    def test_lowercase_key_like_name_is_created(self, zot):
+        # Keys are uppercase; a lowercase 8-character name is just a name.
+        out = _helpers.resolve_collection_specs(
+            zot, ["awxncyfh"], create_missing=True, write_zot=zot,
+        )
+        assert out == ["NEW00001"]
+
+    def test_parent_is_not_matched_below_root(self, zot):
+        # '_project' exists at the root and 'Archive/_project/foo' deeper.
+        # The issue's example: 'bar' must go under a new top-level
+        # '_project/foo', not under 'Archive/_project/foo'.
+        zot._collections += [
+            _coll("ROOT0006", "Archive"),
+            _coll("CHLD0006", "_project", parent="ROOT0006"),
+            _coll("CHLD0007", "foo", parent="CHLD0006"),
+        ]
+        out = _helpers.resolve_collection_specs(
+            zot, ["_project/foo/bar"], create_missing=True, write_zot=zot,
+        )
+        assert zot.created_collections == [
+            {"name": "foo", "parentCollection": "ROOT0002"},
+            {"name": "bar", "parentCollection": "NEW00001"},
+        ]
+        assert out == ["NEW00002"]
+
+    def test_full_root_path_prefix_anchors_chain(self, zot):
+        out = _helpers.resolve_collection_specs(
+            zot, ["machine learning/DEEP LEARNING/new topic"],
+            create_missing=True, write_zot=zot,
+        )
+        assert zot.created_collections == [
+            {"name": "new topic", "parentCollection": "CHLD0001"},
+        ]
+        assert out == ["NEW00001"]
+
+    def test_lookup_is_unchanged(self, zot):
+        # Without create_missing, a nested name still resolves anywhere.
+        assert _helpers.resolve_collection_specs(zot, ["Optimisation"]) == ["CHLD0002"]
 
     def test_create_missing_without_write_client_errors(self, zot):
         with pytest.raises(ValueError, match="writable"):

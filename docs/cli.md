@@ -128,6 +128,8 @@ zotero-cli add doi 10.1038/s41586-021-03819-2 -c "Reading List"   # run it twice
 zotero-cli add doi 10.1038/s41586-021-03819-2 --if-exists skip       # never touch existing
 zotero-cli add doi 10.1038/s41586-021-03819-2 --if-exists duplicate  # old behavior
 zotero-cli add doi 10.1038/s41586-021-03819-2 -c "New Topic" --create-collections
+# --create-collections reads a new path from the library root ("a/b" means the
+# top-level "a"), and never creates a collection named like an 8-character key
 # -c/--collection is repeatable and never comma-split (names with commas work);
 # --collections remains the comma-separated form
 

@@ -2010,7 +2010,8 @@ def build_parser(*, argv: list[str] | None = None) -> argparse.ArgumentParser:
         p.add_argument("--create-collections", dest="create_collections",
                        action="store_true",
                        help="Create collections that don't exist yet "
-                            "(including parent/child paths)")
+                            "(including parent/child paths, read from the "
+                            "library root; a key-shaped name is never created)")
 
     adoi = add_sub.add_parser("doi", help="Add item by DOI")
     adoi.add_argument("doi")
