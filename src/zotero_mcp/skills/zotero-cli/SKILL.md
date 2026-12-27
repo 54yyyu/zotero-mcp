@@ -68,6 +68,16 @@ zotero-cli --json search "diffusion models" --limit 5 --detail keys_only \
 | `citekey` | a BibTeX citation key | `search --mode citekey smith2020` |
 | `notes` | text inside your notes, not item fields | `search --mode notes "research question"` |
 
+Look up a stored identifier in the active library.
+
+```bash
+zotero-cli --json search --mode advanced --conditions '[{"field":"DOI","operation":"is","value":"10.1234/refa"}]'
+```
+
+For a book, use `ISBN` and its stored value. Keep ISBN hyphens and any stored
+DOI URL prefix. On SQLite, keyword search (`--qmode everything`) can match
+abstracts or notes and skips these fields. A miss does not rule out an item.
+
 `semantic` needs the search index built (`zotero-cli db status` to check,
 `zotero-cli db update` to build). If it is empty, fall back to `items` and
 say why rather than reporting no results.

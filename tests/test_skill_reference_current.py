@@ -8,7 +8,9 @@ fails when the checked-in copy no longer matches -- which is the moment
 someone adds a CLI flag and forgets to regenerate.
 """
 
+import json
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -106,6 +108,36 @@ class TestSkillAccuracy:
         shown -= {"config"}  # top-level, always present
         unknown = sorted(s for s in shown if s not in commands and s != "config")
         assert not unknown, f"SKILL.md shows commands that do not exist: {unknown}"
+
+    def test_skill_shows_stored_identifier_lookup(self) -> None:
+        from zotero_mcp.cli_standalone import build_parser
+
+        body = SKILL_MD.read_text(encoding="utf-8")
+        section = body.partition("\n## Choosing a search mode\n")[2].split("\n## ", 1)[0]
+        command = next(
+            (
+                line.strip()
+                for block in re.findall(r"```bash\n(.*?)```", section, re.DOTALL)
+                for line in block.splitlines()
+                if re.match(r"^\s*zotero-cli\s+.*(?<!\S)--conditions(?:\s|=)", line)
+            ),
+            None,
+        )
+        assert command is not None, "Choosing a search mode must show a stored identifier lookup"
+
+        argv = shlex.split(command)[1:]
+        args = build_parser(argv=argv).parse_args(argv)
+        assert args.command == "search"
+        assert args.mode == "advanced"
+        assert args.json_out is True
+        assert args.all_libraries is False
+
+        conditions = json.loads(args.conditions)
+        assert len(conditions) == 1
+        assert conditions[0]["field"] == "DOI"
+        assert conditions[0]["operation"] == "is"
+        assert conditions[0]["value"]
+        assert re.search(r"\bISBN\b", section), "Explain how to substitute the ISBN field"
 
 
 def test_generator_is_executable_and_idempotent(tmp_path):
