@@ -56,6 +56,10 @@ class MigrationError(Exception):
     """The index cannot be migrated; the message says why and what to do."""
 
 
+class _BackupVolumeError(MigrationError):
+    """The backup destination cannot enforce private permissions."""
+
+
 @dataclass
 class MigrationReport:
     """What a migration (or a dry run) found and did."""
@@ -748,16 +752,29 @@ def migrate_index(
         configured_dir = section.get("persist_directory")
     persist_dir = resolve_chroma_dir(configured_dir)
     backup_dir = None
+    origin: dict[str, Any] | None = None
+
+    def prepare_backup() -> None:
+        nonlocal origin
+        if backup_dir is None:
+            raise MigrationError("Cannot back up a filesystem root. Make a separate backup and rerun with --no-backup.")
+        origin = _backup_index(persist_dir, backup_dir, collection_name, progress)
+
     try:
-        if backup and not dry_run and persist_dir.name:
-            backup_dir = persist_dir.with_name(f"{persist_dir.name}.pre-migrate")
+        if backup and not dry_run:
+            persist_dir = persist_dir.resolve()
+            if persist_dir.name:
+                backup_dir = persist_dir.with_name(f"{persist_dir.name}.pre-migrate")
         return _migrate_index(
             config_path, persist_dir, collection_name,
-            dry_run=dry_run, backup_dir=backup_dir, backup=backup,
+            dry_run=dry_run, prepare_backup=prepare_backup if backup and not dry_run else None,
             progress=progress, sources=sources, parents_of=parents_of,
         )
+    except _BackupVolumeError:
+        raise
     except Exception as e:
-        if backup_dir is not None and _is_migration_backup(persist_dir, backup_dir, collection_name):
+        if backup_dir is not None and origin is not None:
+            _record_retry_sequence(persist_dir, backup_dir, origin)
             recovery = (
                 f"Pre-migration backup: {backup_dir}\n"
                 f"To restore it, stop all index users, move {persist_dir} aside, "
@@ -788,30 +805,65 @@ def _collection_ids(db: Path, collection_name: str) -> set[str]:
         }
 
 
-def _is_migration_backup(persist_dir: Path, path: Path, collection_name: str) -> bool:
-    """Check that the published copy belongs to this index, including after a split."""
+def _write_sequence(db: Path) -> int:
+    """Latest Chroma record write. Compaction keeps the last entry in the queue."""
+    with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=5)) as con:
+        return con.execute("SELECT coalesce(max(seq_id), 0) FROM embeddings_queue").fetchone()[0]
+
+
+def _record_retry_sequence(persist_dir: Path, backup_dir: Path, origin: dict[str, Any]) -> None:
+    """Permit retrying this attempt's writes while detecting later index updates."""
+    from .utils import write_json_atomic
+
+    try:
+        sequence = _write_sequence(persist_dir / "chroma.sqlite3")
+        if sequence != origin["write_sequence"]:
+            write_json_atomic(backup_dir / _BACKUP_ORIGIN, {**origin, "write_sequence": sequence})
+    except (OSError, sqlite3.Error):
+        logger.debug("Could not record the failed migration's write sequence", exc_info=True)
+
+
+def _matching_backup(persist_dir: Path, path: Path, collection_name: str) -> dict[str, Any] | None:
+    """Return the backup origin when the index matches the last migration attempt."""
     copied_db = path / "chroma.sqlite3"
     manifest = path / _BACKUP_ORIGIN
     live_db = persist_dir / copied_db.name
     try:
         if path.is_symlink() or copied_db.is_symlink() or not copied_db.is_file():
-            return False
+            return None
         if manifest.is_symlink() or not manifest.is_file():
-            return False
+            return None
         origin = json.loads(manifest.read_text(encoding="utf-8"))
         if origin["file_id"] != _file_id(live_db) or origin["collection_name"] != collection_name:
-            return False
-        original_ids = set(origin["collection_ids"])
-        if not original_ids:
-            return False
-        try:
-            # A readable replacement can also have been copied over the same file.
-            return bool(original_ids & _collection_ids(live_db, collection_name))
-        except sqlite3.DatabaseError as e:
-            # The same file may have become unreadable during the migration.
-            return str(e) in {"file is not a database", "database disk image is malformed"}
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
+            return None
+        if not set(origin["collection_ids"]) & _collection_ids(live_db, collection_name):
+            return None
+        if origin["write_sequence"] == _write_sequence(live_db):
+            return origin
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        pass
+    return None
+
+
+def _windows_volume_supports_acls(path: Path) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_volume_path = kernel.GetVolumePathNameW
+    get_volume_path.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    get_volume_info = kernel.GetVolumeInformationW
+    get_volume_info.argtypes = (
+        wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR, wintypes.DWORD,
+    )
+    volume = ctypes.create_unicode_buffer(32768)
+    flags = wintypes.DWORD()
+    if not get_volume_path(str(path), volume, len(volume)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not get_volume_info(volume, None, 0, None, None, ctypes.byref(flags), None, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return bool(flags.value & 0x00000008)  # FILE_PERSISTENT_ACLS
 
 
 def _restrict_windows_backup(path: Path) -> None:
@@ -841,12 +893,20 @@ def _restrict_windows_backup(path: Path) -> None:
 
 def _backup_index(
     persist_dir: Path, backup_dir: Path, collection_name: str, progress: Callable[[str], None]
-) -> None:
-    if _is_migration_backup(persist_dir, backup_dir, collection_name):
+) -> dict[str, Any]:
+    origin = _matching_backup(persist_dir, backup_dir, collection_name)
+    if origin is not None:
         progress(f"Using existing pre-migration backup at {backup_dir}")
-        return
+        return origin
     if backup_dir.exists() or backup_dir.is_symlink():
         raise MigrationError(f"Invalid pre-migration backup at {backup_dir}. Move it aside before retrying.")
+
+    if os.name == "nt" and not _windows_volume_supports_acls(backup_dir.parent):
+        raise _BackupVolumeError(
+            f"The backup volume for {backup_dir} does not support Windows access control lists. "
+            f"Stop all index users, copy the entire index directory {persist_dir} to an owner-only "
+            "location on another volume that supports ACLs (such as NTFS), then rerun with --no-backup."
+        )
 
     progress(f"Backing up the index to {backup_dir} ...")
     db = persist_dir / "chroma.sqlite3"
@@ -854,6 +914,7 @@ def _backup_index(
         "file_id": _file_id(db),
         "collection_name": collection_name,
         "collection_ids": sorted(_collection_ids(db, collection_name)),
+        "write_sequence": _write_sequence(db),
     }
     with tempfile.TemporaryDirectory(prefix=f".{backup_dir.name}-", dir=backup_dir.parent) as temporary:
         staging = Path(temporary) / backup_dir.name
@@ -870,6 +931,7 @@ def _backup_index(
         (staging / _BACKUP_ORIGIN).write_text(json.dumps(origin), encoding="utf-8")
         staging.rename(backup_dir)
     progress(f"Pre-migration backup saved at {backup_dir}")
+    return origin
 
 
 def _migrate_index(
@@ -878,8 +940,7 @@ def _migrate_index(
     collection_name: str,
     *,
     dry_run: bool,
-    backup_dir: Path | None,
-    backup: bool,
+    prepare_backup: Callable[[], None] | None,
     progress: Callable[[str], None],
     sources: LocalSources | None,
     parents_of: Callable[[list[str]], dict[str, str | None]] | None,
@@ -930,10 +991,8 @@ def _migrate_index(
     if not report.needed and not report.parent_hints_missing:
         return report
 
-    if backup:
-        if backup_dir is None:
-            raise MigrationError("Cannot back up a filesystem root. Make a separate backup and rerun with --no-backup.")
-        _backup_index(persist_dir, backup_dir, collection_name, progress)
+    if prepare_backup is not None:
+        prepare_backup()
     client = create_chroma_client(config_path, persist_directory=str(persist_dir))
     if report.needed:
         _split(client, report, layout, unmigrated, stray_articles, stray_passages, progress)

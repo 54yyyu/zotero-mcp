@@ -12,6 +12,7 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 
 import pytest
 
@@ -341,13 +342,21 @@ def test_hnsw_failure_keeps_pre_migration_backup(index, monkeypatch, capsys, fai
 
     if os.name == "posix":
         assert backup.stat().st_mode & 0o077 == 0
-    release_chroma_clients()
-    (live / "chroma.sqlite3").write_bytes(b"unreadable SQLite")
+
+    def corrupt_on_open(*args, **kwargs):
+        db = live / "chroma.sqlite3"
+        db.write_bytes(b"unreadable SQLite")
+        index_migration._write_sequence(db)
+
+    monkeypatch.setattr(chroma_client, "create_chroma_client", corrupt_on_open)
     with pytest.raises(MigrationError, match="file is not a database") as caught:
         _migrate(config, **QUIET)
     assert isinstance(caught.value.__cause__, sqlite3.DatabaseError)
     assert str(backup) in str(caught.value)
     assert snapshot(backup) == original
+    with pytest.raises(MigrationError, match="file is not a database") as caught:
+        _migrate(config, **QUIET)
+    assert "To restore it" not in str(caught.value)
 
 
 def test_failed_backup_copy_leaves_index_unopened(index, monkeypatch):
@@ -373,6 +382,55 @@ def test_failed_backup_copy_leaves_index_unopened(index, monkeypatch):
     assert isinstance(caught.value.__cause__, OSError)
     assert "repair-db --dry-run" in str(caught.value)
     assert not list(parent.glob("*pre-migrate*"))
+
+
+def test_backup_is_a_sibling_of_the_resolved_index(index, monkeypatch):
+    directory, config = index
+    _seed_chunked(directory)
+    live = Path(directory)
+    (live / "sub").mkdir()
+    settings = json.loads(Path(config).read_text())
+    settings["semantic_search"]["persist_directory"] = str(live / "sub" / "..")
+    Path(config).write_text(json.dumps(settings))
+    temporary_directory = index_migration.tempfile.TemporaryDirectory
+
+    def sibling_staging(*, prefix, dir):
+        assert dir.resolve() == live.parent.resolve()
+        return temporary_directory(prefix=prefix, dir=dir)
+
+    monkeypatch.setattr(index_migration.tempfile, "TemporaryDirectory", sibling_staging)
+    assert _migrate(config, **QUIET).renamed
+    backup = live.with_name(f"{live.name}.pre-migrate")
+    assert (backup / "chroma.sqlite3").is_file()
+    assert not list(live.glob("*pre-migrate*"))
+
+
+def test_windows_backup_requires_a_volume_with_acls(index, monkeypatch):
+    directory, config = index
+    _seed_chunked(directory)
+    live = Path(directory)
+
+    def unsupported_volume(path):
+        assert path == live.parent.resolve()
+        return False
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("ChromaDB was opened after the backup volume was rejected")
+
+    monkeypatch.setattr(index_migration, "os", SimpleNamespace(name="nt", path=os.path))
+    monkeypatch.setattr(index_migration, "_windows_volume_supports_acls", unsupported_volume)
+    with monkeypatch.context() as patch:
+        patch.setattr(chroma_client, "create_chroma_client", unexpected_open)
+        with pytest.raises(MigrationError, match="does not support Windows access control lists") as caught:
+            _migrate(config, **QUIET)
+
+    message = str(caught.value)
+    assert str(live.resolve()) in message
+    assert "owner-only location on another volume" in message
+    assert "--no-backup" in message
+    assert "repair-db" not in message
+    assert not list(live.parent.glob("*pre-migrate*"))
+    assert _migrate(config, backup=False, **QUIET).renamed
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows ACL inheritance")
@@ -423,16 +481,26 @@ def test_invalid_backup_is_left_in_place(index, monkeypatch, has_sqlite):
     assert "To restore it" not in str(caught.value)
 
 
-def test_backup_of_replaced_index_is_not_reused(index, monkeypatch):
+@pytest.mark.parametrize("change", ["replace", "add", "update"])
+def test_backup_of_changed_index_is_not_reused(index, monkeypatch, change):
     directory, config = index
     live = Path(directory)
-    replacement = live.parent / "replacement"
+    db = live / "chroma.sqlite3"
     _seed_chunked(directory)
-    _seed_chunked(str(replacement), items=("NEW",))
     backup = live.with_name(f"{live.name}.pre-migrate")
     index_migration._backup_index(live, backup, NAME, QUIET["progress"])
-    # Overwriting in place leaves the file identity unchanged.
-    shutil.copyfile(replacement / "chroma.sqlite3", live / "chroma.sqlite3")
+    file_id = index_migration._file_id(db)
+    collection_ids = index_migration._collection_ids(db, NAME)
+    if change == "replace":
+        replacement = live.parent / "replacement"
+        _seed_chunked(str(replacement), items=("NEW",))
+        shutil.copyfile(replacement / db.name, db)
+    else:
+        key = "NEW" if change == "add" else "AAA"
+        ids = [f"{key}#0"]
+        _write(_legacy_client(directory), ids, [_passage_meta(key, 0, 2) | {"changed": True}], _vectors(ids))
+        assert index_migration._collection_ids(db, NAME) == collection_ids
+    assert index_migration._file_id(db) == file_id
 
     def unexpected_open(*args, **kwargs):
         pytest.fail("ChromaDB was opened with a stale backup")
@@ -454,7 +522,7 @@ def test_drive_root_does_not_need_sibling_backup(monkeypatch, options):
 
     def migrate(_config, persist_dir, _collection, **kwargs):
         assert persist_dir == root
-        assert kwargs["backup_dir"] is None
+        assert kwargs["prepare_backup"] is None
         return report
 
     monkeypatch.setattr(index_migration, "_migrate_index", migrate)
