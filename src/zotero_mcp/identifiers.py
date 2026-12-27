@@ -109,6 +109,13 @@ def doi_match_key(raw):
     return doi.lower() if doi else None
 
 
+#: The label in front of an ISBN: "isbn:", "ISBN ", and the length-tagged
+#: "ISBN-13:" / "ISBN-10" forms printed on a copyright page. The length tag
+#: only counts when a separator follows it, so the "10" of "ISBN-1056..."
+#: stays part of the number.
+_ISBN_LABEL_RE = re.compile(r"^isbn(?:-?1[03](?=[:\s]))?[:\s-]*", flags=re.IGNORECASE)
+
+
 def normalize_isbn(raw):
     """Normalize an ISBN string and validate the checksum.
 
@@ -119,11 +126,7 @@ def normalize_isbn(raw):
     """
     if not raw:
         return None
-    s = str(raw).strip()
-    if s.lower().startswith("isbn:"):
-        s = s[5:].strip()
-    if s.lower().startswith("isbn-") or s.lower().startswith("isbn "):
-        s = s[5:].strip()
+    s = _ISBN_LABEL_RE.sub("", str(raw).strip(), count=1)
     if s.lower().startswith("http://") or s.lower().startswith("https://"):
         m = re.search(r"/(97[89][\- ]?\d[\- ]?\d{3}[\- ]?\d{5}[\- ]?\d|\d{9}[\dX])",
                       s, flags=re.IGNORECASE)
