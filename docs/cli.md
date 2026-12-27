@@ -35,6 +35,7 @@ Run it in your project. It detects which agent harnesses are set up there and in
 |---|---|---|
 | Claude Code (project) | `.claude/` | `.claude/skills/zotero-cli/` |
 | Claude Code (user) | `~/.claude/` | `~/.claude/skills/zotero-cli/` |
+| [Rovo CLI](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta) (user) | `~/.rovo/` | `~/.rovo/skills/zotero-cli/` |
 | Cursor | `.cursor/` | `.cursor/rules/zotero-cli.mdc` |
 | Windsurf | `.windsurf/` | `.windsurf/rules/zotero-cli.md` |
 | Codex, Amp, OpenCode, Jules … | `AGENTS.md` | a pointer block in `AGENTS.md` |
@@ -43,6 +44,7 @@ Run it in your project. It detects which agent harnesses are set up there and in
 ```bash
 zotero-mcp install-skill --list-targets      # what is detected here
 zotero-mcp install-skill --target cursor     # install one explicitly
+zotero-mcp install-skill --target rovo-user  # install for Rovo CLI across projects
 zotero-mcp install-skill --force             # overwrite an existing copy
 ```
 

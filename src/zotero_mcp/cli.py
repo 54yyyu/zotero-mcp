@@ -1256,11 +1256,11 @@ def _build_parser() -> argparse.ArgumentParser:
     skill_parser = subparsers.add_parser(
         "install-skill",
         help="Install the zotero-cli agent skill into whatever agent harness "
-             "is set up here (Claude Code, Cursor, Windsurf, AGENTS.md, Gemini)")
+             "is set up here (Claude Code, Rovo CLI, Cursor, Windsurf, AGENTS.md, Gemini)")
     skill_parser.add_argument(
         "--target", action="append", metavar="NAME",
         help="Install into this harness instead of auto-detecting. Repeatable. "
-             "One of: claude, claude-user, cursor, windsurf, agents, gemini")
+             "One of: claude, claude-user, rovo-user, cursor, windsurf, agents, gemini")
     skill_parser.add_argument(
         "--root", help="Directory to treat as the project root (default: cwd)")
     skill_parser.add_argument(
