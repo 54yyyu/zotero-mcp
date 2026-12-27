@@ -188,6 +188,35 @@ class TestClaude:
         assert edited.read_text(encoding="utf-8") != "my own version"
 
 
+class TestRovo:
+    def test_detects_only_the_personal_cli_directory(self, project, fake_home):
+        (project / ".rovo").mkdir()
+        (fake_home / ".rovodev").mkdir()
+        assert detect_targets(project) == []
+
+        (fake_home / ".rovo").mkdir()
+        (result,) = install_skill(root=project)
+        assert (result.target, result.status) == ("rovo-user", "installed")
+        dst = fake_home / ".rovo" / "skills" / SKILL_NAME
+        for name in ("SKILL.md", "reference.md"):
+            assert (dst / name).read_bytes() == (packaged_skill_dir() / name).read_bytes()
+        assert not (project / ".rovo" / "skills").exists()
+        assert not (fake_home / ".rovodev" / "skills").exists()
+
+    def test_explicit_install_preserves_edits_until_forced(self, project, fake_home):
+        def install(force=False):
+            return install_skill(["rovo-user"], root=project, force=force)[0]
+
+        assert install().status == "installed"
+        assert install().status == "current"
+        guide = fake_home / ".rovo" / "skills" / SKILL_NAME / "SKILL.md"
+        guide.write_text("personal changes", encoding="utf-8")
+        assert install().status == "skipped"
+        assert guide.read_text(encoding="utf-8") == "personal changes"
+        assert install(force=True).status == "installed"
+        assert guide.read_bytes() == (packaged_skill_dir() / "SKILL.md").read_bytes()
+
+
 class TestRuleFileHarnesses:
     @pytest.mark.parametrize("target,path,marker", [
         ("cursor", ".cursor/rules/zotero-cli.mdc", "alwaysApply: false"),
@@ -371,6 +400,7 @@ class TestCliWiring:
         assert result.returncode == 0, result.stderr
         for flag in ("--target", "--list-targets", "--force", "--root"):
             assert flag in result.stdout
+        assert "rovo-user" in result.stdout
 
     def test_list_targets_names_every_harness(self, project, fake_home):
         result = self._run("--list-targets", "--root", str(project), home=fake_home)

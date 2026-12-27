@@ -1,7 +1,7 @@
 """Install the packaged ``zotero-cli`` agent skill into whatever harness is here.
 
 The skill ships inside the wheel, but an agent only reads its own conventions,
-and those differ: Claude Code reads ``SKILL.md`` files under a ``skills``
+and those differ: Claude Code and Rovo CLI read ``SKILL.md`` files under a ``skills``
 directory, Cursor and Windsurf read rule files with their own frontmatter, and
 a growing set of tools (Codex, Amp, OpenCode, Jules, Gemini) read a single
 project-level instructions file. One skill, several destinations.
@@ -142,7 +142,7 @@ def _skill_body(*, reference_path: Path, root: Path) -> str:
     """The SKILL.md body, with its pointer to the command reference resolved.
 
     The packaged body says "reference.md in this skill directory", which is
-    true where the whole directory is copied intact (Claude) and false
+    true where the whole directory is copied intact (Claude and Rovo) and false
     everywhere else. An agent told to read a file that is not there does not
     fall back gracefully; it reports the library as broken.
     """
@@ -220,14 +220,12 @@ def _upsert_block(path: Path, block: str, force: bool) -> TargetResult | None:
 # Targets
 # ---------------------------------------------------------------------------
 
-def _install_claude(root: Path, force: bool, *, user_scope: bool) -> TargetResult:
-    base = (Path.home() / ".claude") if user_scope else (root / ".claude")
+def _install_skill_dir(base: Path, force: bool, *, target: str) -> TargetResult:
     dst = base / "skills" / SKILL_NAME
     problem = _copy_skill_dir(dst, force)
-    name = "claude-user" if user_scope else "claude"
     if problem:
-        return TargetResult(name, problem.status, problem.detail, problem.paths)
-    return TargetResult(name, "installed", f"skill directory at {dst}",
+        return TargetResult(target, problem.status, problem.detail, problem.paths)
+    return TargetResult(target, "installed", f"skill directory at {dst}",
                         [dst / "SKILL.md", dst / "reference.md"])
 
 
@@ -300,12 +298,19 @@ TARGETS: dict[str, dict] = {
     "claude": {
         "label": "Claude Code (project)",
         "detect": lambda root: (root / ".claude").is_dir(),
-        "install": lambda root, force: _install_claude(root, force, user_scope=False),
+        "install": lambda root, force: _install_skill_dir(root / ".claude", force, target="claude"),
     },
     "claude-user": {
         "label": "Claude Code (user, ~/.claude)",
         "detect": lambda root: (Path.home() / ".claude").is_dir(),
-        "install": lambda root, force: _install_claude(root, force, user_scope=True),
+        "install": lambda root, force: _install_skill_dir(
+            Path.home() / ".claude", force, target="claude-user"),
+    },
+    "rovo-user": {
+        "label": "Rovo CLI (user, ~/.rovo)",
+        "detect": lambda root: (Path.home() / ".rovo").is_dir(),
+        "install": lambda root, force: _install_skill_dir(
+            Path.home() / ".rovo", force, target="rovo-user"),
     },
     "cursor": {
         "label": "Cursor",
@@ -405,7 +410,7 @@ def format_results(results: list[TargetResult], root: Path | None = None) -> str
         return (
             "No agent harness detected in this directory.\n\n"
             "install-skill looks for .claude/, .cursor/, .windsurf/, AGENTS.md, "
-            "GEMINI.md, or ~/.claude/.\n"
+            "GEMINI.md, ~/.claude/, or ~/.rovo/.\n"
             f"Name one explicitly to install anyway: "
             f"zotero-mcp install-skill --target <{'|'.join(TARGETS)}>\n"
             f"(known targets: {detected})"
