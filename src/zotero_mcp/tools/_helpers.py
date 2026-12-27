@@ -1250,6 +1250,11 @@ def resolve_collection_specs(
     ``create_missing`` is True, in which case the collection (including any
     missing intermediate path segments) is created via ``write_zot``.
 
+    Creation is stricter than lookup (#961): a key-shaped spec that is not a
+    live key is never created as a collection of that name (it is almost
+    always a stale or mistyped key), and a created path is anchored at the
+    library root — see :func:`_create_collection_path`.
+
     Returns resolved keys in input order, deduplicated.
     """
     cleaned = [str(s).strip() for s in (specs or []) if str(s).strip()]
@@ -1289,6 +1294,13 @@ def resolve_collection_specs(
             continue
 
         if create_missing:
+            if _COLLECTION_KEY_RE.match(spec):
+                raise ValueError(
+                    _collection_not_found_message(zot, spec, paths)
+                    + f" '{spec}' looks like a collection key, so no "
+                    "collection of that name was created. Check the key, "
+                    "or create the collection explicitly."
+                )
             if write_zot is None:
                 raise ValueError(
                     f"Collection '{spec}' not found and no writable client "
@@ -1308,10 +1320,19 @@ def resolve_collection_specs(
 def _create_collection_path(write_zot, paths, spec, ctx=None) -> str:
     """Create the collections needed to satisfy *spec*; return the leaf key.
 
-    The longest prefix of the path that already resolves (unique trailing-
-    segment match) anchors the chain; remaining segments are created beneath
-    it, or at the library root when nothing resolves. Mutates *paths* with
-    the created entries so later specs in the same call see them.
+    The path is read from the library root (#961): the longest prefix that
+    exists as a full path from the root (case-insensitive) anchors the chain,
+    and the remaining segments are created beneath it, or at the root when no
+    prefix exists there. A prefix is never matched below the root, so
+    '_project/foo/bar' cannot hang 'bar' under some 'archive/_project/foo'.
+
+    When nothing in the path exists at the root but its first segment names a
+    collection deeper in the tree, this raises instead of creating a second,
+    top-level collection of that name: the caller most likely meant the
+    existing one and should give its full path or key.
+
+    Mutates *paths* with the created entries so later specs in the same call
+    see them.
     """
     names = [seg.strip() for seg in spec.split("/") if seg.strip()]
 
@@ -1321,8 +1342,7 @@ def _create_collection_path(write_zot, paths, spec, ctx=None) -> str:
         prefix = [s.lower() for s in names[:i]]
         matches = [
             key for key, segs in paths.items()
-            if len(segs) >= len(prefix)
-            and [s.lower() for s in segs[-len(prefix):]] == prefix
+            if [s.lower() for s in segs] == prefix
         ]
         if len(matches) > 1:
             candidates = "; ".join(f"'{'/'.join(paths[k])}' ({k})" for k in matches)
@@ -1335,6 +1355,22 @@ def _create_collection_path(write_zot, paths, spec, ctx=None) -> str:
             parent_key = matches[0]
             start = i
             break
+
+    if parent_key is None:
+        first = names[0].lower()
+        nested = sorted(
+            (key for key, segs in paths.items()
+             if len(segs) > 1 and segs[-1].lower() == first),
+            key=lambda k: paths[k],
+        )
+        if nested:
+            candidates = "; ".join(f"'{'/'.join(paths[k])}' ({k})" for k in nested)
+            raise ValueError(
+                f"Cannot create '{spec}': collections are created along the "
+                f"path from the library root, and '{names[0]}' exists only "
+                f"below the root: {candidates}. Give the full path from the "
+                "root, or the parent's 8-character key."
+            )
 
     for name in names[start:]:
         payload = {"name": name, "parentCollection": parent_key or False}

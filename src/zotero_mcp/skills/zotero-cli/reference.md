@@ -176,7 +176,7 @@ but not follow a sub-command: `get --json metadata KEY` parses and
  - `-c, --collection` -- Collection key, name, or parent/child path (repeatable; not comma-split, so names with commas work)
  - `--tags` -- Tags (comma-separated, or a JSON array if a name has a comma)
  - `--if-exists` -- one of `file`, `skip`, `duplicate` -- default `file` -- When the item already exists: 'file' (default) reuses it and adds missing collections/tags; 'skip' leaves it untouched; 'duplicate' creates a new item anyway
- - `--create-collections` -- Create collections that don't exist yet (including parent/child paths)
+ - `--create-collections` -- Create collections that don't exist yet (including parent/child paths, read from the library root; a key-shaped name is never created)
  - `--attach-mode` -- one of `auto`, `linked_url`, `import_file`, `none`, `required` -- default auto; none with --attach-file
  - `--attach-file` -- Attach this local PDF instead of fetching one
 
@@ -195,7 +195,7 @@ but not follow a sub-command: `get --json metadata KEY` parses and
  - `-c, --collection` -- Collection key, name, or parent/child path (repeatable; not comma-split, so names with commas work)
  - `--tags` -- Tags (comma-separated, or a JSON array if a name has a comma)
  - `--if-exists` -- one of `file`, `skip`, `duplicate` -- default `file` -- When the item already exists: 'file' (default) reuses it and adds missing collections/tags; 'skip' leaves it untouched; 'duplicate' creates a new item anyway
- - `--create-collections` -- Create collections that don't exist yet (including parent/child paths)
+ - `--create-collections` -- Create collections that don't exist yet (including parent/child paths, read from the library root; a key-shaped name is never created)
  - `--attach-mode` -- one of `auto`, `linked_url`, `import_file`, `none`, `required` -- default `auto`
 
 ### `add file`
@@ -207,7 +207,7 @@ but not follow a sub-command: `get --json metadata KEY` parses and
  - `-c, --collection` -- Collection key, name, or parent/child path (repeatable; not comma-split, so names with commas work)
  - `--tags` -- Tags (comma-separated, or a JSON array if a name has a comma)
  - `--if-exists` -- one of `file`, `skip`, `duplicate` -- default `file` -- When the item already exists: 'file' (default) reuses it and adds missing collections/tags; 'skip' leaves it untouched; 'duplicate' creates a new item anyway
- - `--create-collections` -- Create collections that don't exist yet (including parent/child paths)
+ - `--create-collections` -- Create collections that don't exist yet (including parent/child paths, read from the library root; a key-shaped name is never created)
 
 ### `add isbn`
 
@@ -216,7 +216,7 @@ but not follow a sub-command: `get --json metadata KEY` parses and
  - `-c, --collection` -- Collection key, name, or parent/child path (repeatable; not comma-split, so names with commas work)
  - `--tags` -- Tags (comma-separated, or a JSON array if a name has a comma)
  - `--if-exists` -- one of `file`, `skip`, `duplicate` -- default `file` -- When the item already exists: 'file' (default) reuses it and adds missing collections/tags; 'skip' leaves it untouched; 'duplicate' creates a new item anyway
- - `--create-collections` -- Create collections that don't exist yet (including parent/child paths)
+ - `--create-collections` -- Create collections that don't exist yet (including parent/child paths, read from the library root; a key-shaped name is never created)
 
 ### `add pmid`
 
@@ -225,7 +225,7 @@ but not follow a sub-command: `get --json metadata KEY` parses and
  - `-c, --collection` -- Collection key, name, or parent/child path (repeatable; not comma-split, so names with commas work)
  - `--tags` -- Tags (comma-separated, or a JSON array if a name has a comma)
  - `--if-exists` -- one of `file`, `skip`, `duplicate` -- default `file` -- When the item already exists: 'file' (default) reuses it and adds missing collections/tags; 'skip' leaves it untouched; 'duplicate' creates a new item anyway
- - `--create-collections` -- Create collections that don't exist yet (including parent/child paths)
+ - `--create-collections` -- Create collections that don't exist yet (including parent/child paths, read from the library root; a key-shaped name is never created)
  - `--attach-mode` -- one of `auto`, `linked_url`, `import_file`, `none`, `required` -- default `auto`
 
 ### `add bibtex`
@@ -236,7 +236,7 @@ but not follow a sub-command: `get --json metadata KEY` parses and
  - `-c, --collection` -- Collection key, name, or parent/child path (repeatable; not comma-split, so names with commas work)
  - `--tags` -- Tags (comma-separated, or a JSON array if a name has a comma)
  - `--if-exists` -- one of `file`, `skip`, `duplicate` -- default `file` -- When the item already exists: 'file' (default) reuses it and adds missing collections/tags; 'skip' leaves it untouched; 'duplicate' creates a new item anyway
- - `--create-collections` -- Create collections that don't exist yet (including parent/child paths)
+ - `--create-collections` -- Create collections that don't exist yet (including parent/child paths, read from the library root; a key-shaped name is never created)
  - `--attach-mode` -- one of `auto`, `linked_url`, `import_file`, `none`, `required` -- default `auto`
 
 ### `add csl-json`
@@ -247,7 +247,7 @@ but not follow a sub-command: `get --json metadata KEY` parses and
  - `-c, --collection` -- Collection key, name, or parent/child path (repeatable; not comma-split, so names with commas work)
  - `--tags` -- Tags (comma-separated, or a JSON array if a name has a comma)
  - `--if-exists` -- one of `file`, `skip`, `duplicate` -- default `file` -- When the item already exists: 'file' (default) reuses it and adds missing collections/tags; 'skip' leaves it untouched; 'duplicate' creates a new item anyway
- - `--create-collections` -- Create collections that don't exist yet (including parent/child paths)
+ - `--create-collections` -- Create collections that don't exist yet (including parent/child paths, read from the library root; a key-shaped name is never created)
  - `--attach-mode` -- one of `auto`, `linked_url`, `import_file`, `none`, `required` -- default `auto`
 
 ## `collections (alias: coll)`
