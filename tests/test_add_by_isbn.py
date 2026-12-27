@@ -50,6 +50,26 @@ class TestNormalizeIsbn:
         assert _normalize_isbn("ISBN: 978-0-13-595705-9") == "9780135957059"
         assert _normalize_isbn("isbn:9780135957059") == "9780135957059"
 
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            # The labels printed on a book's copyright page and on most
+            # catalogue records.
+            "ISBN-13: 978-0-13-595705-9",
+            "ISBN-13 978-0-13-595705-9",
+            "ISBN13: 9780135957059",
+            "isbn-13:9780135957059",
+            "ISBN-10: 0-13-595705-2",
+        ],
+    )
+    def test_isbn_13_and_isbn_10_labels_stripped(self, raw):
+        assert _normalize_isbn(raw) == "9780135957059"
+
+    def test_hyphen_after_isbn_label_is_not_a_length_label(self):
+        # "ISBN-" followed straight by an ISBN that happens to start with
+        # 10 or 13 must keep those digits.
+        assert _normalize_isbn("ISBN-1-56619-909-3") == "9781566199094"
+
     def test_empty_and_none(self):
         assert _normalize_isbn("") is None
         assert _normalize_isbn(None) is None
