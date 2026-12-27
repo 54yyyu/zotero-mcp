@@ -476,9 +476,8 @@ def _print_migration_report(report) -> None:
             )
             if report.skipped_items:
                 print(
-                    f"- Items skipped because Zotero could not be asked about them (Zotero unreachable): "
-                    f"{report.skipped_items} ({report.skipped_passages} passages left as they are; "
-                    "start Zotero and run this again)"
+                    f"- Items whose source attachment could not be identified: "
+                    f"{report.skipped_items} ({report.skipped_passages} passages left as they are)"
                 )
             if report.failed_items:
                 print(
@@ -1229,6 +1228,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     migrate_index_parser.add_argument("--dry-run", action="store_true",
                                       help="Report what would change; change nothing")
+    migrate_index_parser.add_argument("--no-backup", action="store_true",
+                                      help="Skip the pre-migration backup if you already have a copy")
     migrate_index_parser.add_argument("--config-path",
                                       help="Path to semantic search configuration file")
 
@@ -1613,6 +1614,7 @@ def main():
                 report = migrate_index(
                     str(config_path),
                     dry_run=args.dry_run,
+                    backup=not args.no_backup,
                     # Without a local database the attachments' parents come from the web API.
                     parents_of=None if is_local_mode() else (
                         lambda keys: create_semantic_search(str(config_path))._attachment_parents(keys)

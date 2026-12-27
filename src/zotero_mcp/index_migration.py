@@ -13,7 +13,7 @@ deleted records included, so article searches would stay as expensive as before.
 Mixed indexes need a little more: records with a bare ``KEY`` id were article
 vectors, so they move to the new article collection using their stored vectors.
 Each batch is written to its destination before it is deleted from its source,
-so a run that dies part way loses nothing and the next run carries on.
+so a rerun carries on where it left off if ChromaDB can still read the index.
 
 This does not embed anything. Article vectors are missing after a migration, and
 the next ``update-db`` finds and embeds them through its normal gap fill.
@@ -34,9 +34,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import sqlite3
+import tempfile
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -52,6 +54,10 @@ _REKEY_BATCH = 200
 
 class MigrationError(Exception):
     """The index cannot be migrated; the message says why and what to do."""
+
+
+class _BackupVolumeError(MigrationError):
+    """The backup destination cannot enforce private permissions."""
 
 
 @dataclass
@@ -74,7 +80,7 @@ class MigrationReport:
     rekeyed_passages: int = 0
     dropped_items: int = 0
     dropped_passages: int = 0
-    # Left as they are because Zotero could not be asked (unreachable).
+    # Left as they are because the source attachment could not be identified.
     skipped_items: int = 0
     skipped_passages: int = 0
     # Left as they are because the run may not drop (an update); ``migrate-index`` would.
@@ -90,16 +96,25 @@ class MigrationReport:
     legacy_records: int = 0
 
 
+_note_committed_write: Callable[[], None] | None = None
+
+
 def _after_rename() -> None:
     """Runs right after the rename, so a test can kill the process at that point."""
+    if _note_committed_write is not None:
+        _note_committed_write()
 
 
 def _after_rekey_upsert() -> None:
     """Runs after an item's passages are written under the attachment's key, before the old ones go."""
+    if _note_committed_write is not None:
+        _note_committed_write()
 
 
 def _delete_moved(collection: Any, ids: list[str]) -> None:
     collection.delete(ids=ids)
+    if _note_committed_write is not None:
+        _note_committed_write()
 
 
 def _ids_in(db: Path, collection_name: str, *, passages: bool) -> list[str]:
@@ -151,6 +166,8 @@ def _move(
                 metadatas=[got["metadatas"][i] for i in positions],
                 embeddings=[got["embeddings"][i] for i in positions],
             )
+            if _note_committed_write is not None:
+                _note_committed_write()
         if found:
             _delete_moved(source, found)
         moved += len(found)
@@ -488,9 +505,8 @@ def rekey_legacy_passages(
     Items go in rounds of 200, a few ChromaDB calls per round. In each round
     the passages are written under the attachment keys, the article records
     (if any) marked ``rekeyed_to`` and read back, and only then are the old
-    ids deleted, so an interrupted run leaves every item either with its old
-    passages (and maybe the new ones beside them) or fully re-keyed, and a
-    rerun carries on. Nothing is embedded.
+    ids deleted. If ChromaDB can still read the index after an interruption,
+    a rerun carries on from the records already written. Nothing is embedded.
     """
     from . import file_hash
 
@@ -523,6 +539,8 @@ def rekey_legacy_passages(
             if client is not None:
                 if to_drop:
                     client.delete_records(to_drop)
+                    if _note_committed_write is not None:
+                        _note_committed_write()
                 for item, ids in _rekey_batch(client, sources, to_rekey):
                     # Its old passages are still there, so nothing is lost and
                     # a rerun carries on from this item; the others go on.
@@ -546,12 +564,17 @@ def _rekey_batch(
     try:
         return _rekey_together(client, sources, batch)
     except Exception as e:
+        # A broken HNSW segment fails the single-item retries below too, and
+        # those re-raise it. Some readers only fail for the batch (Windows can
+        # report "Nothing found on disk" before the first flush).
         logger.warning(f"Could not re-key {len(batch)} items together ({e}); one at a time instead")
     failed = []
     for item, attachment, ids in batch:
         try:
             _rekey_item(client, sources, item, attachment, ids)
         except Exception as e:
+            if "hnsw" in str(e).lower():
+                raise
             logger.error(f"Could not re-key the passages of {item.key} ({e}); they stay as they are")
             failed.append((item, ids))
     return failed
@@ -595,6 +618,8 @@ def _rekey_together(
     }
     if marks:
         client.update_metadatas(list(marks), list(marks.values()))
+        if _note_committed_write is not None:
+            _note_committed_write()
         landed = client.get_metadatas(list(marks))
     else:
         landed = {}
@@ -607,6 +632,8 @@ def _rekey_together(
         else:
             deletable.extend(ids)
     client.delete_records(deletable)
+    if _note_committed_write is not None:
+        _note_committed_write()
     return failed
 
 
@@ -635,10 +662,14 @@ def _rekey_item(client: Any, sources: LocalSources, item: LegacyItem, attachment
     stored = client.get_metadatas([item.key]).get(item.key)
     if stored is not None and stored.get("rekeyed_to") != attachment:
         client.update_metadatas([item.key], [{**stored, "rekeyed_to": attachment}])
+        if _note_committed_write is not None:
+            _note_committed_write()
         landed = client.get_metadatas([item.key]).get(item.key)
         if landed is None or landed.get("rekeyed_to") != attachment:
             raise MigrationError(f"the mark that {item.key}'s passages moved to {attachment} did not land")
     client.delete_records(ids)
+    if _note_committed_write is not None:
+        _note_committed_write()
 
 
 def _split(
@@ -659,6 +690,8 @@ def _split(
         if layout["passage_collection_exists"]:
             # Empty, or the index would not count as unmigrated.
             client.client.delete_collection(name=passages_name)
+            if _note_committed_write is not None:
+                _note_committed_write()
         progress(f"Renaming {collection_name} to {passages_name} ...")
         client.collection.modify(name=passages_name)
         report.renamed = True
@@ -714,6 +747,7 @@ def migrate_index(
     config_path: str | None = None,
     *,
     dry_run: bool = False,
+    backup: bool = True,
     progress: Callable[[str], None] = print,
     sources: LocalSources | None = None,
     parents_of: Callable[[list[str]], dict[str, str | None]] | None = None,
@@ -722,21 +756,15 @@ def migrate_index(
 
     The split comes first, and only an unmigrated or half-moved index needs it;
     the re-key moves every legacy passage ``KEY#n`` to its attachment's key
-    (see the module docstring). Safe to run again at any point: it only
-    finishes what is left, and finding nothing it does nothing. ``sources``
-    answers which attachment a passage came from; by default it reads the
-    local Zotero database. Attachment records and passages written before
-    ``parent_hint`` get one, from the same database or, without one, from
-    ``parents_of`` (the Zotero web API, supplied by the command); nothing is
-    embedded.
+    (see the module docstring). A rerun finishes the remaining work if ChromaDB
+    can still read the index. Before a writable open, keep a sibling copy
+    unless ``backup`` is false. Stop all index users before copying or restoring
+    the index. ``sources`` answers which attachment a passage came from and
+    defaults to reading the local Zotero database. Attachment records and
+    passages written before ``parent_hint`` get one from the same database or
+    from ``parents_of`` (the Zotero web API, supplied by the command) when there
+    is no local database. Nothing is embedded.
     """
-    from .chroma_client import (
-        create_chroma_client,
-        passage_collection_name,
-        read_index_layout,
-        read_item_keys_by_level,
-        read_unhinted_attachment_keys,
-    )
     from .config import resolve_chroma_dir
 
     collection_name = "zotero_library"
@@ -747,6 +775,228 @@ def migrate_index(
         collection_name = section.get("collection_name", collection_name)
         configured_dir = section.get("persist_directory")
     persist_dir = resolve_chroma_dir(configured_dir)
+    backup_dir = None
+    origin: dict[str, Any] | None = None
+
+    def prepare_backup() -> None:
+        nonlocal origin
+        if backup_dir is None:
+            raise MigrationError("Cannot back up a filesystem root. Make a separate backup and rerun with --no-backup.")
+        origin = _backup_index(persist_dir, backup_dir, collection_name, progress)
+
+    global _note_committed_write
+
+    def note_committed_write() -> None:
+        if backup_dir is not None and origin is not None:
+            _record_retry_sequence(persist_dir, backup_dir, origin)
+
+    previous_note = _note_committed_write
+    _note_committed_write = note_committed_write
+    try:
+        if backup and not dry_run:
+            persist_dir = persist_dir.resolve()
+            if persist_dir.name:
+                backup_dir = persist_dir.with_name(f"{persist_dir.name}.pre-migrate")
+        report = _migrate_index(
+            config_path, persist_dir, collection_name,
+            dry_run=dry_run, prepare_backup=prepare_backup if backup and not dry_run else None,
+            progress=progress, sources=sources, parents_of=parents_of,
+        )
+        note_committed_write()
+        return report
+    except _BackupVolumeError:
+        raise
+    except Exception as e:
+        backup_exists = backup_dir is not None and backup_dir.exists()
+        invalid_backup = "Invalid pre-migration backup" in str(e)
+        if backup_dir is not None and not invalid_backup and (origin is not None or backup_exists):
+            if origin is not None:
+                _record_retry_sequence(persist_dir, backup_dir, origin)
+            recovery = (
+                f"Pre-migration backup: {backup_dir}\n"
+                f"To restore it, stop all index users, move {persist_dir} aside, "
+                "and copy the backup back to that path."
+            )
+        else:
+            recovery = "If the index is unreadable, try zotero-mcp repair-db --dry-run with the same configuration."
+        raise MigrationError(f"Migration failed for {persist_dir}: {e}\n{recovery}") from e
+    except BaseException:
+        # Ctrl-C or a stop signal: record the writes made so far so the next
+        # run can reuse this backup.
+        note_committed_write()
+        raise
+    finally:
+        _note_committed_write = previous_note
+
+
+_BACKUP_ORIGIN = ".zotero-mcp-backup-origin.json"
+
+
+def _file_id(path: Path) -> list[int]:
+    info = path.stat()
+    return [info.st_dev, info.st_ino]
+
+
+def _collection_ids(db: Path, collection_name: str) -> set[str]:
+    from .chroma_client import passage_collection_name
+
+    with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=5)) as con:
+        return {
+            row[0] for row in con.execute(
+                "SELECT id FROM collections WHERE name IN (?, ?)",
+                (collection_name, passage_collection_name(collection_name)),
+            )
+        }
+
+
+def _write_sequence(db: Path) -> int:
+    """Latest Chroma record write. Compaction keeps the last entry in the queue."""
+    with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=5)) as con:
+        return con.execute("SELECT coalesce(max(seq_id), 0) FROM embeddings_queue").fetchone()[0]
+
+
+def _record_retry_sequence(persist_dir: Path, backup_dir: Path, origin: dict[str, Any]) -> None:
+    """Permit retrying this attempt's writes while detecting later index updates."""
+    from .utils import write_json_atomic
+
+    try:
+        sequence = _write_sequence(persist_dir / "chroma.sqlite3")
+        if sequence != origin["write_sequence"]:
+            write_json_atomic(backup_dir / _BACKUP_ORIGIN, {**origin, "write_sequence": sequence})
+    except (OSError, sqlite3.Error):
+        logger.debug("Could not record the failed migration's write sequence", exc_info=True)
+
+
+def _matching_backup(persist_dir: Path, path: Path, collection_name: str) -> dict[str, Any] | None:
+    """Return the backup origin when the index matches the last migration attempt."""
+    copied_db = path / "chroma.sqlite3"
+    manifest = path / _BACKUP_ORIGIN
+    live_db = persist_dir / copied_db.name
+    try:
+        if path.is_symlink() or copied_db.is_symlink() or not copied_db.is_file():
+            return None
+        if manifest.is_symlink() or not manifest.is_file():
+            return None
+        origin = json.loads(manifest.read_text(encoding="utf-8"))
+        if origin["file_id"] != _file_id(live_db) or origin["collection_name"] != collection_name:
+            return None
+        if not set(origin["collection_ids"]) & _collection_ids(live_db, collection_name):
+            return None
+        if origin["write_sequence"] == _write_sequence(live_db):
+            return origin
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        pass
+    return None
+
+
+def _windows_volume_supports_acls(path: Path) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_volume_path = kernel.GetVolumePathNameW
+    get_volume_path.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    get_volume_info = kernel.GetVolumeInformationW
+    get_volume_info.argtypes = (
+        wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR, wintypes.DWORD,
+    )
+    volume = ctypes.create_unicode_buffer(32768)
+    flags = wintypes.DWORD()
+    if not get_volume_path(str(path), volume, len(volume)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not get_volume_info(volume, None, 0, None, None, ctypes.byref(flags), None, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return bool(flags.value & 0x00000008)  # FILE_PERSISTENT_ACLS
+
+
+def _restrict_windows_backup(path: Path) -> None:
+    """Give an empty directory a protected, inheritable owner-only NTFS DACL."""
+    import ctypes
+    from ctypes import wintypes
+
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    convert = security.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p)
+    set_security = security.SetFileSecurityW
+    set_security.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p)
+    free = ctypes.WinDLL("kernel32").LocalFree
+    free.argtypes = (ctypes.c_void_p,)
+    free.restype = ctypes.c_void_p
+
+    descriptor = ctypes.c_void_p()
+    if not convert("D:P(A;OICI;FA;;;OW)", 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        protected_dacl = 0x80000004  # PROTECTED_DACL_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        if not set_security(str(path), protected_dacl, descriptor):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        free(descriptor)
+
+
+def _backup_index(
+    persist_dir: Path, backup_dir: Path, collection_name: str, progress: Callable[[str], None]
+) -> dict[str, Any]:
+    origin = _matching_backup(persist_dir, backup_dir, collection_name)
+    if origin is not None:
+        progress(f"Using existing pre-migration backup at {backup_dir}")
+        return origin
+    if backup_dir.exists() or backup_dir.is_symlink():
+        raise MigrationError(f"Invalid pre-migration backup at {backup_dir}. Move it aside before retrying.")
+
+    if os.name == "nt" and not _windows_volume_supports_acls(backup_dir.parent):
+        raise _BackupVolumeError(
+            f"The backup volume for {backup_dir} does not support Windows access control lists. "
+            f"Stop all index users, copy the entire index directory {persist_dir} to an owner-only "
+            "location on another volume that supports ACLs (such as NTFS), then rerun with --no-backup."
+        )
+
+    progress(f"Backing up the index to {backup_dir} ...")
+    db = persist_dir / "chroma.sqlite3"
+    origin = {
+        "file_id": _file_id(db),
+        "collection_name": collection_name,
+        "collection_ids": sorted(_collection_ids(db, collection_name)),
+        "write_sequence": _write_sequence(db),
+    }
+    with tempfile.TemporaryDirectory(prefix=f".{backup_dir.name}-", dir=backup_dir.parent) as temporary:
+        staging = Path(temporary) / backup_dir.name
+        if os.name == "nt":
+            staging.mkdir()
+            _restrict_windows_backup(staging)
+        # Copy the SQLite sidecars and HNSW files together before publishing.
+        # On POSIX copytree copies the source mode onto the destination, so
+        # keep it inside the private temporary directory until it is restricted.
+        shutil.copytree(persist_dir, staging, dirs_exist_ok=True)
+        if os.name == "posix":
+            staging.chmod(0o700)
+        (staging / _BACKUP_ORIGIN).unlink(missing_ok=True)
+        (staging / _BACKUP_ORIGIN).write_text(json.dumps(origin), encoding="utf-8")
+        staging.rename(backup_dir)
+    progress(f"Pre-migration backup saved at {backup_dir}")
+    return origin
+
+
+def _migrate_index(
+    config_path: str | None,
+    persist_dir: Path,
+    collection_name: str,
+    *,
+    dry_run: bool,
+    prepare_backup: Callable[[], None] | None,
+    progress: Callable[[str], None],
+    sources: LocalSources | None,
+    parents_of: Callable[[list[str]], dict[str, str | None]] | None,
+) -> MigrationReport:
+    from .chroma_client import (
+        create_chroma_client,
+        passage_collection_name,
+        read_index_layout,
+        read_item_keys_by_level,
+        read_unhinted_attachment_keys,
+    )
+
     db = persist_dir / "chroma.sqlite3"
     if not db.exists():
         raise MigrationError(f"no index at {persist_dir}; nothing to migrate. Run: zotero-mcp update-db")
@@ -785,6 +1035,8 @@ def migrate_index(
     if not report.needed and not report.parent_hints_missing:
         return report
 
+    if prepare_backup is not None:
+        prepare_backup()
     client = create_chroma_client(config_path, persist_directory=str(persist_dir))
     if report.needed:
         _split(client, report, layout, unmigrated, stray_articles, stray_passages, progress)
@@ -919,10 +1171,10 @@ def status_note(migration: dict[str, Any], update_command: str, *, local_mode: b
         "Search keeps working as it does now until you migrate. Migrating gives articles their own "
         "ChromaDB collection, so article searches stop loading every passage.",
         "To migrate:",
-        "  1. Stop any running zotero-mcp server, and upgrade every other copy of zotero-mcp that "
+        "  1. Stop all processes using the index, and upgrade every other copy of zotero-mcp that "
         "uses this index; an older version would put passages back in the article-level collection.",
         "  2. zotero-mcp migrate-index --dry-run   (shows what would change)",
-        "  3. zotero-mcp migrate-index             (moves the existing vectors; embeds nothing, takes seconds)",
+        "  3. zotero-mcp migrate-index             (backs up the index and moves the existing vectors without embedding)",
         f"  4. {update}   (embeds an article record for each of those items; "
         "add the options you usually use)",
     ]

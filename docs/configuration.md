@@ -340,10 +340,25 @@ Passages and articles live in two ChromaDB collections in the same index directo
 
 An index built with chunking on by an earlier version holds its passages in `zotero_library`, the article-level ChromaDB collection: passages only, or passages beside article records left from before chunking was turned on (a mixed index). Search keeps working that way until you migrate, and the status commands (`zotero-mcp db-status`, `zotero-cli db status`, the `zotero_get_search_database_status` tool) say so, with the steps and an estimate of what the last one costs. To migrate (this also re-keys passages written under an item's key to their attachment's key, which needs no embedding):
 
-1. Stop any running server, and upgrade any other copy of zotero-mcp using the same index; an older version would go back to writing passages in `zotero_library`.
+1. Stop all processes using the index, including any running zotero-mcp server. Upgrade any other copy that uses the same index, since an older version writes passages in `zotero_library`.
 2. `zotero-mcp migrate-index --dry-run` reports what would change.
-3. `zotero-mcp migrate-index` renames the collection to `zotero_library_passages`, keeping every vector, and moves any article records into a new `zotero_library`. It embeds nothing and takes seconds however large the index is. The server can start again after it.
+3. `zotero-mcp migrate-index` backs up the entire configured persistence directory before opening ChromaDB for writes. It renames the collection to `zotero_library_passages` and moves any article records into a new `zotero_library` using the existing vectors. It embeds nothing. The server can start again after it finishes.
 4. `zotero-mcp update-db --fulltext`, with the options you usually use, embeds one article vector for each item that has passages but no article record. In local mode, without `--fulltext`, items indexed with their full text wait for it and get no article vector; status leaves the flag out only when no such item was indexed with full text. With the web API, `--fulltext` is not available: run `zotero-mcp update-db`, which uses the text Zotero has already extracted (unless `include_fulltext` is `false`), and status gives it that way. This is the only step that embeds anything, and with a paid embedding API it is billed: status gives the number of items and an estimated token total, from the length of each item's indexed text, cut to the model's input limit. An interrupted run carries on where it stopped.
+
+If the system drive is short on space, create a writable temporary directory on a roomier volume and set the temporary directory for the shell that runs the migration. For example, in Windows PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force 'D:\ZoteroTemp'
+$env:TMP = 'D:\ZoteroTemp'
+$env:TEMP = $env:TMP
+zotero-mcp migrate-index
+```
+
+On macOS or Linux, run `SQLITE_TMPDIR=/path/to/temp TMPDIR=/path/to/temp zotero-mcp migrate-index` with an existing writable directory. These settings redirect [SQLite's temporary workspace](https://www.sqlite.org/tempfiles.html#tempfileloc). The index volume still needs room for index growth, SQLite's adjacent journal files, and the default backup, which can take as much space as the index. To save space on that volume, copy the entire index directory to a private location on another volume first, then run the migration with `--no-backup`.
+
+The backup is published as a private sibling directory named `<index-name>.pre-migrate` after the copy completes. A leftover staging directory named `.<index-name>.pre-migrate-*` may contain an incomplete copy and can be removed after the migration process has stopped. A retry reuses a backup that matches the current index. Move a retained backup aside before starting a separate migration so the command can save a fresh copy. If the index path is a drive root, make a separate backup and use `--no-backup`.
+
+A rerun can complete an interrupted migration if ChromaDB can still read the index. If the index is unreadable, follow the [restore or repair instructions](troubleshooting.md#repairing-an-unreadable-index).
 
 A passage longer than the model can read would lose its tail, so `chunk_size` is lowered to fit: about 85% of the model's token limit, at 4 characters per token (3 for OpenAI). For the default model that is roughly 870 characters per passage whatever `chunk_size` says. Models with a larger limit keep your `chunk_size`, and the change is logged once at info level.
 
