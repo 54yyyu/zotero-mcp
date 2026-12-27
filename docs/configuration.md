@@ -220,8 +220,10 @@ libraries is two items, and collapsing them would hide where each copy lives.
 ## HTTP authentication and network access
 
 These settings apply to `serve --transport streamable-http` and `sse`; `stdio`
-is not affected. With `ZOTERO_MCP_AUTH_TOKEN` set, every HTTP request must carry
-`Authorization: Bearer <token>` or gets `401`. The token is a shared secret
+is not affected. With `ZOTERO_MCP_AUTH_TOKEN` set, every request to the MCP
+endpoint must carry `Authorization: Bearer <token>` or gets `401`. The one
+exception is `GET /health`, which answers `{"status": "ok"}` without a token so a
+container orchestrator can check the server; it reports nothing else. The token is a shared secret
 (compared in constant time, never logged) that gives the holder every enabled
 tool, writes included; it is separate from the Zotero API key.
 
