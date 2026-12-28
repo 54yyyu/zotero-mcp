@@ -209,6 +209,20 @@ export function createRuntime(opts: RuntimeOpts): AgentRuntime {
       if (isNative(spec)) {
         const cli = await findCli(spawner, env, spec);
         if (!cli) throw new Error(t(spec.cli.hint));
+        if (spec.id === "antigravity") {
+          // No verified tools-off mode in agy acp. Never run the isolated selection translator with unrestricted tools.
+          if (start.locked) throw new Error(t("agent.agt.translate"));
+          // agy uses its own login. Filter even per-launch overrides, including mixed-case Windows keys.
+          const childEnv = bridgeEnv(env, { extra: start.env });
+          for (const key of Object.keys(childEnv)) if (spec.apiKeyVars.includes(key.toUpperCase())) delete childEnv[key];
+          const client = await AcpClient.spawn({ spawner, command: cli, args: spec.acpArgs, cwd: start.cwd, env: childEnv, ...timeout });
+          try {
+            return await AcpAgentSession.open(client, spec, start);
+          } catch (e) {
+            if (e instanceof Error && /authentication required|not logged in|not authenticated|-32000/i.test(e.message)) throw new Error(t("agent.agt.login"));
+            throw e;
+          }
+        }
         const extra = { ...start.env, ...(start.locked ? await lockedEnv(spawner, env, spec, start) : {}) };
         const client = await AcpClient.spawn({ spawner, command: cli, args: spec.acpArgs, cwd: start.cwd, env: bridgeEnv(env, { extra }), ...timeout });
         return AcpAgentSession.open(client, spec, start);

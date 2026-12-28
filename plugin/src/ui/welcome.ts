@@ -12,6 +12,7 @@ const ABOUT: Record<BackendId, { sub: Key; signIn: Key }> = {
   custom: { sub: "welcome.custom.sub", signIn: "welcome.custom.signIn" },
   "claude-code": { sub: "welcome.claude.sub", signIn: "welcome.claude.signIn" },
   codex: { sub: "welcome.codex.sub", signIn: "welcome.codex.signIn" },
+  antigravity: { sub: "agent.agt.account", signIn: "agent.agt.login" },
   pi: { sub: "welcome.pi.sub", signIn: "welcome.pi.signIn" },
   opencode: { sub: "welcome.opencode.sub", signIn: "welcome.opencode.signIn" },
 };

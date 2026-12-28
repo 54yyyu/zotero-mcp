@@ -1,6 +1,6 @@
 # Zotero Agent
 
-Zotero Agent is an AI chat panel inside Zotero, on the right of the library and of every reader tab. It talks to your own AI agent (Claude Code, Codex, pi or OpenCode), tells it what you have open (the selected item, the page you are on, the text or area you selected), and lets it work your library through [`zotero-cli`](cli.md) and its skill. Answers cite papers with real `zotero://` links, so a click opens the PDF at that page.
+Zotero Agent is an AI chat panel inside Zotero, on the right of the library and of every reader tab. It talks to your own AI agent (Claude Code, Codex, Antigravity, pi or OpenCode), tells it what you have open (the selected item, the page you are on, the text or area you selected), and lets it work your library through [`zotero-cli`](cli.md) and its skill. Answers cite papers with real `zotero://` links, so a click opens the PDF at that page.
 
 The agent is not restricted by the panel: it can search the web, run shell commands and read files, as it would in a terminal. Permission requests show up as cards in the chat, and a mode setting chooses between asking every time and allowing everything.
 
@@ -43,7 +43,7 @@ Open the panel from the toolbar button. The first time, a short welcome has you 
 - Node.js is installed.
 - An agent is installed and signed in.
 
-The panel installs the agent's ACP bridge once into its own data folder with `npm install`, so the first run needs network access. After that, chats start without it. OpenCode needs no bridge: it speaks ACP itself.
+The panel installs the agent's ACP bridge once into its own data folder with `npm install`, so the first run needs network access. After that, chats start without it. OpenCode and Antigravity speak ACP directly.
 
 ## Agents and sign-in
 
@@ -51,6 +51,7 @@ The panel installs the agent's ACP bridge once into its own data folder with `np
 |---|---|
 | Claude Code | `@agentclientprotocol/claude-agent-acp` |
 | Codex | `@agentclientprotocol/codex-acp` |
+| Antigravity | native ACP via `agy acp` |
 | pi | `pi-acp` |
 | OpenCode | none: the panel runs `opencode acp` |
 
@@ -60,6 +61,16 @@ Claude Code and Codex each run in one of two ways, chosen per agent in the setti
 - **API key.** You paste a key; the plugin stores it in Zotero's login manager, never in preferences, and hands it to the bridge as an environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...).
 
 The plugin never runs a model itself.
+
+### Antigravity
+
+Install the Antigravity CLI, sign in with `agy acp --login` and choose **Antigravity** in the panel. It uses the CLI's Google subscription. The panel looks for `agy` on your PATH and also checks `%LOCALAPPDATA%\agy\bin` on Windows or `~/.local/bin` elsewhere. To translate a passage, select it and ask in chat. The separate selection translator requires a session with tools disabled, which this integration does not offer.
+
+### Codex
+
+With a subscription, open the model menu and choose **Fast** if the current session offers it. The lightning icon indicates that the agent has confirmed Fast. It can use more of your plan. Reasoning effort is a separate choice.
+
+When the agent names chats, a Codex chat starts with your first question as its title. A summary from the agent replaces it. The panel ignores titles that just repeat its instructions or context tags. Manual titles and the paper and question naming options keep their existing behaviour.
 
 ### OpenCode
 
@@ -146,7 +157,17 @@ plain Markdown (a name, a one-line description, then the steps), see [skills/](s
 Skills tell your agent what to do, and it acts with your permissions: only add skills you trust or wrote. The panel never
 downloads one.
 
+## Dictating a message on Windows
+
+Click the microphone in the message box, wait for the listening indicator and speak. Click again to finish. Text goes into the draft at the cursor or replaces the selection. Review it and press Send when ready.
+
+The panel preloads Windows speech recognition locally using Windows PowerShell and System.Speech. It opens the microphone only after a click. Each recording lasts up to 90 seconds. Switching chats or leaving the panel stops recording. The recogniser releases the audio device between recordings and exits when the panel closes or after five idle minutes.
+
 ## While the agent works
+
+Starting a new chat or opening another one leaves the current answer running. History marks chats that are running or waiting for approval. Reopen a chat to see the answer, review a request or press Stop for that chat. Each running chat keeps its own agent process until it finishes. Closing Zotero, disabling the plugin or clearing history ends those tasks.
+
+When the reader and notes pane share the window, the chat panel temporarily shrinks to keep the message controls in view. If all three panes cannot fit at their minimum widths, chat can overlap the adjacent pane until you widen the window or close notes.
 
 One small indicator says what the agent is doing: Thinking (in the thinking row, which you can open to read along), Searching your library (or the web), Reading page 7, Working, Writing the answer, or Waiting for your OK when a permission card needs you. A grid of dots in your accent colour moves in a different pattern for each. The line changes at most every 0.4 s, so it never flickers, and it is gone when the turn ends. With your system's "reduce motion" setting the dots stand still.
 

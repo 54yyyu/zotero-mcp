@@ -95,10 +95,11 @@ const CUSTOM: BackendSpec = {
   apiKeyVars: [], permissionModes: true, briefVia: "first-prompt", claudeMeta: false, compacts: false,
 };
 
-/** The backends run through an npm bridge; OpenCode is its own ACP agent. */
-export type BridgedBackendId = Exclude<BuiltinBackendId, "opencode">;
+/** OpenCode and Antigravity speak ACP directly. Other built-ins use an npm bridge. */
+type NativeBackendId = "opencode" | "antigravity";
+export type BridgedBackendId = Exclude<BuiltinBackendId, NativeBackendId>;
 
-export const BACKENDS: Record<BridgedBackendId, BridgeSpec> & Record<"opencode", NativeSpec> = {
+export const BACKENDS: Record<BridgedBackendId, BridgeSpec> & Record<NativeBackendId, NativeSpec> = {
   "claude-code": {
     id: "claude-code",
     label: "Claude Code",
@@ -144,6 +145,20 @@ export const BACKENDS: Record<BridgedBackendId, BridgeSpec> & Record<"opencode",
     compacts: false,
     resume: (id) => `pi --session ${id}`,
   },
+  antigravity: {
+    id: "antigravity",
+    label: "Antigravity",
+    acpArgs: ["acp"],
+    cli: { name: "agy", hint: "agent.agt.install" },
+    modelVia: "config_option",
+    effortVia: "config_option",
+    apiKeyVars: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_GCA"],
+    permissionModes: true,
+    briefVia: "first-prompt",
+    claudeMeta: false,
+    compacts: false,
+    resume: (id) => `agy --conversation ${id}`,
+  },
   opencode: {
     id: "opencode",
     label: "OpenCode",
@@ -162,7 +177,7 @@ export const BACKENDS: Record<BridgedBackendId, BridgeSpec> & Record<"opencode",
   },
 };
 
-export const BACKEND_IDS: BuiltinBackendId[] = ["claude-code", "codex", "pi", "opencode"];
+export const BACKEND_IDS: BuiltinBackendId[] = ["claude-code", "codex", "pi", "opencode", "antigravity"];
 
 export function backendOf(id: BackendId): BackendSpec {
   if (id === "custom") return CUSTOM;
@@ -222,6 +237,10 @@ export async function probeLogin(spawner: Spawner, env: Record<string, string>, 
 export async function findCli(spawner: Spawner, env: Record<string, string>, spec: BackendSpec): Promise<string | null> {
   if (!spec.cli) return null;
   const home = env["HOME"];
+  if (spec.id === "antigravity") {
+    const local = env["LOCALAPPDATA"];
+    return findBinary(spawner, env, "agy", spawner.windows && local ? [`${local}/agy/bin`] : home ? [`${home}/.local/bin`] : []);
+  }
   return findBinary(spawner, env, spec.cli.name, spec.id === "claude-code" && home ? [`${home}/.local/bin`] : []);
 }
 

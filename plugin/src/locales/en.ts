@@ -2,6 +2,22 @@
 // where they show ("settings.agent.*" is the Agent card); `{name}` is filled in; an object holds plural forms by
 // Intl.PluralRules category. A new key goes here first, then into every other catalog (test/i18n.test.ts checks).
 const en = {
+  "agent.agt.install": "Install Antigravity CLI (agy).",
+  "agent.agt.account": "Google subscription",
+  "agent.agt.login": "Sign in once with `agy acp --login` if needed.",
+  "agent.agt.translate": "For Antigravity, select text and ask the chat to translate it.",
+  "pick.fastHint": "Faster replies use more of your plan.",
+  "pick.fastMissing": "This model or session does not offer Fast.",
+  "history.running": "Running",
+  "history.waiting": "Waiting for approval",
+  "voice.start": "Dictate with Windows (local)",
+  "voice.stop": "Stop dictation",
+  "voice.starting": "Starting microphone…",
+  "voice.listening": "Listening locally. Click the microphone to finish.",
+  "voice.error": "Check the microphone, permissions and Windows speech language.",
+  "voice.empty": "No speech detected. Try again.",
+  "voice.finishing": "Finishing dictation…",
+
   // problem
   "problem.zoteroApi.title": "Restart Zotero: its local API isn't answering",
   "problem.zoteroApi.help": "A long-running Zotero can stop serving its local API. Restart Zotero (quit it and open it again), then press Recheck. If it still fails, turn on “Allow other applications on this computer to communicate with Zotero” in Zotero's Settings > Advanced.",

@@ -1,6 +1,6 @@
 // The composer: context chips, the textarea, `@` and `+` search, the `/` menu, the pickers, Send / Stop.
 // It owns the draft and the popups; the controller (index.ts) owns what a send does.
-import type { BackendId, ContextChip, ItemHit, ZoteroRef } from "../types.ts";
+import type { BackendId, ContextChip, Dictation, ItemHit, PanelHost, ZoteroRef } from "../types.ts";
 import { CHIP_ICON, append, env, errMessage, h, icon, isMac, setKids } from "./dom.ts";
 import { imageFiles } from "./images.ts";
 import type { Fill } from "./economy.ts";
@@ -16,6 +16,7 @@ import { t } from "../i18n.ts";
 export type { Choices, SlashItem };
 
 export interface ComposerOpts {
+  dictate?: PanelHost["dictate"];
   search(query: string): Promise<ItemHit[]>;
   chipFor(hit: ItemHit): Promise<ContextChip>;
   open(target: string | ZoteroRef): void;
@@ -56,6 +57,9 @@ export class Composer {
   readonly ta: HTMLTextAreaElement;
   private chipsEl = h("div.cchips", { hidden: true });
   private sendBtn: HTMLButtonElement;
+  private mic?: HTMLButtonElement;
+  private recording?: Dictation;
+  private voiceStatus = h("div.voice-status", { role: "status", hidden: true });
   private plusBtn: HTMLButtonElement;
   private pop: SearchPopup;
   private pickers: Pickers;
@@ -98,8 +102,12 @@ export class Composer {
       h("button.chip__btn", { type: "button", "aria-label": t("common.dismiss"), title: t("common.dismiss"), onclick: () => { this.noteDismissed = true; this.longNote.hidden = true; } }, icon("close")));
 
     const b = this.pickers.buttons;
-    append(this.el, [this.pop.el, this.longNote, this.chipsEl, this.ta,
-      h("div.ctools", null, this.plusBtn, b.model, h("span.ctools__fill"), this.ring.el, b.mode, this.sendBtn)]);
+    if (opts.dictate) this.mic = h("button.iconbtn.iconbtn--sm.mic", {
+      type: "button", "aria-pressed": "false", title: t("voice.start"), "aria-label": t("voice.start"),
+      onclick: () => this.toggleDictation(),
+    }, icon("mic")) as HTMLButtonElement;
+    append(this.el, [this.pop.el, this.longNote, this.voiceStatus, this.chipsEl, this.ta,
+      h("div.ctools", null, this.plusBtn, b.model, h("span.ctools__fill"), this.ring.el, b.mode, this.mic, this.sendBtn)]);
     this.wireDrop();
     env.doc.addEventListener("pointerdown", this.outside, true);
     this.syncSend();
@@ -120,7 +128,55 @@ export class Composer {
     });
   }
 
-  dispose(): void { env.doc.removeEventListener("pointerdown", this.outside, true); }
+  dispose(): void { this.stopDictation(); env.doc.removeEventListener("pointerdown", this.outside, true); }
+
+  private voice(message: string, finishing = false): void {
+    this.voiceStatus.hidden = !message;
+    this.voiceStatus.textContent = message;
+    const mic = this.mic;
+    if (!mic) return;
+    mic.disabled = finishing;
+    mic.setAttribute("aria-pressed", String(!!this.recording));
+    mic.title = t(this.recording ? "voice.stop" : "voice.start");
+    mic.setAttribute("aria-label", mic.title);
+    mic.replaceChildren(icon(this.recording ? "stop" : "mic"));
+    this.syncSend();
+  }
+
+  private toggleDictation(): void {
+    if (!this.opts.dictate) return;
+    this.ta.focus();
+    if (this.recording) {
+      // Wait for the final recognition result before enabling Send.
+      this.voice(t("voice.finishing"), true);
+      this.recording.stop();
+      return;
+    }
+    let heard = false;
+    const run = this.opts.dictate(
+      () => { if (this.recording === run) this.voice(t("voice.listening")); },
+      (phrase) => {
+        if (this.recording !== run) return;
+        heard = true;
+        this.ta.setRangeText(phrase, this.ta.selectionStart, this.ta.selectionEnd, "end");
+        this.autosize();
+      });
+    this.recording = run;
+    this.voice(t("voice.starting"));
+    const finish = (message: string) => {
+      if (this.recording !== run) return;
+      this.recording = undefined;
+      this.voice(message);
+    };
+    void run.done.then(() => finish(heard ? "" : t("voice.empty")), () => finish(t("voice.error")));
+  }
+
+  /** Discard late results if the user changes chat or closes the panel. */
+  stopDictation(): void {
+    this.recording?.stop();
+    this.recording = undefined;
+    if (!this.voiceStatus.hidden) this.voice("");
+  }
 
   private outside = (e: Event): void => {
     const path = e.composedPath();
@@ -140,7 +196,7 @@ export class Composer {
   focus(): void { this.ta.focus(); }
   setText(t: string): void { this.ta.value = t; this.autosize(); this.syncSend(); if (!t.startsWith("/")) this.slash.close(); }
 
-  clearDraft(): void { this.setText(""); }
+  clearDraft(): void { this.stopDictation(); this.setText(""); }
 
   /** How full the agent's context is: the ring whenever the backend says (hidden when it does not), a new-chat suggestion from FULL_AT. */
   setContextFill(fill: Fill | null): void {
@@ -215,6 +271,7 @@ export class Composer {
   }
 
   private onInput(): void {
+    if (!this.recording && !this.voiceStatus.hidden) this.voice("");
     this.autosize();
     this.syncSend();
     const caret = this.ta.selectionStart ?? this.ta.value.length;
@@ -236,6 +293,7 @@ export class Composer {
 
   private onKey(e: KeyboardEvent): void {
     if (e.isComposing || e.keyCode === 229) return; // an IME is picking a character
+    if (this.recording && e.key === "Escape") { e.preventDefault(); this.toggleDictation(); return; }
     if (this.slash.handleKey(e)) { e.preventDefault(); return; }
     if (this.pop.isOpen && this.atStart >= 0 && this.pop.handleKey(e)) { e.preventDefault(); return; }
     const mod = e.metaKey || e.ctrlKey;
@@ -256,12 +314,13 @@ export class Composer {
     const key = this.enterToSend ? "Enter" : isMac() ? "⌘Enter" : "Ctrl+Enter";
     this.sendBtn.title = stop ? t("composer.stopTip") : this.blocked ?? t("composer.sendTip", { keys: key });
     this.ta.setAttribute("aria-keyshortcuts", this.enterToSend ? "Enter" : "Control+Enter Meta+Enter");
-    this.sendBtn.disabled = !stop && (!has || !!this.blocked);
+    this.sendBtn.disabled = !stop && (!has || !!this.blocked || !!this.recording);
     this.sendBtn.replaceChildren(icon(stop ? "stop" : "send"));
   }
 
   private send(): void {
     if (this.busy) { this.opts.onStop(); return; }
+    if (this.recording) return;
     const t = this.ta.value.trim();
     if (!t || this.blocked) return;
     this.pop.close();

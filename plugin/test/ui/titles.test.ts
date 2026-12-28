@@ -19,6 +19,30 @@ const chat = (host: FakeHost) => new Chat(deps(host));
 const say = (host: FakeHost, c: Chat, text: string, used: ContextChip[] = []) => { host.sim.nextAnswer = "ok"; return c.send(text, used); };
 
 describe("the first name", () => {
+  it("Codex keeps different questions on the same paper distinct until a summary arrives", async () => {
+    const host = new FakeHost({ speed: 0, noHistory: true });
+    await host.setSettings({ backend: "codex" });
+    const a = chat(host), b = chat(host);
+    await say(host, a, "这篇文章如何划分样本？", [READER]);
+    await say(host, b, "表格中的误差怎么算？", [READER]);
+    assert.deepEqual((await host.sessions()).map((s) => s.title).sort(), ["这篇文章如何划分样本？", "表格中的误差怎么算？"].sort());
+    await say(host, a, "retitle", [READER]);
+    assert.equal(a.saved!.title, "The audit-study question, summarised by the agent");
+    await b.rename("我的标题");
+    await say(host, b, "retitle", [READER]);
+    assert.equal(b.saved!.title, "我的标题");
+  });
+
+  it("Codex respects explicit paper and question naming even if a summary arrives", async () => {
+    const host = new FakeHost({ speed: 0, noHistory: true });
+    for (const titleSource of ["paper", "question"] as const) {
+      await host.setSettings({ backend: "codex", titleSource });
+      const c = chat(host);
+      await say(host, c, "retitle: explain table 4", [READER]);
+      assert.equal(c.saved!.title, titleSource === "paper" ? host.paperTitle([READER]) : "retitle: explain table 4");
+    }
+  });
+
   it("agent source: the focused paper's title, snapshotted as an agent-named chat", async () => {
     const host = new FakeHost({ speed: 0, noHistory: true });
     const c = chat(host);

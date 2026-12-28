@@ -351,6 +351,36 @@ await test("saving merges text deltas: far fewer writes than events", async (p) 
   assert.ok(w.includes("user") && w.includes("turn_end"));
 });
 
+await test("history: two active prompts survive switching, approval stays in the original chat", async (p) => {
+  const plus = () => p.getByRole("button", { name: "New chat", exact: true }).click();
+  const history = () => p.getByRole("button", { name: "History", exact: true }).click();
+  const row = (text) => p.locator(".hrow").filter({ hasText: text });
+  await send(p, "permission A");
+  await p.waitForSelector(".perm__opts");
+  await p.locator(".cin").fill("draft A");
+  await plus();
+  assert.equal(await p.locator(".cin").inputValue(), "");
+  await send(p, "permission B");
+  await p.waitForSelector(".perm__opts");
+  await history();
+  assert.equal(await row("permission A").locator(".hrow__del").isDisabled(), true);
+  assert.match(await row("permission B").locator(".hrow__m").innerText(), /Waiting for approval/);
+  await row("permission A").locator(".hrow__main").click();
+  assert.equal(await p.locator(".cin").inputValue(), "draft A");
+  await p.getByRole("button", { name: "Deny", exact: true }).click();
+  await done(p);
+  assert.match(await p.locator(".perm--done").innerText(), /Deny/);
+  await history();
+  await row("permission B").locator(".hrow__main").click();
+  await p.locator(".send--stop").click();
+  await done(p, "cancelled");
+  await history();
+  await row("permission A").locator(".hrow__main").click();
+  await done(p);
+  assert.equal(await p.locator(".ubub__text").innerText(), "permission A");
+  assert.equal(await sim(p, () => window.__zmc.sim.prompts.length), 2);
+}, { params: { ctx: "none", nohistory: 1 } });
+
 await test("history: resume, continue, delete; new chat clears", async (p) => {
   await p.locator('button[aria-label="History"]').click();
   await p.waitForSelector(".hrow__main");
@@ -694,7 +724,7 @@ await test("agent switch: an empty chat switches at once; a chat with messages a
   await p.locator(".mdd__cur").click();
   await p.locator('[data-id=":off"]').click();
   assert.deepEqual(await p.locator(".mdd__agent").evaluateAll((els) => els.map((e) => [e.querySelector(".mdd__an").textContent, e.dataset.state, e.getAttribute("aria-checked")])),
-    [["Claude Code", "ok", "true"], ["pi", "ok", "false"], ["OpenCode", "ok", "false"], ["Codex", "bad", "false"], ["Custom", "bad", "false"]], "every agent, with the status detect() gave (Custom unconfigured, #813); those not set up last");
+    [["Claude Code", "ok", "true"], ["Antigravity", "ok", "false"], ["pi", "ok", "false"], ["OpenCode", "ok", "false"], ["Codex", "bad", "false"], ["Custom", "bad", "false"]], "every agent, with the status detect() gave (Custom unconfigured, #813); those not set up last");
   // an agent that is not ready says why and stays unchosen
   await choose(p, "Codex");
   assert.match(await p.locator(".mdd__note").innerText(), /Codex isn't ready: codex is not installed/);
@@ -794,7 +824,7 @@ await test("agent list under load at 300px: 5 built-in and 6 custom agents, full
   assert.deepEqual(await p.evaluate(OVERFLOW), [], "open, with the fold");
   assert.equal(await p.locator(".mdd__h").innerText(), "Custom agents");
   const order = await p.locator(".mdd__alist > [role=radiogroup]:first-child > *").evaluateAll((els) => els.map((e) => e.dataset.id ?? `# ${e.textContent}`));
-  assert.deepEqual(order, ["claude-code", "pi", "opencode", "# Custom agents", "custom", "custom-ollama", "custom-gemini", "custom-goose", "custom-qwen", "custom-mistral"]);
+  assert.deepEqual(order, ["claude-code", "antigravity", "pi", "opencode", "# Custom agents", "custom", "custom-ollama", "custom-gemini", "custom-goose", "custom-qwen", "custom-mistral"]);
   assert.deepEqual(await p.locator("#zmc-off .mdd__an").allInnerTexts(), ["Codex", "Aider with Sonnet, lab server over SSH"], "the agents not set up, built-in first");
   assert.equal(await p.locator('[data-id=":off"] .mdd__n').innerText(), "2");
   const long = await p.locator('[data-id="custom-ollama"] .mdd__an').evaluate((e) => [e.textContent, e.scrollWidth <= e.clientWidth]);
@@ -953,6 +983,8 @@ await test("model dropdown: the keyboard opens it, moves through agents, models 
   assert.equal(await focused(), ":row", "up from the first model is the Agent row");
   await p.keyboard.press("Enter");
   assert.equal(await focused(), "claude-code", "Enter opens the agent list on the current agent");
+  await p.keyboard.press("ArrowDown");
+  assert.equal(await focused(), "antigravity");
   await p.keyboard.press("ArrowDown"); await p.keyboard.press("ArrowDown");
   assert.equal(await focused(), "opencode", "up and down move between agents without choosing one");
   assert.equal(await sim(p, () => window.__zmc.host.getSettings().backend), "claude-code");
@@ -1016,6 +1048,62 @@ await test("a model menu opened before any session reads the options once, on de
   assert.equal(await sim(p, () => window.__zmc.sim.catalogReads), 1);
 }, { params: { catalogDelay: 50 } });
 
+await test("Codex Fast: switch, menu icons and composer fit at 300px, hidden for an API key", async (p) => {
+  await sim(p, () => {
+    const { host, sim } = window.__zmc;
+    Object.assign(sim.statuses.find((s) => s.id === "codex"), { available: true, account: "ChatGPT" });
+    const start = host.runtime.start;
+    host.runtime.start = async (opts) => {
+      const session = await start(opts);
+      let fast = opts.fast ?? false;
+      session.currentFast = () => fast;
+      session.setFast = async (on) => { fast = on; };
+      return session;
+    };
+    sim.setSettingsElsewhere({ backend: "codex" });
+  });
+  await p.waitForFunction(() => window.__zmc.shadow.querySelector(".stat__t")?.textContent === "ChatGPT");
+  const picker = p.locator(".pick--model");
+  const fast = p.locator('.mdd [role="switch"]');
+  await picker.click();
+  assert.equal(await fast.getAttribute("aria-checked"), "false");
+  await fast.click();
+  await p.waitForFunction(() => window.__zmc.host.getSettings().codexFast === true);
+  assert.match(await picker.getAttribute("aria-label"), /Fast/);
+  await picker.click();
+  assert.equal(await fast.getAttribute("aria-checked"), "true");
+  const sizes = await p.locator('.mdd [role="switch"] > svg, .pick--model > svg:not(.pick__chev)').evaluateAll((icons) =>
+    icons.map((svg) => { const r = svg.getBoundingClientRect(); return [r.width, r.height]; }));
+  assert.deepEqual(sizes, [[14, 14], [14, 14], [14, 14]], "the two bolts and the check mark have bounded dimensions");
+  assert.deepEqual(await p.evaluate(OVERFLOW), []);
+  await fast.click();
+  await p.waitForFunction(() => window.__zmc.host.getSettings().codexFast === false);
+  assert.doesNotMatch(await picker.getAttribute("aria-label"), /Fast/);
+  await sim(p, () => {
+    const { sim } = window.__zmc;
+    sim.statuses.find((s) => s.id === "codex").account = "API key";
+    sim.setSettingsElsewhere({});
+  });
+  await picker.click();
+  await p.waitForSelector('.mdd [role="menuitemradio"]');
+  assert.equal(await fast.count(), 0, "CLI account takes precedence over the subscription preference");
+}, { width: 300 });
+
+await test("settings: Antigravity uses the CLI subscription and offers translation in chat only", async (p) => {
+  await openSettings(p);
+  const agent = p.locator('section[aria-label="Agent"]');
+  await agent.locator(".seg__opt", { hasText: /^Antigravity$/ }).click();
+  await p.waitForFunction(() => window.__zmc.host.getSettings().backend === "antigravity");
+  await agent.getByText("Subscription", { exact: true }).waitFor();
+  assert.equal((await settings(p)).auth.antigravity, "subscription");
+  assert.match(await agent.innerText(), /agy acp --login/);
+  assert.equal(await agent.locator('.seg__opt:has-text("API key"), input[type="password"]').count(), 0);
+  const translation = p.locator('section[aria-label="Translate"]');
+  assert.match(await translation.innerText(), /ask the chat to translate/i);
+  assert.equal(await translation.getByRole("switch").count(), 0);
+  assert.deepEqual(await p.evaluate(OVERFLOW), []);
+}, { width: 300 });
+
 await test("settings: the agent section shows loading, then the catalog; a failing backend shows an error with Try again", async (p) => {
   await p.locator('button[aria-label="Settings"]').click();
   await p.waitForSelector(".sk-group");
@@ -1060,7 +1148,7 @@ await test("settings: Translate: the switch, the target language, and the model 
   assert.deepEqual(await model.locator("option").allInnerTexts(), ["Fastest available (recommended)", "Claude Opus", "Claude Sonnet", "Claude Haiku", "Claude Opus 4.1", "Claude Sonnet 4", "Claude Haiku 3.5"]);
   assert.equal(await model.inputValue(), "", "Fastest available is the default");
   await model.selectOption("haiku");
-  assert.deepEqual((await settings(p)).translateModel, { "claude-code": "haiku", codex: "", pi: "", opencode: "" }, "saved per agent");
+  assert.deepEqual((await settings(p)).translateModel, { "claude-code": "haiku", codex: "", antigravity: "", pi: "", opencode: "" }, "saved per agent");
   assert.equal((await settings(p)).model["claude-code"], "", "the chat's model is another setting");
 
   // Another agent: its own models, and its own (default) choice.
@@ -1077,7 +1165,7 @@ await test("settings: Translate's model list shows only the default when no cata
   const model = p.locator('section[aria-label="Translate"]').getByRole("combobox", { name: "Model" });
   assert.deepEqual(await model.locator("option").allInnerTexts(), ["Fastest available (recommended)"]);
   // a choice saved earlier stays visible (by its id) rather than silently showing the default
-  await sim(p, () => window.__zmc.host.setSettings({ translateModel: { "claude-code": "haiku", codex: "", pi: "" } }));
+  await sim(p, () => window.__zmc.host.setSettings({ translateModel: { ...window.__zmc.host.getSettings().translateModel, "claude-code": "haiku" } }));
   await p.locator('section[aria-label="Translate"]').getByRole("switch").click();
   assert.deepEqual(await model.locator("option").allInnerTexts(), ["Fastest available (recommended)", "haiku"]);
   assert.equal(await model.inputValue(), "haiku");
@@ -1249,7 +1337,7 @@ await test("history: each chat shows its folder; Copy terminal command copies th
 await test("welcome: first run shows it instead of the chat; the checks settle one by one; a failing check is fixed in place; Start chatting hands over", async (p) => {
   assert.equal(await p.locator(".cin").isVisible(), false, "the chat is not showing yet");
   assert.match(await p.locator(".wel h2").innerText(), /Chat with your library/);
-  assert.equal(await p.locator(".wcard").count(), 5); // the four built-ins and the user-configured agent (#813)
+  assert.deepEqual(await p.locator(".wcard__t").allTextContents(), ["Claude Code", "Codex", "Antigravity", "pi", "OpenCode", "Custom"]);
   assert.equal(await p.locator(".wcard[aria-checked=true]").innerText().then((t) => t.split("\n")[0]), "Claude Code");
   await p.waitForSelector(".wrow--pending");
   await p.waitForSelector(".wrow--bad", { timeout: 4000 });
@@ -1304,6 +1392,7 @@ for (const width of [400, 630]) {
       const reasons = {
         "claude-code": "请安装 Claude Code（https://claude.com/claude-code），然后运行一次 `claude` 以登录。",
         codex: "请安装 Codex（npm i -g @openai/codex），然后运行 `codex login`。",
+        antigravity: "请安装 Antigravity CLI（agy），然后运行 `agy acp --login` 登录。",
         pi: "请安装 pi（npm i -g @earendil-works/pi-coding-agent）并配置服务商。",
         opencode: "请安装 OpenCode（npm i -g opencode-ai）。可用 `opencode auth login` 添加服务商，或直接使用它的免费模型。",
       };
@@ -1313,10 +1402,15 @@ for (const width of [400, 630]) {
         if (reasons[st.id]) st.reason = reasons[st.id];
       }
     });
-    await p.locator(".wfoot__acts .btn:has(svg)").click();
+    // A locator click can scroll a sticky button to its in-flow position in Chromium.
+    // Click its visible centre so any scroll is caused by the panel itself.
+    const recheck = await p.locator(".wfoot__acts .btn:has(svg)").boundingBox();
+    assert.equal(await p.locator(".wel").evaluate((el) => el.scrollTop), 0, "welcome starts at the top");
+    await p.mouse.click(recheck.x + recheck.width / 2, recheck.y + recheck.height / 2);
     await p.waitForFunction(() => {
       const s = window.__zmc.shadow;
-      return s.querySelectorAll(".wrow").length >= 4 && !s.querySelector(".wrow--pending") && !s.querySelector(".sk");
+      return [...s.querySelectorAll(".wcard__stl")].some((e) => e.textContent.includes("agy acp --login"))
+        && s.querySelectorAll(".wrow").length >= 4 && !s.querySelector(".wrow--pending") && !s.querySelector(".sk");
     });
     await p.waitForTimeout(150);
     assert.deepEqual(await p.evaluate(OVERFLOW), []);
@@ -1332,7 +1426,7 @@ for (const width of [400, 630]) {
         stlInside: stl.getBoundingClientRect().right <= sr.right + 0.5,
       };
     }));
-    assert.equal(cards.length, 5);
+    assert.equal(cards.length, 6);
     for (const c of cards) {
       assert.equal(c.stVisible, true);
       assert.equal(c.stInside, true);

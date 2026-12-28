@@ -16,6 +16,7 @@ class ChatPlugin {
   /** Milliseconds spent reading plugin.js, in startup (of it, registering the Settings pane), and in loading panel.js for the panel or the pane: the budget tests' numbers. */
   readonly timing = { loadMs: 0, startupMs: 0, paneRegisterMs: 0, panelLoadMs: null as number | null, paneLoadMs: null as number | null };
   private panelModule: any = null;
+  private readonly history = { listeners: new Set<() => void>() };
   /** The reader's Translate (panel.js createTranslate), made on its first press. */
   private translate: ReturnType<typeof import("./panel.ts").createTranslate> | null = null;
 
@@ -49,7 +50,7 @@ class ChatPlugin {
   }
 
   private loadPanel(win: any, shadow: ShadowRoot): Panel {
-    return this.module().createPanel({ id: this.init.id, version: this.init.version, win, dataDir: PathUtils.join(Zotero.Profile.dir, "zotero-chat"), shadow });
+    return this.module().createPanel({ id: this.init.id, version: this.init.version, win, dataDir: PathUtils.join(Zotero.Profile.dir, "zotero-chat"), history: this.history, shadow });
   }
 
   /**
@@ -83,7 +84,7 @@ class ChatPlugin {
     const t0 = Date.now();
     const scope: any = { Zotero, Services, ChromeUtils, IOUtils, PathUtils, Components, Cc, Ci };
     Services.scriptloader.loadSubScript(this.init.rootURI + "panel.js", scope);
-    const pane = scope.ZoteroChatPanel.createSettingsPane({ version: this.init.version, win, dataDir: PathUtils.join(Zotero.Profile.dir, "zotero-chat"), root, known: (b: string) => this.knownCatalog(b) });
+    const pane = scope.ZoteroChatPanel.createSettingsPane({ version: this.init.version, win, dataDir: PathUtils.join(Zotero.Profile.dir, "zotero-chat"), history: this.history, root, known: (b: string) => this.knownCatalog(b) });
     this.timing.paneLoadMs = Date.now() - t0;
     // Zotero sends "unload" to the pane's elements when the Settings window closes.
     root.addEventListener("unload", () => pane.dispose(), { once: true });
@@ -100,7 +101,7 @@ class ChatPlugin {
    */
   private onSelectionPopup = (event: any): void => {
     const s = prefs.json<{ translate?: boolean; uiLanguage?: string; backend?: string }>("settings", {});
-    if (!event.params?.annotation?.text?.trim() || s.translate === false || s.backend === "custom") return;
+    if (!event.params?.annotation?.text?.trim() || s.translate === false || s.backend === "custom" || s.backend === "antigravity") return;
     const box = event.doc.createElement("div");
     const b = event.doc.createElement("button");
     b.className = "toolbar-button wide-button";

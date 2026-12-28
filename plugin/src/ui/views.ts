@@ -1,6 +1,7 @@
 // The panel's other screens: the empty state, history, settings, and the doctor/status view.
 // Each is a plain function returning an element and a `refresh` where it has data to reload.
 import type { BackendId, DoctorCheck, PanelHost, SavedSession } from "../types.ts";
+import type { Chat } from "./chat.ts";
 import { cleanTitle, copyText, dayGroup, env, errMessage, h, icon, isMac, relTime, setKids, slotLabel, svg } from "./dom.ts";
 import { shortPath } from "./settings-model.ts";
 import { skillLabel } from "./skills-model.ts";
@@ -9,8 +10,8 @@ import type { Key } from "../i18n.ts";
 import type { Pinned } from "./skills-model.ts";
 
 // Product names stay as they are; "Custom" is a word, so it is looked up each time it is drawn.
-export const BACKEND_LABEL: Record<BackendId, string> = { "claude-code": "Claude Code", codex: "Codex", pi: "pi", opencode: "OpenCode", get custom() { return t("agent.custom.tab"); } };
-export const BACKENDS: BackendId[] = ["claude-code", "codex", "pi", "opencode", "custom"];
+export const BACKEND_LABEL: Record<BackendId, string> = { "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity", pi: "pi", opencode: "OpenCode", get custom() { return t("agent.custom.tab"); } };
+export const BACKENDS: BackendId[] = ["claude-code", "codex", "antigravity", "pi", "opencode", "custom"];
 
 /**
  * The logo (assets/logo.svg): a hollow square chat box with a small tail, and a red Z in it (--brand: the accent setting never recolours it). It follows the theme. The parts
@@ -109,7 +110,10 @@ export function frame(title: string, back: () => void, ...body: (HTMLElement | n
 
 // ───────────────────────────── history ─────────────────────────────
 
-export function historyView(host: PanelHost, o: { current(): string | null; back(): void; resume(s: SavedSession): void; deleted(id: string): void; renamed?(s: SavedSession): void }): { el: HTMLElement; refresh(): void } {
+export function historyView(host: PanelHost, o: {
+  current(): string | null; back(): void; resume(s: SavedSession): void;
+  deleted(id: string): void; live(id: string): Chat | undefined;
+}) {
   const list = h("div.hist__list");
   const q = h("input.input", { type: "search", placeholder: t("history.search"), "aria-label": t("history.search") }) as HTMLInputElement;
   let all: SavedSession[] | null = null;
@@ -131,14 +135,18 @@ export function historyView(host: PanelHost, o: { current(): string | null; back
     renaming = null;
     if (!v || v === s.title) { paint(); return; }
     let done: SavedSession | null = null;
-    try { await host.renameSession(s.id, v); done = { ...s, title: v, titleLocked: true }; }
+    try {
+      const live = o.live(s.id);
+      if (live) await live.rename(v);
+      else await host.renameSession(s.id, v);
+      done = { ...s, title: v, titleLocked: true };
+    }
     catch (e) {
       setKids(list, h("div.vwerr", { role: "alert" }, t("history.renameFailed", { error: errMessage(e) })));
       env.win.setTimeout(paint, 2500);
       return;
     }
     all = (all ?? []).map((x) => (x.id === done!.id ? done! : x));
-    o.renamed?.(done);
     paint();
   };
 
@@ -160,6 +168,8 @@ export function historyView(host: PanelHost, o: { current(): string | null; back
       const g = dayGroup(s.updatedAt);
       if (g !== group) { group = g; out.push(h("div.hist__group", null, g)); }
       const isCur = o.current() === s.id;
+      const activity = o.live(s.id)?.activity;
+      const status = activity ? t(activity === "waiting" ? "history.waiting" : "history.running") : "";
       if (confirming === s.id) {
         out.push(h("div.hrow.hrow--confirm", { role: "group", "aria-label": t("history.deleteAsk", { title: s.title }) },
           h("span.hrow__q", null, t("history.deleteThis")),
@@ -181,20 +191,21 @@ export function historyView(host: PanelHost, o: { current(): string | null; back
           h("button.btn.btn--sm", { type: "button", onclick: () => { renaming = null; paint(); } }, t("common.cancel"))));
         continue;
       }
-      const cmd = host.resumeCommand(s);
+      const cmd = !activity && host.resumeCommand(s);
       const done = copied === s.id;
       out.push(h(`div.hrow${isCur ? ".hrow--on" : ""}`, null,
         h("button.hrow__main", { type: "button", onclick: () => o.resume(s), ...(isCur ? { "aria-current": "true" } : {}) },
           h("span.hrow__t", null, s.title || t("history.untitled")),
-          h("span.hrow__m", null, `${BACKEND_LABEL[s.backend] ?? s.backend} · ${relTime(s.updatedAt)}`),
+          h("span.hrow__m", null, `${BACKEND_LABEL[s.backend] ?? s.backend} · ${status || relTime(s.updatedAt)}`),
           s.cwd ? h("span.hrow__f", { title: s.cwd }, icon("folder"), h("span", null, shortPath(s.cwd, 30))) : null),
         cmd ? h(`button.${done ? "lnk.hrow__copied" : "iconbtn.iconbtn.iconbtn--sm.hrow__cmd"}`, { type: "button", title: t("history.copyCmd"), "aria-label": done ? t("common.copied") : t("history.copyCmdFor", { title: s.title || t("history.chat") }), onclick: () => void copyCmd(s, cmd) }, icon(done ? "check" : "terminal"), done ? t("common.copied") : null) : null,
         h("button.iconbtn.iconbtn--sm.hrow__ren", { type: "button", "aria-label": t("history.renameFor", { title: s.title || t("history.chat") }), title: t("history.rename"), onclick: () => { renaming = s.id; renameDraft = s.title; paint(); env.win.setTimeout(() => (list.querySelector(".hrow__edit") as HTMLInputElement | null)?.select(), 0); } }, icon("pencil")),
-        h("button.iconbtn.iconbtn--sm.hrow__del", { type: "button", "aria-label": t("history.deleteFor", { title: s.title || t("history.chat") }), title: t("common.delete"), onclick: () => { confirming = s.id; paint(); } }, icon("trash"))));
+        h("button.iconbtn.iconbtn--sm.hrow__del", { type: "button", disabled: !!activity, "aria-label": t("history.deleteFor", { title: s.title || t("history.chat") }), title: status || t("common.delete"), onclick: () => { confirming = s.id; paint(); } }, icon("trash"))));
     }
     setKids(list, out);
   };
   const del = async (s: SavedSession) => {
+    if (o.live(s.id)?.busy) { confirming = null; paint(); return; }
     try { await host.deleteSession(s.id); } catch (e) { confirming = null; all = (all ?? []); setKids(list, h("div.vwerr", { role: "alert" }, t("history.deleteFailed", { error: errMessage(e) }))); env.win.setTimeout(paint, 2500); return; }
     all = (all ?? []).filter((x) => x.id !== s.id);
     confirming = null;
@@ -210,7 +221,12 @@ export function historyView(host: PanelHost, o: { current(): string | null; back
   };
   q.addEventListener("input", paint);
   const el = frame(t("history.title"), o.back, h("div.hist__search", null, q), list);
-  return { el, refresh };
+  const activityChanged = (s: SavedSession) => {
+    if (!all) return;
+    all = all.map((entry) => entry.id === s.id ? s : entry);
+    if (!renaming && !confirming) paint();
+  };
+  return { el, refresh, activityChanged };
 }
 
 // ───────────────────────────── status (the doctor) ─────────────────────────────

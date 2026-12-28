@@ -86,12 +86,12 @@ test("speed: arranging 418 models and 200 searches stay well under a frame", () 
 test("agents: ready ones first, built-in before custom; those not set up fold away; the current one always stays", () => {
   const a = (id: string, available?: boolean) => ({ id, available });
   const names = (g: ReturnType<typeof agentGroups>) => [g.builtin, g.custom, g.off].map((l) => l.map((x) => x.id).join(","));
-  const today = [a("claude-code", true), a("codex", false), a("pi", true), a("opencode", true), a("custom", false)];
+  const today = [a("claude-code", true), a("codex", false), a("antigravity", true), a("pi", true), a("opencode", true), a("custom", false)];
   let g = agentGroups(today, "claude-code");
-  assert.deepEqual(names(g), ["claude-code,pi,opencode", "", "codex,custom"]);
+  assert.deepEqual(names(g), ["claude-code,antigravity,pi,opencode", "", "codex,custom"]);
   assert.equal(g.heading, false, "no custom agent listed: no heading");
   g = agentGroups(today, "codex");
-  assert.deepEqual(names(g), ["claude-code,codex,pi,opencode", "", "custom"], "the current agent stays in place even when it is not ready");
+  assert.deepEqual(names(g), ["claude-code,codex,antigravity,pi,opencode", "", "custom"], "the current agent stays in place even when it is not ready");
   g = agentGroups([a("custom-b"), a("custom-a", false), a("pi"), a("custom", true), a("codex", false)], "pi");
   assert.deepEqual(names(g), ["pi", "custom-b,custom", "codex,custom-a"], "unknown status counts as listed; built-ins lead every group");
   assert.equal(g.heading, true, "custom agents beside built-in ones get a heading");

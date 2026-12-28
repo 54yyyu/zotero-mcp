@@ -2,6 +2,22 @@
 import type { Catalog } from "../i18n.ts";
 
 const ja: Catalog = {
+  "agent.agt.install": "Antigravity CLI（agy）をインストールしてください。",
+  "agent.agt.account": "Google のサブスクリプション",
+  "agent.agt.login": "必要に応じて `agy acp --login` でログインしてください。",
+  "agent.agt.translate": "Antigravity ではテキストを選択し、チャットで翻訳を依頼してください。",
+  "pick.fastHint": "応答を速めます。利用枠を多く消費します。",
+  "pick.fastMissing": "このモデルまたはセッションでは Fast を利用できません。",
+  "history.running": "回答中",
+  "history.waiting": "承認待ち",
+  "voice.start": "音声入力（Windows のローカル認識）",
+  "voice.stop": "音声入力を停止",
+  "voice.starting": "マイクを起動中…",
+  "voice.listening": "音声入力中です。マイクを押すと終了します。",
+  "voice.error": "マイク、権限、Windows の音声認識言語を確認してください。",
+  "voice.empty": "音声を認識できませんでした。もう一度お試しください。",
+  "voice.finishing": "音声入力を終了中…",
+
   // problem
   "problem.zoteroApi.title": "ローカル API が応答しません。Zotero を再起動してください",
   "problem.zoteroApi.help": "長時間起動している Zotero は、ローカル API が応答しなくなることがあります。Zotero を再起動（いったん終了してから開き直す）してから、「再確認」を押してください。それでも解決しない場合は、Zotero の「設定」>「詳細」で「このコンピュータ上の他のアプリケーションが Zotero と通信できるようにする」をオンにしてください。",

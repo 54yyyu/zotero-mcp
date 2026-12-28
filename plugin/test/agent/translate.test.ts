@@ -58,13 +58,13 @@ test("translate settings are validated like the others: defaults, a known langua
   const d = withDefaults({}, "de-DE");
   assert.equal(d.translate, true);
   assert.equal(d.translateTo, "de");
-  assert.deepEqual(d.translateModel, { "claude-code": "", codex: "", pi: "", opencode: "", custom: "" });
+  assert.deepEqual(d.translateModel, { "claude-code": "", codex: "", pi: "", opencode: "", antigravity: "", custom: "" });
   const s = withDefaults({ translate: false, translateTo: "ko", translateModel: { codex: "gpt-6-luna" } as never }, "de-DE");
-  assert.deepEqual([s.translate, s.translateTo, s.translateModel], [false, "ko", { "claude-code": "", codex: "gpt-6-luna", pi: "", opencode: "", custom: "" }]);
+  assert.deepEqual([s.translate, s.translateTo, s.translateModel], [false, "ko", { "claude-code": "", codex: "gpt-6-luna", pi: "", opencode: "", antigravity: "", custom: "" }]);
   const bad = withDefaults({ translate: "yes" as never, translateTo: "klingon" }, "ja");
   assert.deepEqual([bad.translate, bad.translateTo], [true, "ja"]);
   assert.deepEqual(setFlag("translate", false), { translate: false });
-  assert.deepEqual(setPerBackend(defaultSettings(), "translateModel", "pi", "small").translateModel, { "claude-code": "", codex: "", pi: "small", opencode: "" });
+  assert.deepEqual(setPerBackend(defaultSettings(), "translateModel", "pi", "small").translateModel, { "claude-code": "", codex: "", pi: "small", opencode: "", antigravity: "" });
 });
 
 test("a locked session: Claude's prompt is replaced and it has no tools; Codex is read-only; pi runs without tools", async () => {

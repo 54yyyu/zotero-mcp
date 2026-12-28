@@ -88,7 +88,7 @@ export type ChatEvent =
 
 // ───────────────────────────── agent/ ─────────────────────────────
 
-export type BuiltinBackendId = "claude-code" | "codex" | "pi" | "opencode";
+export type BuiltinBackendId = "claude-code" | "codex" | "pi" | "opencode" | "antigravity";
 export type BackendId = BuiltinBackendId | "custom";
 export type BackendValues<T> = Record<BuiltinBackendId, T> & Partial<Record<"custom", T>>;
 
@@ -132,6 +132,8 @@ export interface StartOpts {
    * exported for other tools cannot silently turn a subscription chat into API billing. "api-key" leaves env alone.
    */
   auth?: "subscription" | "api-key";
+  /** Codex subscription speed, independent of reasoning effort. Omitted follows the bridge. */
+  fast?: boolean;
   /** Folders put first on the agent's PATH: where zotero-cli lives when the login PATH lacks it (`~/.local/bin` right after the plugin installed it). */
   path?: string[];
   /** A throwaway session (reading a catalog): the backend is asked not to keep it. Claude honours that; Codex and pi cannot, so their probe leaves one small session file. */
@@ -167,6 +169,8 @@ export interface AgentSession {
   /** Reasoning effort levels the backend offers (Claude's effort, pi's thinking level, Codex's low..max); empty when it has none. */
   efforts(): ModeOption[];
   currentEffort(): string | undefined;
+  currentFast?(): boolean | undefined;
+  setFast?(on: boolean): Promise<void>;
   setModel(id: string): Promise<void>;
   setMode(id: string): Promise<void>;
   setEffort(id: string): Promise<void>;
@@ -207,6 +211,7 @@ export interface AgentRuntime {
 // ─────────────────── process spawning (injected into agent/) ───────────────────
 
 export interface Proc {
+  readonly drained?: Promise<unknown>;
   readonly pid: number;
   write(data: string): void;
   /** Called with each complete stdout line (no newline). */
@@ -298,6 +303,7 @@ export interface PanelSettings {
   model: BackendValues<string>;
   mode: BackendValues<string>;
   effort: BackendValues<string>;
+  codexFast?: boolean;
   /** Per backend: run on the user's subscription (bridge login) or on an API key kept in the OS keychain. */
   auth: BackendValues<"subscription" | "api-key">;
   prompts: PromptEntry[];
@@ -386,7 +392,13 @@ export interface DoctorCheck {
 }
 
 /** What `ui/` needs from the outside world. Implemented by zotero/host.ts; ui/ ships a fake for preview and tests. */
+export interface Dictation {
+  stop(): void;
+  readonly done: Promise<void>;
+}
+
 export interface PanelHost {
+  dictate?(ready: () => void, text: (phrase: string) => void): Dictation;
   runtime: AgentRuntime;
   skills: SkillHost;
 
@@ -425,6 +437,8 @@ export interface PanelHost {
 
   /** Delete every saved chat. */
   clearHistory(): Promise<void>;
+  /** Hosts with multiple windows notify all panels, including the one that requested the clear. */
+  onHistoryClear?(cb: () => void): () => void;
   /** Show the chat folder in the file manager. */
   revealWorkspace(): Promise<void>;
   /** Back to the defaults (keeps API keys and history). */
@@ -462,4 +476,4 @@ export type SettingsHost = Pick<PanelHost, "getSettings" | "setSettings" | "rese
   | "about" | "chooseFolder" | "chooseImage" | "loadImage" | "removeImage" | "locale" | "theme" | "onThemeChange" | "onSettingsChange" | "skills"> & { runtime: Pick<AgentRuntime, "detect" | "catalog" | "cached"> };
 
 /** The only function the UI layer exports to the bootstrap: render into a shadow root, return a disposer. `runPrompt` runs the prompt or skill pinned to that slot. */
-export type MountPanel = (root: ShadowRoot, host: PanelHost) => { dispose(): void; focusComposer(): void; runPrompt(slot: number): void };
+export type MountPanel = (root: ShadowRoot, host: PanelHost) => { dispose(): void; focusComposer(): void; stopDictation(): void; runPrompt(slot: number): void };

@@ -8,6 +8,12 @@ export const CONTEXT_TAG = "zotero-context";
 /** The wrapper around the brief when it has to ride on the first prompt (codex, pi). */
 const BRIEF_TAG = "zotero-panel-brief";
 
+/** Some bridges use a truncated copy of the prompt as a title, including our wrappers. */
+export function isPromptEchoTitle(title: string): boolean {
+  const start = title.trimStart();
+  return start.startsWith(`<${BRIEF_TAG}>`) || start.startsWith(`<${CONTEXT_TAG}>`);
+}
+
 /** Citation link shapes the agent is told to write; the UI turns them into chips and opens them. */
 const CITATION_EXAMPLES = {
   pdf: "[Pager et al. 2009, p.8](zotero://open-pdf/library/items/ATTKEY?page=8&quote=white%20applicants%20with%20a%20criminal%20record%20were%20called%20back)",

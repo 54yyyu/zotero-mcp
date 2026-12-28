@@ -133,6 +133,7 @@ export function settingsView(host: SettingsHost, o: SettingsDeps): { el: HTMLEle
 
   function signIn(s: PanelSettings): HTMLElement {
     const b = s.backend;
+    if (b === "antigravity") return sub(t("settings.subscription"), hint(t("agent.agt.account")), hint(t("agent.agt.login")));
     if (ownProviders(b)) return sub(t("settings.signIn"), hint(t(b === "pi" ? "settings.signIn.pi" : "settings.signIn.opencode")));
     const mode = s.auth[b] ?? "subscription";
     const st = o.statuses()?.find((x) => x.id === b);
@@ -162,6 +163,7 @@ export function settingsView(host: SettingsHost, o: SettingsDeps): { el: HTMLEle
   function translate(s: PanelSettings): HTMLElement {
     const b = s.backend;
     if (b === "custom") return section(t("settings.translate"), t("agent.custom.noTranslate"));
+    if (b === "antigravity") return section(t("settings.translate"), t("agent.agt.translate"));
     const cat = cats.get(b);
     const models = cat?.state === "ok" ? cat.catalog.models : [];
     const chosen = s.translateModel[b] ?? "";

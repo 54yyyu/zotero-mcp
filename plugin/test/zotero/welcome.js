@@ -28,13 +28,15 @@ async function main(ctx) {
     check(r.left >= zmcRect.left - 1 && r.right <= zmcRect.right + 1, `${el.className} fits inside panel: [${r.left}, ${r.right}] vs [${zmcRect.left}, ${zmcRect.right}]`);
   }
 
-  // the agent cards: the three built-ins and the user-configured one (#813), one chosen, choosing another is saved
-  check($$(".wcard").length === 5 && $$(".wcard[aria-checked=true]").length === 1, "five cards, one chosen");
+  // Five built-ins plus the user-configured agent. Restore the actual initial selection after the test.
+  check($$(".wcard").length === 6 && $$(".wcard[aria-checked=true]").length === 1, "six cards, one chosen");
+  check($$(".wcard__t").some((t) => t.textContent === "Antigravity"), "Antigravity is available on the welcome screen");
   const before = host.getSettings().backend;
+  const previousLabel = $(".wcard[aria-checked=true] .wcard__t").textContent;
   const other = $$(".wcard").find((c) => c.getAttribute("aria-checked") === "false");
   other.click();
   await ctx.waitFor(() => host.getSettings().backend !== before, "choice saved");
-  $$(".wcard").find((c) => c.textContent.includes(before === "claude-code" ? "Claude Code" : "pi")).click();
+  $$(".wcard").find((c) => c.querySelector(".wcard__t").textContent === previousLabel).click();
   await ctx.waitFor(() => host.getSettings().backend === before, "choice restored");
   out.cards = "ok";
 

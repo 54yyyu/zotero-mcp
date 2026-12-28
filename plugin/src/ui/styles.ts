@@ -204,13 +204,23 @@ const BASE = `
 .zmc .pick__t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .zmc .pick .pick__chev { width: 12px; height: 12px; color: var(--ink-faint); }
-.zmc .pick__e { flex: none; color: var(--ink-faint); }
+.zmc .pick__e { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; color: var(--ink-faint); }
 .zmc .pick--model { gap: 6px; }
-.zmc .pick--mode { flex: none; border-color: var(--rule); }
+.zmc .pick--mode { flex: none; max-width: 32%; border-color: var(--rule); }
 .zmc .pick--m-plan, .zmc .pick--m-acceptEdits { color: var(--info); border-color: color-mix(in srgb, var(--info) 40%, transparent); }
 .zmc .pick--m-bypassPermissions { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
-@container zmc (max-width: 400px) { .zmc .pick--mode .pick__t { display: none; } }
-@container zmc (max-width: 340px) { .zmc .pick--model .pick__chev { display: none; } }
+@container zmc (max-width: 440px) { .zmc .pick--mode .pick__t { display: none; } }
+@container zmc (max-width: 360px) {
+  .zmc .dock { padding-inline: var(--s2); }
+  .zmc .ctools { gap: 2px; }
+  .zmc .pick { padding-inline: var(--s1); gap: var(--s1); }
+  .zmc .pick--model .pick__chev { display: none; }
+}
+@container zmc (max-width: 279px) {
+  .zmc .ctools { flex-wrap: wrap; }
+  .zmc .pick--model { flex: 1 1 calc(100% - 36px); }
+}
+.zmc .iconbtn.mic[aria-pressed="true"] { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); border-radius: 50%; }
 .zmc .send { flex: none; width: var(--h-md); height: var(--h-md); display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: var(--ink); color: var(--paper); transition: background var(--ease), color var(--ease); }
 
 .zmc .send:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 82%, var(--paper)); }
@@ -297,6 +307,8 @@ const BASE = `
 .zmc .menu__item { display: flex; align-items: flex-start; gap: var(--s2); width: 100%; min-height: var(--h-row); padding: var(--s2); border: 0; border-radius: var(--r1); background: none; text-align: left; color: var(--ink); transition: background var(--ease); }
 .zmc :is(.menu__item, .mdd__cur):is(:hover, :focus-visible) { background: var(--tint-hover); outline: none; }
 .zmc .menu__check { flex: none; width: 14px; margin-top: 2px; color: var(--ink-muted); }
+.zmc .menu__item[role="switch"] > svg { width: 14px; height: 14px; margin-top: 2px; }
+.zmc .menu__item[role="switch"] > .menu__tx { flex: 1; overflow-wrap: anywhere; }
 .zmc .menu__tx { display: flex; flex-direction: column; min-width: 0; }
 .zmc .menu__t { overflow-wrap: anywhere; }
 .zmc .menu__d { font-size: var(--fs-2); color: var(--ink-muted); line-height: 1.4; }

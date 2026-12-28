@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { AcpClient } from "../../src/agent/acp.ts";
+import { BACKENDS } from "../../src/agent/backends.ts";
+import { AcpAgentSession } from "../../src/agent/session.ts";
+import { createNodeSpawner } from "../node-spawner.ts";
 import { CATALOG_CLEANUP, createRuntime } from "../../src/agent/index.ts";
 import type { AgentSession, ChatEvent, StartOpts } from "../../src/types.ts";
 import { alive, cleanupTemp, collect, fakeBin, fakeBridgeDir, hermeticSpawner, tempDir, textOf, waitFor } from "./helpers.ts";
@@ -424,6 +429,23 @@ describe("model, mode and brief", () => {
     const { events } = collect(session);
     await session.prompt({ text: "SCENARIO:brief" });
     assert.equal(textOf(events), `brief=${BRIEF}|prompt=SCENARIO:brief`);
+  });
+
+  it("drops Codex titles copied from the brief or context but still accepts a real summary", async (t) => {
+    // Run the mock bridge directly so this regression also runs on Windows without symlink privileges.
+    const cwd = tempDir("zmc-title-");
+    const client = await AcpClient.spawn({
+      spawner: createNodeSpawner(), command: process.execPath, cwd, env: { MOCK_VARIANT: "codex" },
+      args: [fileURLToPath(new URL("../mock-agent.mjs", import.meta.url))],
+    });
+    const session = await AcpAgentSession.open(client, BACKENDS.codex, { backend: "codex", cwd, brief: BRIEF.repeat(6) });
+    t.after(() => session.close());
+    const { events } = collect(session);
+    await session.prompt({ text: "SCENARIO:echotitle" });
+    await session.prompt({ text: "  <zotero-context>\nPaper\n</zotero-context>\nSCENARIO:echotitle" });
+    assert.deepEqual(ofType(events, "session_title"), []);
+    await session.prompt({ text: "SCENARIO:title" });
+    assert.deepEqual(ofType(events, "session_title").map((e) => e.title), ["Mock agent's summary title"]);
   });
 
   it("codex/pi get the brief once, on the first prompt only", async () => {

@@ -1,7 +1,7 @@
 // The panel: `mountPanel(root, host)` renders into a shadow root and returns its handle. This file wires
 // the parts together: header, the feed and composer (the chat), and the other screens. The conversation is
 // in chat.ts, setup health in health.ts, and the DOM of each part in messages / composer / views.
-import type { BackendId, Catalog, MountPanel, PanelHost, ZoteroRef } from "../types.ts";
+import type { BackendId, Catalog, MountPanel, PanelHost, SavedSession, ZoteroRef } from "../types.ts";
 import { STYLES } from "./styles.ts";
 import { Look } from "./appearance.ts";
 import { clear, cleanTitle, clip, copyText, env, errMessage, h, icon, initEnv, setKids } from "./dom.ts";
@@ -9,7 +9,8 @@ import { Composer } from "./composer.ts";
 import { imageChips, imageFiles } from "./images.ts";
 import { chatStats, contextFill, sentLine } from "./economy.ts";
 import type { Choices, SlashItem } from "./composer.ts";
-import { Chat } from "./chat.ts";
+import type { Chat } from "./chat.ts";
+import { Conversations } from "./conversations.ts";
 import { ChipState } from "./context.ts";
 import { BLOCKING, Health } from "./health.ts";
 import { Feed } from "./messages.ts";
@@ -34,7 +35,9 @@ class Panel {
   readonly handle: ReturnType<MountPanel>;
   private root: ShadowRoot;
   private host: PanelHost;
-  private chat: Chat;
+  private conversations: Conversations;
+  private get chat(): Chat { return this.conversations.current; }
+  private drafts = new Map<string, string>();
   private health: Health;
   private chips: ChipState;
   // Drawn by build(), and again when the interface language changes (relabel).
@@ -54,7 +57,7 @@ class Panel {
   private look!: Look;
 
   private view: View = "chat";
-  private activeView: { render?: () => void; refresh?: () => void } | null = null;
+  private activeView: { render?: () => void; refresh?: () => void; activityChanged?: (s: SavedSession) => void } | null = null;
   private pendingRender = false;
   private emptyShown: boolean | null = null;
   private autoPicked = false;
@@ -70,8 +73,10 @@ class Panel {
     this.chips = new ChipState(host);
     this.seenImage = host.getSettings().appearance.image;
     this.health = new Health(host, () => this.onHealth());
-    this.chat = new Chat({
+    this.conversations = new Conversations({
       host,
+      activityChanged: (s) => this.activeView?.activityChanged?.(s),
+      codexUsesApiKey: () => this.codexUsesApiKey(),
       onChange: () => this.scheduleRender(),
       blockReason: () => this.health.blockReason(),
       turnEnded: (stop) => this.feed.announce(stop === "end_turn" ? t("chat.answerFinished") : t("chat.turnEnded")),
@@ -86,6 +91,7 @@ class Panel {
 
     this.disposers.push(host.onContextChange(() => this.refreshChips()), host.onThemeChange(() => { this.app.dataset.theme = host.theme(); }),
       host.onSettingsChange(() => this.onOutsideSettings()));
+    if (host.onHistoryClear) this.disposers.push(host.onHistoryClear(() => this.onCleared()));
     this.refreshChips();
     this.onHealth();
     this.applyBehavior();
@@ -98,6 +104,7 @@ class Panel {
       dispose: () => this.dispose(),
       focusComposer: () => { if (this.view !== "welcome") this.show("chat"); if (this.view === "chat") this.composer.focus(); },
       runPrompt: (slot) => this.runPinned(slot),
+      stopDictation: () => this.composer.stopDictation(),
     };
   }
 
@@ -122,6 +129,7 @@ class Panel {
       explain: () => this.send(t("answer.explainPrompt"), false), // the last answer again, the way a good teacher would start
     });
     this.composer = new Composer({
+      dictate: host.dictate,
       search: (q) => host.search(q),
       chipFor: (hit) => host.chipFor(hit),
       open: (t) => void this.open(t),
@@ -130,18 +138,32 @@ class Panel {
       onAddChip: (c) => { this.chips.add(c); this.refreshChips(); },
       onDrop: async (data) => {
         // Only the host reads a drop: Zotero's drag formats are not the UI's business.
+        const chips = this.chips;
         const dropped = await host.dropChips(data).catch(() => []);
-        for (const c of dropped) this.chips.add(c, true);
         const pics = await imageChips(imageFiles(data)); // pictures are for the next message only, like a paste
-        for (const c of pics) this.chips.add(c);
+        if (chips !== this.chips) return 0;
+        for (const c of dropped) chips.add(c, true);
+        for (const c of pics) chips.add(c);
         if (dropped.length || pics.length) this.refreshChips();
         return dropped.length + pics.length;
       },
-      onPasteImages: (files) => void imageChips(files).then((pics) => { for (const c of pics) this.chips.add(c); if (pics.length) this.refreshChips(); }),
+      onPasteImages: async (files) => {
+        const chips = this.chips;
+        const pics = await imageChips(files);
+        if (chips !== this.chips) return;
+        for (const c of pics) chips.add(c);
+        if (pics.length) this.refreshChips();
+      },
       onRemoveChip: (c) => { this.chips.remove(c); this.refreshChips(); },
       onTogglePin: (c) => { this.chips.togglePin(c); this.refreshChips(); },
       onPick: (kind, id) => void this.pick(kind, id),
-      loadChoices: async () => { await this.loadCatalog(true); return this.choices(); },
+      loadChoices: async () => {
+        const chat = this.chat;
+        // An old cached catalog predates Fast. Use the active subscription's actual capabilities.
+        if (chat.backend === "codex" && host.getSettings().auth.codex === "subscription" && !this.health.blockReason()) await chat.ensureSession();
+        else await this.loadCatalog(true);
+        return this.choices();
+      },
       switchAgent: (id) => this.switchAgent(id),
       hasMessages: () => this.chat.tr.messages.length > 0,
       onFirstFocus: () => { if (!this.chat.session && !this.chat.starting && !this.health.blockReason()) void this.chat.ensureSession().catch(() => {}); },
@@ -193,6 +215,8 @@ class Panel {
 
   /** `at`: a card to scroll to (the empty state's Edit opens Settings at Skills and prompts). */
   private show(v: View, at?: string): void {
+    if (v !== "chat") this.composer.stopDictation();
+    this.conversations.cancelOpen();
     // Until the welcome is finished or skipped it stands in for the chat.
     if (v === "chat" && !this.host.getSettings().welcomed) v = "welcome";
     this.view = v;
@@ -207,10 +231,17 @@ class Panel {
     const back = () => this.show("chat");
     const host = this.host;
     const screen =
-      v === "history" ? historyView(host, { current: () => this.chat.saved?.id ?? null, back, resume: (s) => void this.openSaved(s), deleted: (id) => { if (this.chat.saved?.id === id) void this.newChat(); }, renamed: (s) => this.chat.adoptRename(s.id, s.title) })
+      v === "history" ? historyView(host, {
+        current: () => this.chat.saved?.id ?? null, back, resume: (s) => void this.openSaved(s),
+        live: (id) => this.conversations.find(id),
+        deleted: (id) => {
+          this.drafts.delete(id);
+          if (this.chat.saved?.id === id) { this.chat.forget(); void this.newChat(); }
+        },
+      })
       : v === "welcome" ? welcomeView(host, this.health, { done: () => void this.finishWelcome(), recheck: () => void this.health.refresh(), changed: () => this.onSettings(), openSettings: () => this.show("settings") })
       : v === "status" ? statusView(host, { back, initial: this.health.checks, openSettings: () => this.show("settings"), changed: (c) => this.health.set(c) })
-      : settingsView(host, { back, statuses: () => this.health.statuses, refreshStatuses: () => void this.health.refreshStatuses().then(() => this.activeView?.render?.()), changed: () => this.onSettings(), cleared: () => this.onCleared(), look: this.look,
+      : settingsView(host, { back, statuses: () => this.health.statuses, refreshStatuses: () => void this.health.refreshStatuses().then(() => this.activeView?.render?.()), changed: () => this.onSettings(), cleared: host.onHistoryClear ? undefined : () => this.onCleared(), look: this.look,
         createSkill: () => void this.newChat().then(() => { this.composer.setText("/create-skill "); this.composer.focus(); }) });
     this.activeView = screen;
     this.viewEl.append(screen.el);
@@ -275,13 +306,10 @@ class Panel {
   }
 
   private async newChat(): Promise<void> {
-    await this.chat.reset();
-    this.chips.clearAll();
-    this.composer.clearDraft();
-    this.feed.clear();
+    const previous = this.chat;
+    this.conversations.newChat();
+    this.bindChat(previous);
     this.show("chat");
-    this.refreshChips();
-    this.render();
   }
 
   /**
@@ -289,20 +317,31 @@ class Panel {
    * saving: the list would get it back holding only what came after the clear.
    */
   private onCleared(): void {
-    if (!this.chat.saved) return;
-    this.chat.forget();
-    void this.chat.reset();
-    this.chips.clearAll();
+    const previous = this.chat;
+    this.conversations.clear();
+    this.drafts.clear();
+    if (previous !== this.chat) this.bindChat(previous);
+    if (this.view === "history") this.activeView?.refresh?.();
+  }
+
+  private bindChat(previous: Chat): void {
+    const draft = this.composer.ta.value;
+    if (previous.saved && draft) this.drafts.set(previous.saved.id, draft);
+    this.composer.clearDraft();
+    const id = this.chat.saved?.id;
+    if (id && this.drafts.has(id)) { this.composer.setText(this.drafts.get(id)!); this.drafts.delete(id); }
+    this.chips = new ChipState(this.host);
     this.feed.clear();
     this.refreshChips();
+    this.syncPickers();
     this.render();
   }
 
-  private async openSaved(s: Parameters<Chat["load"]>[0]): Promise<void> {
-    this.feed.clear();
-    await this.chat.load(s);
+  private async openSaved(s: SavedSession): Promise<void> {
+    const previous = this.chat;
+    if (!await this.conversations.open(s)) return;
+    if (this.chat !== previous) this.bindChat(previous);
     this.show("chat");
-    this.render();
     this.feed.toBottom(false);
   }
 
@@ -370,10 +409,14 @@ class Panel {
     if (this.view === "settings") this.activeView?.render?.();
   }
 
-  /** What the composer's pickers show: the live session's values, else the saved choice over the backend's catalog. */
+  private codexUsesApiKey(): boolean {
+    return /api key/i.test(this.health.statuses?.find((st) => st.id === "codex")?.account ?? "");
+  }
+
+  /** Show the live session's choices when available, otherwise use saved preferences and the catalog. */
   private choices(): Choices {
     const s = this.host.getSettings();
-    const b = s.backend;
+    const b = this.chat.backend;
     const sess = this.chat.session;
     const cat = this.catalogs.get(b);
     const saved = (k: "model" | "mode" | "effort") => s[k][b] || cat?.[k];
@@ -381,6 +424,8 @@ class Panel {
     const defaultModel = (sess?.backend === b ? sess.defaultModel() : undefined) ?? cat?.model;
     return {
       backend: sess?.backend ?? b,
+      ...(b === "codex" && s.auth.codex === "subscription" && !this.codexUsesApiKey()
+        ? { fast: sess?.currentFast?.() ?? null } : {}),
       agents: BACKENDS.map((id) => {
         const st = this.health.statuses?.find((x) => x.id === id);
         return { id, label: BACKEND_LABEL[id], available: st?.available, reason: st?.reason };
@@ -427,7 +472,19 @@ class Panel {
   }
 
   /** A choice from the pickers; the model "" is the agent's own default (the saved choice is cleared). */
-  private async pick(kind: "model" | "effort" | "mode", id: string): Promise<void> {
+  private async pick(kind: "model" | "effort" | "mode" | "fast", id: string): Promise<void> {
+    if (kind === "fast") {
+      const chat = this.chat;
+      try {
+        const live = await chat.ensureSession();
+        if (chat !== this.chat) return;
+        if (live.backend !== "codex" || this.host.getSettings().auth.codex !== "subscription" || this.codexUsesApiKey() || live.currentFast?.() === undefined || !live.setFast) throw new Error(t("pick.fastMissing"));
+        await live.setFast(id === "on");
+        await this.host.setSettings({ codexFast: id === "on" });
+      } catch (e) { if (chat === this.chat) this.warn(errMessage(e)); }
+      this.syncPickers();
+      return;
+    }
     try { await this.chat.pick(kind, id, kind === "model" && !id ? this.choices().defaultModel : id); } catch (e) { this.warn(t(kind === "model" ? "chat.switchModelFailed" : kind === "effort" ? "chat.switchEffortFailed" : "chat.switchModeFailed", { error: errMessage(e) })); }
     this.syncPickers();
   }
@@ -488,7 +545,10 @@ class Panel {
 
   /** A pinned skill runs on what is open, as `/name` would. */
   private async runSkill(name: string): Promise<void> {
-    if (!(await this.host.skills.list().catch(() => [])).some((k) => k.name === name)) { this.show("chat"); this.warn(t("chat.skillGone", { name })); return; }
+    const chat = this.chat;
+    const skills = await this.host.skills.list().catch(() => []);
+    if (chat !== this.chat) return;
+    if (!skills.some((k) => k.name === name)) { this.show("chat"); this.warn(t("chat.skillGone", { name })); return; }
     this.runText(`/${name}`);
   }
 
@@ -535,7 +595,7 @@ class Panel {
   }
 
   private dispose(): void {
-    void this.chat.dispose();
+    void this.conversations.dispose();
     for (const d of this.disposers.splice(0)) { try { d(); } catch { /* ignore */ } }
     this.composer.dispose();
     this.pendingRender = false;

@@ -2,6 +2,22 @@
 import type { Catalog } from "../i18n.ts";
 
 const zhHans: Catalog = {
+  "agent.agt.install": "请安装 Antigravity CLI（agy）。",
+  "agent.agt.account": "Google 订阅",
+  "agent.agt.login": "如未登录，请在终端运行 `agy acp --login`。",
+  "agent.agt.translate": "使用 Antigravity 时，请选中文字后在对话中请求翻译。",
+  "pick.fastHint": "加快回复，会消耗更多订阅额度。",
+  "pick.fastMissing": "当前模型或会话未提供 Fast。",
+  "history.running": "正在回答",
+  "history.waiting": "等待授权",
+  "voice.start": "语音输入（Windows 本地识别）",
+  "voice.stop": "结束语音输入",
+  "voice.starting": "正在启动麦克风…",
+  "voice.listening": "正在听写，再点麦克风结束。文字由你确认发送。",
+  "voice.error": "请检查麦克风权限、默认录音设备和 Windows 语音语言包。",
+  "voice.empty": "未识别到语音，请重试。",
+  "voice.finishing": "正在整理听写内容…",
+
   // problem
   "problem.zoteroApi.title": "请重启 Zotero：本地 API 无响应",
   "problem.zoteroApi.help": "Zotero 长时间运行后，本地 API 可能会停止响应。请重启 Zotero（退出后重新打开），然后点击“重新检查”。如果仍然失败，请在 Zotero 的“设置 > 高级”中勾选“允许此计算机上的其他应用程序与 Zotero 通讯”。",

@@ -10,7 +10,15 @@ import { PREFIX, prefs } from "./settings.ts";
 import { createStore } from "./store.ts";
 import { t } from "../i18n.ts";
 
-export function createSettingsHost(opts: { version: string; win: any; dataDir: string }) {
+export interface SettingsHostOptions {
+  version: string;
+  win: any;
+  dataDir: string;
+  // The Settings pane loads its own panel.js, so module state cannot share the write queue across windows.
+  history: { store?: ReturnType<typeof createStore>; listeners: Set<() => void> };
+}
+
+export function createSettingsHost(opts: SettingsHostOptions) {
   const { win, dataDir } = opts;
   // Where chats run. Visible and predictable (~/Documents/Zotero-Agent) rather than buried in the profile, so a chat can
   // be continued from a terminal; the user can point it anywhere in the settings.
@@ -23,7 +31,7 @@ export function createSettingsHost(opts: { version: string; win: any; dataDir: s
     return PathUtils.join(docs.exists() ? docs.path : home.path, "Zotero-Agent");
   };
   const chatFolder = () => settings().chatFolder || defaultFolder();
-  const store = createStore(PathUtils.join(dataDir, "sessions"));
+  const store = opts.history.store ??= createStore(PathUtils.join(dataDir, "sessions"));
   const images = createImages(win, dataDir);
   const skills = createSkills({ dataDir, win, defaultFolder });
 
@@ -50,7 +58,13 @@ export function createSettingsHost(opts: { version: string; win: any; dataDir: s
     async resetSettings() { write(""); await images.remove(); },
     setApiKey: keychain.setApiKey,
     hasApiKey: async (b: BackendId) => !!(await keychain.getApiKey(b)),
-    clearHistory: () => store.clearAll(),
+    clearHistory() {
+      // Queue deletion after pending saves. Stop every chat synchronously before the queue runs,
+      // so any history list refreshed by a listener reads the newly cleared store.
+      const cleared = store.clearAll();
+      for (const stop of opts.history.listeners) stop();
+      return cleared;
+    },
     async revealWorkspace() {
       await IOUtils.makeDirectory(chatFolder(), { createAncestors: true, ignoreExisting: true });
       Zotero.File.reveal(chatFolder());

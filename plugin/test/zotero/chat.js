@@ -80,5 +80,29 @@ async function main(ctx) {
   for (let i = 0; i < 40 && !(c.users === 3 && c.ends === 3); i++) { await ctx.sleep(250); c = await count(); }
   out.saved = c;
   check(c.sessions === 1 && c.users === 3 && c.ends === 3, "three turns saved: " + JSON.stringify(c));
+
+  // 7. The mock streams tick0 through tick199. Leave after the first ticks and wait for
+  // completion on disk before returning, so reopening the row cannot restart the prompt.
+  const [original] = await host.sessions();
+  await say("SCENARIO:slow");
+  await ctx.waitFor(() => running() && text().includes("tick1 "), "reply is streaming");
+  $('.hd button[aria-label="New chat"]').click();
+  await ctx.waitFor(() => !running() && !$(".msg"), "new chat starts empty");
+  $('.hd button[aria-label="History"]').click();
+  const row = () => $$(".hrow").find((r) => r.querySelector(".hrow__t")?.textContent === original.title);
+  await ctx.waitFor(() => row()?.querySelector(".hrow__del")?.disabled, "running chat cannot be deleted");
+  const events = await ctx.waitFor(async () => {
+    const events = await host.loadEvents(original.id);
+    return events.filter((e) => e.t === "turn_end").length === 4 && events;
+  }, "background turn saved", 30000);
+  const last = events.filter((e) => e.t === "turn_end").at(-1);
+  check(last.stop === "end_turn", "the background reply finished normally");
+  check(events.filter((e) => e.t === "user").length === 4, "the original prompt was sent once");
+  check(events.filter((e) => e.t === "text" && e.turn === last.turn).map((e) => e.delta).join("").includes("tick199"), "the final chunk reached the original chat");
+  await ctx.waitFor(() => row()?.querySelector(".hrow__del")?.disabled === false, "history reflects completion");
+  check(!$(".msg"), "the background reply did not enter the new chat");
+  row().querySelector(".hrow__main").click();
+  await ctx.waitFor(() => !running() && $(".msg--assistant") && text().includes("tick199"), "complete reply replays from history");
+  out.background = "ok";
   return out;
 }

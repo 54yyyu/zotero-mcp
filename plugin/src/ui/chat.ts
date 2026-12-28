@@ -16,6 +16,8 @@ export interface ChatDeps {
   onChange(): void;
   /** Why sending is impossible right now, or null. */
   blockReason(): string | null;
+  /** The CLI can report a key login before ACP has account information. */
+  codexUsesApiKey?(): boolean;
   /** A turn ended (for the screen-reader announcement). */
   turnEnded(stop: string): void;
   /** The session died or failed to start: look at the setup again. */
@@ -51,6 +53,8 @@ export class Chat {
   /** Chips this chat has shown in a sent message (id -> fingerprint): the composer stops showing them (isShown). */
   private shown = new Map<string, string>();
   private persister: Persister;
+  // The host serializes writes. Awaiting the last one also drains earlier events for this chat.
+  private written: Promise<void> = Promise.resolve();
   private d: ChatDeps;
 
   constructor(deps: ChatDeps) {
@@ -69,6 +73,17 @@ export class Chat {
 
   get busy(): boolean { return this.sending || this.tr.running !== null; }
 
+  get activity(): "running" | "waiting" | null {
+    if (!this.busy) return null;
+    for (let i = this.tr.messages.length - 1; i >= 0 && this.tr.running; i--) {
+      const m = this.tr.messages[i]!;
+      if (m.role !== "assistant" || m.id !== this.tr.running) continue;
+      if (m.blocks.some((b) => b.type === "permission" && b.resolved === undefined)) return "waiting";
+      break;
+    }
+    return "running";
+  }
+
   /** Fold an event into the transcript, ask for a render, and save it. */
   dispatch(ev: ChatEvent, persist = true): void {
     if (ev.t === "notice" && ev.compacted) { this.sent.clear(); this.shown.clear(); this.d.shownChanged(); } // the summary may have dropped what was sent
@@ -80,7 +95,7 @@ export class Chat {
   private write(ev: ChatEvent): void {
     if (!this.saved) return;
     this.saved = { ...this.saved, updatedAt: Date.now(), ...(this.session ? { agentSessionId: this.session.sessionId } : {}) };
-    this.d.host.appendEvent(this.saved, ev).catch(() => { /* a failed save must not stop the chat */ });
+    this.written = this.d.host.appendEvent(this.saved, ev).catch(() => { /* a failed save must not stop the chat */ });
   }
 
   /** The agent a start would use now: a saved chat is resumed on the agent it was made with, a new one uses the setting. */
@@ -93,6 +108,7 @@ export class Chat {
     if (this.starting) return this.starting;
     const gen = this.gen;
     const host = this.d.host;
+    let set = host.getSettings();
     /** A new chat or a changed agent replaced this start while it ran: its session, if it got one, is closed. */
     const current = (sess?: AgentSession) => {
       if (gen === this.gen) return;
@@ -113,11 +129,11 @@ export class Chat {
           ...(set.model[b] ? { model: set.model[b] } : {}),
           ...(set.mode[b] ? { mode: set.mode[b] } : {}),
           ...(set.effort[b] ? { effort: set.effort[b] } : {}),
+          ...(b === "codex" && set.auth.codex === "subscription" && !this.d.codexUsesApiKey?.() && typeof set.codexFast === "boolean" ? { fast: set.codexFast } : {}),
           ...(!ownProviders(b) ? { auth: set.auth[b] } : {}),
           ...(resumeSessionId ? { resumeSessionId } : {}),
         });
       };
-      let set = host.getSettings();
       let sess: AgentSession;
       let resumed = !!resume;
       try {
@@ -135,8 +151,8 @@ export class Chat {
         this.dispatch({ t: "notice", level: "info", message: t("chat.resumeFresh") });
       }
       current(sess);
-      // The settings may have changed while this started (the panel starts a session as soon as it opens).
-      const now = host.getSettings();
+      // A warm-up follows new settings. A submitted question keeps its choices if another chat changes them.
+      const now = this.sending ? set : host.getSettings();
       if (!resumed && now.backend !== sess.backend) {
         await sess.close().catch(() => {});
         current();
@@ -183,11 +199,11 @@ export class Chat {
     const host = this.d.host;
     if (!this.saved) {
       const set = host.getSettings();
-      // The chat's name starts on the first filled rung of its source's chain: agent summary can never be ready
-      // here (it arrives during the turn), so agent falls to the focused paper, then the question. The source is
-      // snapshotted onto the chat: changing the setting later never re-rules an existing conversation.
+      // Codex may only echo the panel brief as its title. Keep questions on the same paper
+      // distinguishable until a real summary arrives. Explicit naming choices still win.
       const titleSource = set.titleSource;
-      const paper = titleSource === "question" ? null : host.paperTitle(used);
+      const useQuestion = titleSource === "question" || (titleSource === "agent" && set.backend === "codex");
+      const paper = useQuestion ? null : host.paperTitle(used);
       this.saved = { id: nextId("s") + Date.now().toString(36), title: paper ? clip(paper, 80) : clip(text, 60), titleSource, backend: set.backend, cwd: this.resume?.cwd ?? "", agentSessionId: this.resume?.agentSessionId ?? "", updatedAt: Date.now() };
     }
     this.sending = true;
@@ -223,8 +239,7 @@ export class Chat {
         ...(sess.supportsImages && ctx.images.length ? { images: ctx.images } : {}),
       });
     } catch (e) {
-      // A new chat was started (or the panel closed) while this one was answering: closing its session is what rejected
-      // the prompt. That is not a failure of the chat left behind, and nothing of it belongs to the new one.
+      // Explicitly tearing down a chat can reject its prompt. This isn't an agent failure.
       if (mine()) await this.fail(e);
     } finally {
       if (mine()) {
@@ -333,9 +348,7 @@ export class Chat {
   }
 
   /**
-   * A new, empty chat, at once. The chat left behind is saved as it stood (an answer still streaming ends "stopped"), and
-   * its agent is stopped behind: nothing here waits for the process to die, and what a send still under way does when it
-   * comes back is dropped (`run`).
+   * Destructively reset this instance. Navigation uses Conversations, which keeps running chats alive.
    */
   async reset(): Promise<void> {
     this.leave();
@@ -370,7 +383,7 @@ export class Chat {
     this.resume = null;
   }
 
-  /** The chat is being left (a new chat, the panel going away): save it as it stands, and let its session go. */
+  /** The chat is being reset or disposed: save it as it stands, and let its session go. */
   private leave(): void {
     this.run = null;
     this.sending = this.compacting = false;
@@ -383,6 +396,6 @@ export class Chat {
   /** The panel is going away: the chat is saved as it stands and its agent stopped; resolves when the process is gone. */
   dispose(): Promise<void> {
     this.leave();
-    return this.closing.then(() => {});
+    return Promise.all([this.closing, this.written]).then(() => {});
   }
 }

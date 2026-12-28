@@ -12,7 +12,7 @@
 import type { AgentSession, BackendId, ChatEvent, ModeOption, ModelOption, PermissionOption, PromptInput, StartOpts, ToolKind, ToolStatus, Usage } from "../types.ts";
 import type { AcpClient, InitializeResult } from "./acp.ts";
 import type { BackendSpec } from "./backends.ts";
-import { withBrief } from "./brief.ts";
+import { isPromptEchoTitle, withBrief } from "./brief.ts";
 import { JsonRpcError, MethodNotFound, ResumeError } from "./jsonrpc.ts";
 import { t } from "../i18n.ts";
 
@@ -36,6 +36,8 @@ interface Offers {
   effortConfigId?: string;
   /** Suffix-style backends (codex): the levels each base model comes in, in the bridge's order. */
   levels?: Map<string, string[]>;
+  /** codex-acp only advertises this option on models with the fast speed tier. */
+  fast?: { on: boolean; booleanValue: boolean };
 }
 
 const TOOL_KINDS: ToolKind[] = ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"];
@@ -155,6 +157,12 @@ function splitLevel(id: string): [string, string] | null {
 
 function readCatalog(res: Obj, backend: BackendSpec): Offers {
   const cat: Offers = { models: [], modes: [], efforts: [] };
+  if (backend.id === "codex") {
+    const fast = objs(res["configOptions"]).find((o) => o["id"] === "fast-mode");
+    const value = fast?.["currentValue"];
+    if (typeof value === "boolean") cat.fast = { on: value, booleanValue: true };
+    else if (value === "on" || value === "off") cat.fast = { on: value === "on", booleanValue: false };
+  }
   const modelOpt = configOption(res, "model");
   const modelsBlock = asObj(res["models"]);
   const fromConfig = () => {
@@ -179,7 +187,7 @@ function readCatalog(res: Obj, backend: BackendSpec): Offers {
     if (!cat.models.length) fromModels();
   }
   if (backend.effortVia === "model-suffix") {
-    // Codex has no effort option: its model ids carry the level ("gpt-6-luna[high]"). Models are the
+    // Codex's legacy model ids carry the level ("gpt-6-luna[high]"). Models are the
     // unique bases, efforts the levels found, and set_model gets them recombined.
     const levels = new Map<string, string[]>();
     const bases: ModelOption[] = [];
@@ -264,6 +272,9 @@ export class AcpAgentSession implements AgentSession {
   /** The brief to put ahead of the first prompt (bridges with no system-prompt hook), until it is sent. */
   #firstPromptBrief: string | undefined;
   #catalog: Offers;
+  readonly #codexSubscription: boolean;
+  /** Keep an explicit choice while a model without Fast is selected. */
+  #fastPreference?: boolean;
   #listeners = new Set<(ev: ChatEvent) => void>();
   /** `silent`: a `/compact` the user asked for. Nothing of it is shown; it ends in one notice (compact()). */
   #turn: { id: string; tools: Map<string, ToolState>; costBase: number; produced: boolean; silent?: { compacted: boolean; said: string } } | undefined;
@@ -283,14 +294,15 @@ export class AcpAgentSession implements AgentSession {
   #closed = false;
   #cancelled = false;
 
-  private constructor(client: AcpClient, spec: BackendSpec, sessionId: string, init: InitializeResult, catalog: Offers, firstPromptBrief: string | undefined) {
+  private constructor(client: AcpClient, spec: BackendSpec, sessionId: string, init: InitializeResult, catalog: Offers, opts: StartOpts) {
     this.#client = client;
     this.#spec = spec;
     this.backend = spec.id;
     this.sessionId = sessionId;
     this.supportsImages = init.agentCapabilities?.promptCapabilities?.image === true;
     this.#catalog = catalog;
-    this.#firstPromptBrief = firstPromptBrief;
+    this.#firstPromptBrief = spec.briefVia === "first-prompt" && !opts.resumeSessionId ? opts.brief : undefined;
+    this.#codexSubscription = spec.id === "codex" && opts.auth === "subscription";
     client.onUpdate((update, sid) => {
       if (sid === undefined || sid === this.sessionId) this.#onUpdate(update);
     });
@@ -329,7 +341,7 @@ export class AcpAgentSession implements AgentSession {
         if (!id) throw new Error("the agent did not return a sessionId from session/new");
         sessionId = id;
       }
-      const session = new AcpAgentSession(client, spec, sessionId, init, readCatalog(res, spec), spec.briefVia === "first-prompt" && !opts.resumeSessionId ? opts.brief : undefined);
+      const session = new AcpAgentSession(client, spec, sessionId, init, readCatalog(res, spec), opts);
       session.#banner = str(asObj(asObj(res["_meta"])?.["piAcp"])?.["startupInfo"]);
       // A resumed session reports the model it had, not the agent's default.
       if (!opts.resumeSessionId) session.#defaultModel = session.currentModel();
@@ -344,6 +356,10 @@ export class AcpAgentSession implements AgentSession {
         await session.setEffort(opts.effort).catch(() => undefined);
       }
       await session.#settle();
+      if (session.#fastEligible && opts.fast !== undefined) {
+        session.#fastPreference = opts.fast;
+        await session.#restoreFast();
+      }
       if (opts.resumeSessionId) session.#scheduleTitlePull(1200); // a list-only backend already has its title; a pushed one ignores this
       return session;
     } catch (e) {
@@ -389,9 +405,38 @@ export class AcpAgentSession implements AgentSession {
     return this.#catalog.currentEffort;
   }
 
+  // The bridge can report a stored API key even in subscription mode. Its
+  // account label can change after initialize, so check on every read and write.
+  get #fastEligible(): boolean {
+    return this.#codexSubscription && !/api key/i.test(this.account ?? "");
+  }
+
+  currentFast(): boolean | undefined {
+    return this.#fastEligible ? this.#catalog.fast?.on : undefined;
+  }
+
+  async setFast(on: boolean): Promise<void> {
+    const fast = this.#catalog.fast;
+    if (!this.#fastEligible || !fast) throw new Error("Fast mode is unavailable for this session");
+    const value = fast.booleanValue ? on : on ? "on" : "off";
+    const res = asObj(await this.#client.request("session/set_config_option", { sessionId: this.sessionId, configId: "fast-mode", value }));
+    if (res && Array.isArray(res["configOptions"])) this.#take(readCatalog(res, this.#spec), false);
+    if (this.currentFast() !== on) throw new Error("Codex did not confirm the requested Fast mode");
+    this.#fastPreference = on;
+  }
+
+  async #restoreFast(): Promise<void> {
+    const current = this.currentFast();
+    if (current !== undefined && this.#fastPreference !== undefined && current !== this.#fastPreference) {
+      // A refused preference must not prevent loading the conversation. Keep the bridge's actual value.
+      await this.setFast(this.#fastPreference).catch(() => undefined);
+    }
+  }
+
   /** What a bridge's fresh `configOptions` / `modes` change in our view. `models`: take the model list and current model too. */
   #take(fresh: Offers, models: boolean): void {
     const c = this.#catalog;
+    c.fast = fresh.fast;
     if (models && fresh.models.length) {
       c.models = fresh.models;
       if (fresh.currentModel) c.currentModel = fresh.currentModel;
@@ -427,6 +472,8 @@ export class AcpAgentSession implements AgentSession {
    * does not serve with -32603 "Unknown ACP ext method", not -32601, so a wrong first call ends the switch.
    */
   #modelVia(): "config_option" | "set_model" {
+    // codex-acp 2.1.1 returns the new model's Fast capability only on the config path.
+    if (this.#fastEligible && this.#catalog.modelConfigId) return "config_option";
     if (this.#catalog.modelSource === "models") return "set_model";
     if (this.#catalog.modelSource === "config") return "config_option";
     return this.#spec.modelVia;
@@ -446,6 +493,17 @@ export class AcpAgentSession implements AgentSession {
             : await this.#client.request("session/set_config_option", { sessionId: this.sessionId, configId: this.#catalog.modelConfigId ?? "model", value: target.base });
         const o = asObj(res);
         const fresh = o && Array.isArray(o["configOptions"]) ? readCatalog(o, this.#spec) : undefined;
+        if (this.#fastEligible) {
+          // The config response lists base models only. Keep the suffixes from session/new for the effort picker.
+          if (fresh) this.#take(fresh, false);
+          else this.#catalog.fast = undefined;
+          this.#catalog.currentModel = fresh?.currentModel ?? target.base;
+          const actual = via === "config_option" && o ? str(configOption(o, "thought_level")?.["currentValue"]) : target.level;
+          this.#catalog.currentEffort = actual;
+          if (target.level && actual !== target.level) await this.setEffort(target.level);
+          await this.#restoreFast();
+          return;
+        }
         if (via === "config_option" && fresh) {
           // The bridge says which option the id landed on (claude: "claude-sonnet-5-5" -> "sonnet"), and
           // which efforts that model has.
@@ -590,7 +648,7 @@ export class AcpAgentSession implements AgentSession {
       const res = asObj(await this.#client.request("session/list", {}));
       // Newest first, and the live session is the one just touched: the first page carries it.
       const title = str(objs(res?.["sessions"]).find((s) => str(s["sessionId"]) === this.sessionId)?.["title"]);
-      if (title && !(via.placeholder?.test(title) ?? false)) {
+      if (title && !isPromptEchoTitle(title) && !(via.placeholder?.test(title) ?? false)) {
         this.#titlePulled = true;
         this.#emit({ t: "session_title", title });
         return;
@@ -719,7 +777,7 @@ export class AcpAgentSession implements AgentSession {
       // fact, not a turn event: it counts whenever it arrives, and an empty/null title (the protocol's "clear") is ignored —
       // the saved chat's fallback title stays rather than being wiped.
       const title = str(update["title"]);
-      if (title) this.#emit({ t: "session_title", title });
+      if (title && !isPromptEchoTitle(title)) this.#emit({ t: "session_title", title });
       return;
     }
 

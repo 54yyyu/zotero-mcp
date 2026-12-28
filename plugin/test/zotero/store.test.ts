@@ -114,6 +114,27 @@ describe("the index survives", () => {
 });
 
 describe("clear history", () => {
+  it("Zotero's separate Settings pane stops every panel and clears after pending writes", async () => {
+    const { createSettingsHost } = await import("../../src/zotero/settings-host.ts");
+    (globalThis as Record<string, unknown>).Zotero = { Prefs: { registerObserver() {}, unregisterObserver() {} } };
+    const history = { listeners: new Set<() => void>() };
+    const open = () => createSettingsHost({ version: "test", win: { matchMedia: () => ({}) }, dataDir: "/chats/shared", history });
+    const pane = open(), first = open(), second = open();
+    const refreshes: Promise<SavedSession[]>[] = [];
+    for (const panel of [first, second]) history.listeners.add(() => refreshes.push(panel.store.sessions()));
+    const a = first.store.appendEvent(session("a", "first"), firstMessage);
+    const b = second.store.appendEvent(session("b", "second"), firstMessage);
+    const clearing = pane.host.clearHistory();
+    assert.equal(refreshes.length, 2, "both panels are notified synchronously");
+    const c = first.store.appendEvent(session("c", "new chat"), firstMessage);
+    await Promise.all([a, b, clearing, c]);
+    assert.deepEqual(await Promise.all(refreshes), [[], []]);
+    assert.deepEqual(await second.store.loadEvents("a"), []);
+    assert.deepEqual(await first.store.loadEvents("b"), []);
+    assert.deepEqual((await pane.store.sessions()).map((s) => s.id), ["c"]);
+    for (const host of [pane, first, second]) host.dispose();
+  });
+
   it("removes every chat; one saved afterwards starts a new list", async () => {
     const store = createStore("/chats/clear");
     await store.appendEvent(session("a", "one"), firstMessage);

@@ -2,6 +2,22 @@
 import type { Catalog } from "../i18n.ts";
 
 const es: Catalog = {
+  "agent.agt.install": "Instala Antigravity CLI (agy).",
+  "agent.agt.account": "Suscripción de Google",
+  "agent.agt.login": "Si hace falta, inicia sesión con `agy acp --login`.",
+  "agent.agt.translate": "Con Antigravity, selecciona el texto y pide la traducción en el chat.",
+  "pick.fastHint": "Las respuestas más rápidas consumen más cuota.",
+  "pick.fastMissing": "Fast no está disponible para este modelo o sesión.",
+  "history.running": "En curso",
+  "history.waiting": "Esperando autorización",
+  "voice.start": "Dictar en Windows en local",
+  "voice.stop": "Detener dictado",
+  "voice.starting": "Activando el micrófono…",
+  "voice.listening": "Dictado local en curso. Pulsa el micrófono para terminar.",
+  "voice.error": "Revisa el micrófono, los permisos y el idioma de voz de Windows.",
+  "voice.empty": "No se detectó voz. Vuelve a intentarlo.",
+  "voice.finishing": "Terminando el dictado…",
+
   // problem
   "problem.zoteroApi.title": "Reinicie Zotero: su API local no responde",
   "problem.zoteroApi.help": "Un Zotero abierto durante mucho tiempo puede dejar de atender su API local. Reinicie Zotero (ciérrelo y ábralo de nuevo) y pulse Comprobar de nuevo. Si sigue fallando, active “Permitir que otras aplicaciones de este equipo se comuniquen con Zotero” en Ajustes > Avanzadas de Zotero.",

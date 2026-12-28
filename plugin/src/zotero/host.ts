@@ -1,5 +1,6 @@
 // PanelHost: what ui/ gets. This is the only place that knows both the UI's needs and Zotero's APIs.
 import type { AgentRuntime, BackendId, Catalog, ContextChip, PanelHost, Spawner } from "../types.ts";
+import { createDictation } from "./dictation.ts";
 import { BACKENDS, CALLOUT_GUIDE, DRAWING_GUIDE, FORMAT_GUIDE, TOOL_SHEET, buildBrief, catalogOf, createRuntime, dirnameOf, isNative, prepareWorkspace, resumeCommand } from "../agent/index.ts";
 import { ContextTracker, stripBidi } from "./context.ts";
 import { describeContext } from "./describe.ts";
@@ -12,12 +13,13 @@ import { createPapers } from "./paper.ts";
 import { openTarget } from "./open.ts";
 import { chipForHit, search } from "./search.ts";
 import { createGeckoSpawner } from "./spawn-gecko.ts";
-import { createSettingsHost } from "./settings-host.ts";
+import { createSettingsHost, type SettingsHostOptions } from "./settings-host.ts";
 import { t } from "../i18n.ts";
 
 export interface HostBundle {
   host: PanelHost;
   spawner: Spawner;
+  dictation?: ReturnType<typeof createDictation>;
   context: ContextTracker;
   /** chooseImage without the picker: the in-Zotero test imports a file through it. */
   importImage(path: string): Promise<{ name: string; dataUrl: string }>;
@@ -28,11 +30,12 @@ export interface HostBundle {
   dispose(): void;
 }
 
-export function createHost(opts: { id: string; version: string; win: any; dataDir: string }): HostBundle {
+export function createHost(opts: SettingsHostOptions & { id: string }): HostBundle {
   const { win, dataDir } = opts;
   const sh = createSettingsHost(opts);
   const { settings, store, images, skills, chatFolder, defaultFolder } = sh;
   const spawner = createGeckoSpawner();
+  const dictation = spawner.windows ? createDictation(spawner) : undefined;
   const context = new ContextTracker(opts.id);
   context.start(win);
   const base = createRuntime({ spawner, bridgeDir: PathUtils.join(dataDir, "bridges"), customAgent: () => settings().customAgent });
@@ -85,6 +88,7 @@ export function createHost(opts: { id: string; version: string; win: any; dataDi
 
   const host: PanelHost = {
     ...sh.host,
+    ...(dictation ? { dictate: dictation.dictate } : {}),
     runtime,
     currentContext() {
       const s = settings();
@@ -118,6 +122,10 @@ export function createHost(opts: { id: string; version: string; win: any; dataDi
     async resetSettings() { await sh.host.resetSettings(); context.refresh(); },
 
     sessions: () => store.sessions(),
+    onHistoryClear(cb) {
+      opts.history.listeners.add(cb);
+      return () => opts.history.listeners.delete(cb);
+    },
     loadEvents: (id) => store.loadEvents(id),
     appendEvent: (s, ev) => store.appendEvent(s, ev),
     deleteSession: (id) => store.deleteSession(id),
@@ -170,5 +178,5 @@ export function createHost(opts: { id: string; version: string; win: any; dataDi
       return { cwd, brief: `${buildBrief()}\n\n${TOOL_SHEET}\n\n${DRAWING_GUIDE}\n\n${CALLOUT_GUIDE}\n\n${FORMAT_GUIDE}`, env: key && varName ? { [varName]: key } : {} };
     },
   };
-  return { host, spawner, context, prefetchPaper: () => papers.prefetch(host.currentContext()), importImage: images.importImage, knownCatalog: (b) => b === "custom" ? undefined : known.get(b), dispose: () => { offSettings(); sh.dispose(); context.stop(); } };
+  return { host, spawner, dictation, context, prefetchPaper: () => papers.prefetch(host.currentContext()), importImage: images.importImage, knownCatalog: (b) => b === "custom" ? undefined : known.get(b), dispose: () => { dictation?.close(); offSettings(); sh.dispose(); context.stop(); } };
 }

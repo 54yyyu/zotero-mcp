@@ -8,7 +8,7 @@ import * as keychain from "./keychain.ts";
 import { PREFIX, prefs } from "./settings.ts";
 import { createTranslator, type Translator } from "./translate.ts";
 import { createPopupTranslate } from "./translate-view.ts";
-import { createSettingsHost } from "./settings-host.ts";
+import { createSettingsHost, type SettingsHostOptions } from "./settings-host.ts";
 import { createGeckoSpawner } from "./spawn-gecko.ts";
 import { mountPanel } from "../ui/index.ts";
 import { mountSettings } from "../ui/pane.ts";
@@ -22,13 +22,37 @@ export interface Panel {
   dispose(): void;
 }
 
-export function createPanel(opts: { id: string; version: string; win: any; dataDir: string; shadow: ShadowRoot }): Panel {
+export function createPanel(opts: SettingsHostOptions & { id: string; shadow: ShadowRoot }): Panel {
   const bundle = createHost(opts);
   const api = mountPanel(opts.shadow, bundle.host);
   // Focus in the composer: a message is coming, so the open paper's text is prepared now, not when it is sent.
-  const focus = (e: Event) => { if ((e.target as Element | null)?.matches?.("textarea.cin")) bundle.prefetchPaper(); };
+  let visible = false;
+  const focus = (e: Event) => {
+    if ((e.target as Element | null)?.matches?.("textarea.cin")) {
+      if (visible) bundle.dictation?.warm();
+      bundle.prefetchPaper();
+    }
+  };
+  const hover = (e: Event) => {
+    if (visible && (e.target as Element | null)?.closest?.("button.mic")) bundle.dictation?.warm();
+  };
   opts.shadow.addEventListener("focusin", focus);
-  return { bundle, host: bundle.host, api, setVisible: (on) => bundle.context.setActive(on), dispose() { opts.shadow.removeEventListener("focusin", focus); api.dispose(); bundle.dispose(); } };
+  opts.shadow.addEventListener("pointerover", hover);
+  return {
+    bundle, host: bundle.host, api,
+    setVisible(on) {
+      visible = on;
+      if (on) bundle.dictation?.warm();
+      else { api.stopDictation(); bundle.dictation?.close(); }
+      bundle.context.setActive(on);
+    },
+    dispose() {
+      opts.shadow.removeEventListener("focusin", focus);
+      opts.shadow.removeEventListener("pointerover", hover);
+      api.dispose();
+      bundle.dispose();
+    },
+  };
 }
 
 /**
@@ -36,7 +60,7 @@ export function createPanel(opts: { id: string; version: string; win: any; dataD
  * Nothing is started by opening it: detect() only looks for the CLIs, and a catalog is shown at once only when an open
  * panel has already read it (`known`); otherwise the Agent card offers a button.
  */
-export function createSettingsPane(opts: { version: string; win: any; dataDir: string; root: HTMLElement; known(b: BackendId): Catalog | undefined }): { dispose(): void } {
+export function createSettingsPane(opts: SettingsHostOptions & { root: HTMLElement; known(b: BackendId): Catalog | undefined }): { dispose(): void } {
   const sh = createSettingsHost(opts);
   const own = createRuntime({ spawner: createGeckoSpawner(), bridgeDir: PathUtils.join(opts.dataDir, "bridges"), customAgent: () => sh.host.getSettings().customAgent });
   const runtime = { detect: () => own.detect(), catalog: (b: BackendId) => { const k = opts.known(b); return k ? Promise.resolve(k) : own.catalog(b); } };
@@ -52,7 +76,7 @@ export function createSettingsPane(opts: { version: string; win: any; dataDir: s
 export function createTranslate(opts: { dataDir: string; known(b: BackendId): Catalog | undefined }): { toggle(event: any, box: Element, button: HTMLElement): void; revive(event: any, box: Element, button: HTMLElement): void; translator: Translator; dispose(): void } {
   const settings = () => {
     const s = withDefaults(prefs.json("settings", {}), Zotero.locale);
-    return s.backend === "custom" ? { ...s, translate: false } : s;
+    return s.backend === "custom" || s.backend === "antigravity" ? { ...s, translate: false } : s;
   };
   const dir = PathUtils.join(opts.dataDir, "translate");
   const translator = createTranslator({
