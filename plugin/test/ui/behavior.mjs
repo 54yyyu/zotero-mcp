@@ -97,7 +97,8 @@ await test("citation chips open the page; sources list each item once", async (p
 await test("@ search adds a chip and removes the @text; keyboard only", async (p) => {
   await p.locator(".cin").click();
   await p.keyboard.type("see @lund");
-  await p.waitForSelector('.pop__i:has-text("Lundberg")');
+  // Shorter queries can already include Lundberg while the final search is debounced.
+  await p.waitForSelector('.pop__i:only-child:has-text("Lundberg")');
   assert.equal(await p.locator(".pop__i").count(), 1);
   await p.keyboard.press("Enter");
   await p.waitForSelector(".cchips .chip:not(.chip--auto)");
