@@ -10,6 +10,7 @@ from zotero_mcp import utils as _utils  # noqa: F401  (kept for module-level con
 from zotero_mcp._app import mcp
 from zotero_mcp._context import Context
 from zotero_mcp.client import with_zotero_api_lock, zotero_api_lock
+from zotero_mcp.identifiers import doi_match_key
 from zotero_mcp.tools import _helpers
 
 _OPENALEX_BASE = "https://api.openalex.org"
@@ -231,10 +232,21 @@ def find_related_papers(
                 citations.sort(key=lambda p: p["cited_by"], reverse=True)
                 citations = citations[:limit]
 
-        # Flag library membership for every related paper.
-        with zotero_api_lock():
-            for p in references + citations:
-                p["in_library"] = _doi_in_library(backend, p["doi"]) if p["doi"] else False
+        papers = references + citations
+        keys_by_doi = {p["doi"]: doi_match_key(p["doi"]) for p in papers}
+        doi_keys = {key for key in keys_by_doi.values() if key is not None}
+        if doi_keys:
+            with zotero_api_lock():
+                try:
+                    matches = backend.matching_dois(doi_keys)
+                except Exception:
+                    # Membership is best effort when a library read fails.
+                    matches = set()
+                for p in papers:
+                    if matches is None:
+                        p["in_library"] = _doi_in_library(backend, p["doi"])
+                    else:
+                        p["in_library"] = keys_by_doi[p["doi"]] in matches
 
         src_title = work.get("title") or work.get("display_name") or doi
         output = [
@@ -249,7 +261,7 @@ def find_related_papers(
         if want_cites:
             summary_bits.append("citations lookup FAILED (this is not a zero)"
                                 if cites_failed else f"{len(citations)} citations")
-        in_lib = sum(1 for p in references + citations if p.get("in_library"))
+        in_lib = sum(1 for p in papers if p.get("in_library"))
         summary_bits.append(f"{in_lib} already in library")
         output.append("Found " + ", ".join(summary_bits) + ".")
         output.append("")
