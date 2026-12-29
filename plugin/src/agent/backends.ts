@@ -263,7 +263,7 @@ export async function findClaudeExecutable(spawner: Spawner, env: Record<string,
 
 /** `cd "<folder>" && <resume command>`: what to paste in a terminal to continue a chat started in the panel. */
 export function resumeCommand(backend: BackendId, cwd: string, sessionId: string): string | null {
-  if (backend === "custom") return null;
+  if (backend === "custom" || !sessionId) return null;
   const quoted = `'${cwd.replace(/'/g, `'\\''`)}'`;
   return `cd ${quoted} && ${BACKENDS[backend].resume(sessionId)}`;
 }

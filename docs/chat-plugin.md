@@ -167,6 +167,12 @@ The panel preloads Windows speech recognition locally using Windows PowerShell a
 
 Starting a new chat or opening another one leaves the current answer running. History marks chats that are running or waiting for approval. Reopen a chat to see the answer, review a request or press Stop for that chat. Each running chat keeps its own agent process until it finishes. Closing Zotero, disabling the plugin or clearing history ends those tasks.
 
+Use the marks beside a conversation to jump to an earlier question. Hover over a mark or focus it with the keyboard to preview the question and reply.
+
+Each question has **Copy**, **Edit question** and **Undo to here** actions. Edit and Undo ask for confirmation before removing the selected question and all later messages from the panel's saved chat. The question returns to the composer for you to change and send manually. Reattach images or long selections as needed. Wait for any running reply to finish or stop it first, and save or clear any draft.
+
+Rewinding only changes the panel's history. The agent retains its original session and any changes it made to notes or files. To keep discarded turns out of the next reply, the panel starts a fresh agent session and includes up to 32,000 characters of earlier questions and answers with the next message. This can use additional tokens.
+
 When the reader and notes pane share the window, the chat panel temporarily shrinks to keep the message controls in view. If all three panes cannot fit at their minimum widths, chat can overlap the adjacent pane until you widen the window or close notes.
 
 One small indicator says what the agent is doing: Thinking (in the thinking row, which you can open to read along), Searching your library (or the web), Reading page 7, Working, Writing the answer, or Waiting for your OK when a permission card needs you. A grid of dots in your accent colour moves in a different pattern for each. The line changes at most every 0.4 s, so it never flickers, and it is gone when the turn ends. With your system's "reduce motion" setting the dots stand still.

@@ -420,13 +420,25 @@ export class FakeHost implements PanelHost {
     }
   }
   async sessions() { await sleep(this.sim.speed ? 120 : 0); return [...this.store.values()].map((s) => s.meta); }
-  async loadEvents(id: string) { return this.store.get(id)?.events ?? []; }
+  async loadEvents(id: string) { return this.store.get(id)?.events.slice() ?? []; }
   async appendEvent(session: SavedSession, ev: ChatEvent) {
-    this.sim.writes.push({ session: session.id, ev });
     const cur = this.store.get(session.id) ?? { meta: session, events: [] };
+    if ((cur.meta.revision ?? 0) !== (session.revision ?? 0)) throw new Error("Chat has changed");
+    this.sim.writes.push({ session: session.id, ev });
     cur.meta = session;
     cur.events.push(ev);
     this.store.set(session.id, cur);
+  }
+  async rewindSession(session: SavedSession, userId: string, expectedUsers: readonly string[]): Promise<ChatEvent[]> {
+    const cur = this.store.get(session.id);
+    if (!cur || session.agentSessionId || session.revision !== (cur.meta.revision ?? 0) + 1) throw new Error("Chat has changed");
+    const ids = cur.events.filter((ev) => ev.t === "user").map((ev) => ev.id);
+    const cut = cur.events.findIndex((ev) => ev.t === "user" && ev.id === userId);
+    if (cut < 0 || new Set(ids).size !== ids.length || ids.length !== expectedUsers.length ||
+      ids.some((id, i) => id !== expectedUsers[i])) throw new Error("Chat has changed");
+    cur.events = cur.events.slice(0, cut);
+    cur.meta = { ...session };
+    return cur.events.slice();
   }
   async deleteSession(id: string) { this.store.delete(id); }
   async renameSession(id: string, title: string) {

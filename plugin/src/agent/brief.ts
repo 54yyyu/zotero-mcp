@@ -11,7 +11,7 @@ const BRIEF_TAG = "zotero-panel-brief";
 /** Some bridges use a truncated copy of the prompt as a title, including our wrappers. */
 export function isPromptEchoTitle(title: string): boolean {
   const start = title.trimStart();
-  return start.startsWith(`<${BRIEF_TAG}>`) || start.startsWith(`<${CONTEXT_TAG}>`);
+  return start.startsWith(`<${BRIEF_TAG}>`) || start.startsWith(`<${CONTEXT_TAG}>`) || start.startsWith("<zotero-history>");
 }
 
 /** Citation link shapes the agent is told to write; the UI turns them into chips and opens them. */

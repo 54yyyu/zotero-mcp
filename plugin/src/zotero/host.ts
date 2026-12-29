@@ -128,6 +128,7 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
     },
     loadEvents: (id) => store.loadEvents(id),
     appendEvent: (s, ev) => store.appendEvent(s, ev),
+    rewindSession: (s, userId, expectedUsers) => store.rewindSession(s, userId, expectedUsers),
     deleteSession: (id) => store.deleteSession(id),
     renameSession: (id, title) => store.renameSession(id, title),
     paperTitle(chips: ContextChip[]): string | null {

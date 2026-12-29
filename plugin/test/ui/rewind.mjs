@@ -1,0 +1,71 @@
+// Build the preview first. No live agent, profile data or microphone.
+import assert from "node:assert/strict";
+import { openPanel, PW } from "./lib.mjs";
+
+const { chromium } = await import(PW);
+const browser = await chromium.launch({ executablePath: process.env.ZMC_CHROMIUM });
+try {
+  const p = await openPanel(browser, { width: 390, height: 735, params: { ctx: "none", nohistory: 1, lang: "zh-CN" } });
+  p.setDefaultTimeout(5000);
+  const input = p.locator(".cin");
+  const marks = p.locator(".turn-nav__item");
+  const edit = p.locator(".uactions__edit");
+  const undo = p.locator(".uactions__undo");
+  const confirm = p.locator(".rewind__confirm");
+  const snapshot = () => p.evaluate(async () => {
+    const { sim, host } = window.__zmc;
+    const sessions = await host.sessions();
+    return { sessions, events: await host.loadEvents(sessions[0].id), prompts: sim.prompts.map((x) => x.text) };
+  });
+  const ask = async (question, answer, count) => {
+    await p.evaluate((a) => { window.__zmc.sim.nextAnswer = a; }, answer);
+    await input.fill(question);
+    await input.press("Enter");
+    await p.waitForFunction((n) => window.__zmc.shadow.querySelectorAll('.msg--assistant[data-state="end_turn"]').length === n, count);
+    await p.waitForSelector(".send--stop", { state: "hidden" });
+  };
+  await ask("这篇文章的研究问题是什么？", "研究关注不同条件下的记忆表现。", 1);
+  await ask("作者怎样设计实验？", "研究者安排了两组实验，分别比较即时回忆与延迟回忆。", 2);
+  await ask("实验有哪些局限？", "样本量较小，还需要扩大样本进行验证。", 3);
+  const before = await snapshot();
+  assert.equal(await marks.count(), 3);
+  await marks.nth(1).hover();
+  await input.fill("我的草稿");
+  await edit.nth(1).click();
+  assert.equal(await confirm.isVisible(), false);
+  await p.keyboard.press("Escape");
+  assert.equal(await input.inputValue(), "我的草稿");
+  await input.fill("");
+  await undo.nth(1).click();
+  assert.match(await p.locator(".rewind__note").innerText(), /2/);
+  await p.locator(".rewind__cancel").click();
+  assert.deepEqual(await snapshot(), before);
+  await edit.nth(1).click();
+  await confirm.click();
+  await confirm.waitFor({ state: "detached" });
+  assert.equal(await marks.count(), 1);
+  assert.equal(await input.inputValue(), "作者怎样设计实验？");
+  const cut = await snapshot();
+  assert.equal(cut.sessions.length, 1);
+  assert.equal(cut.sessions[0].id, before.sessions[0].id);
+  assert.equal(cut.sessions[0].agentSessionId, "");
+  assert.deepEqual(cut.prompts, before.prompts);
+  assert.doesNotMatch(JSON.stringify(cut.events), /实验|样本量/);
+  await ask("两组分别比较了什么？", "比较两种回忆条件。", 2);
+  const after = await snapshot();
+  assert.equal(after.sessions.length, 1);
+  assert.match(after.prompts.at(-1), /研究问题/);
+  assert.doesNotMatch(after.prompts.at(-1), /实验|样本量/);
+  await p.setViewportSize({ width: 300, height: 560 });
+  await undo.first().click();
+  await confirm.click();
+  await confirm.waitFor({ state: "detached" });
+  assert.equal(await marks.count(), 0);
+  assert.equal(await input.inputValue(), "这篇文章的研究问题是什么？");
+  assert.equal((await snapshot()).events.length, 0);
+  assert.equal((await snapshot()).prompts.length, 4);
+  await ask("换个问题", "好的。", 1);
+  assert.equal((await snapshot()).prompts.at(-1), "换个问题");
+  assert.deepEqual(p.errors, []);
+  console.log("PASS draft protection, cancel, confirmed edit and undo, same chat, explicit send and fresh context");
+} finally { await browser.close(); }

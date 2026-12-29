@@ -189,6 +189,7 @@ export class Composer {
   // --- state from the controller
 
   setBusy(busy: boolean): void { this.busy = busy; this.syncSend(); }
+  get dictating(): boolean { return !!this.recording; }
   /** A reason sending is impossible right now (no backend, ...); null when fine. */
   setBlocked(reason: string | null): void { this.blocked = reason; this.syncSend(); }
   setChoices(c: Choices): void { this.pickers.set(c); }

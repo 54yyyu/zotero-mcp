@@ -116,6 +116,7 @@ class Panel {
     this.feed = new Feed({
       open: (t) => void this.open(t),
       copy: (t) => void copyText(t),
+      revise: (id, mode) => this.revise(id, mode),
       retry: (id) => this.chat.retry(id),
       answer: (turn, pid, oid) => this.chat.answerPermission(turn, pid, oid),
       checkSetup: () => this.show("status"),
@@ -291,6 +292,76 @@ class Panel {
 
   /** A notice in the chat that is not saved with it. */
   private warn(message: string): void { this.chat.dispatch({ t: "notice", level: "warn", message }, false); }
+
+  /** Confirm in the panel. Until the store commits, both the message list and the draft stay as they were. */
+  private revise(id: string, mode: "edit" | "undo"): void {
+    const chat = this.chat;
+    const questions = chat.tr.messages.filter((m) => m.role === "user");
+    const index = questions.findIndex((m) => m.id === id);
+    const question = questions[index];
+    if (!question || !chat.saved || this.app.querySelector(".rewind")) return;
+    const original = this.root.activeElement as HTMLElement | null;
+    const reason = () => {
+      if (chat.busy) return t("question.busy");
+      const attached = this.chips.current().some((c) => (!c.auto || c.pinned) && !chat.isShown(c));
+      return this.composer.ta.value.trim() || this.composer.dictating || attached ? t("question.draft") : "";
+    };
+    const problem = reason();
+    const title = t(mode === "edit" ? "question.edit" : "question.undo");
+    const unsupported = question.chips.filter((c) => c.kind === "image" || c.kind === "area" || (c.text?.length ?? 0) >= 2000);
+    const note = h("div.rewind__note", { role: "status" }, problem || t("question.remove", { n: questions.length - index }));
+    const cancel = h("button.btn.btn--sm.rewind__cancel", { type: "button" }, problem ? t("common.done") : t("common.cancel")) as HTMLButtonElement;
+    const confirm = h("button.btn.btn--sm.btn--danger.rewind__confirm", { type: "button", hidden: !!problem }, t("question.confirm")) as HTMLButtonElement;
+    const overlay = h("div.rewind", null, h("section.rewind__box", { role: "alertdialog", "aria-modal": "true", "aria-label": title, "aria-describedby": "rewind-detail" },
+      h("h3", null, title), h("div.rewind__quote", null, clip(question.text, 140)),
+      h("div.rewind__detail", { id: "rewind-detail" }, note, !problem && h("div", null, t("question.rewind")),
+        !problem && !!unsupported.length && h("div", null, t("question.files"))),
+      h("div.rewind__actions", null, cancel, confirm)));
+    const siblings = [...this.app.children];
+    for (const el of siblings) el.setAttribute("inert", "");
+    this.app.appendChild(overlay);
+    const dismiss = (restore = true) => {
+      overlay.remove();
+      for (const el of siblings) el.removeAttribute("inert");
+      if (restore) original?.focus({ preventScroll: true });
+    };
+    overlay.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" && e.key !== "Tab") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (cancel.disabled) return;
+      if (e.key === "Escape") dismiss();
+      else (this.root.activeElement === cancel && !confirm.hidden ? confirm : cancel).focus();
+    });
+    cancel.onclick = () => dismiss();
+    cancel.focus();
+    confirm.onclick = async () => {
+      if (confirm.disabled || confirm.hidden || chat !== this.chat || !overlay.isConnected) return;
+      const blocked = reason();
+      cancel.disabled = confirm.disabled = true;
+      const ok = !blocked && await chat.rewind(id).catch(() => false);
+      if (!ok || chat !== this.chat) {
+        note.textContent = blocked || t("question.failed");
+        confirm.hidden = true;
+        cancel.disabled = false;
+        cancel.focus();
+        return;
+      }
+      dismiss(false);
+      this.chips = new ChipState(this.host);
+      // A different paper may now be open. Only restore sources that can still be represented faithfully.
+      this.chips.restore(question.chips.filter((c) => !unsupported.includes(c)));
+      this.composer.setText(question.text);
+      this.feed.clear();
+      this.refreshChips();
+      this.syncPickers();
+      this.render();
+      this.feed.toBottom(false);
+      this.composer.focus();
+      const end = question.text.length;
+      this.composer.ta.setSelectionRange(mode === "edit" ? end : 0, end);
+    };
+  }
 
   private async finishWelcome(): Promise<void> {
     await this.host.setSettings({ welcomed: true });
@@ -532,6 +603,7 @@ class Panel {
 
   /** A pinned item (the empty state's list, or its shortcut): a prompt sends its text, a skill runs on what is open. */
   private runPinned(slot: number): void {
+    if (this.app.querySelector(".rewind")) return;
     const p = pinned(this.host.getSettings()).find((x) => x.slot === slot);
     if (p) void (p.kind === "prompt" ? this.runText(p.prompt.text) : this.runSkill(p.name));
   }

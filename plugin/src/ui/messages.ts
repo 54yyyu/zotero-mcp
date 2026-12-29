@@ -15,6 +15,7 @@ import type { NoteState } from "./notes.ts";
 import { Pacer, thinkOf } from "./think.ts";
 import { START, intentUp, isUpKey, pinned, scrolled } from "./follow.ts";
 import type { Follow } from "./follow.ts";
+import { TurnNav } from "./turn-nav.ts";
 import type { Think } from "./think.ts";
 import { t } from "../i18n.ts";
 import type { Key } from "../i18n.ts";
@@ -161,8 +162,14 @@ function chipRow(chips: ChipSummary[], actions: MsgActions): HTMLElement {
 }
 
 function userView(m: UserMessage, actions: MsgActions): HTMLElement {
+  const copy = h("button.iconbtn.iconbtn--sm", { type: "button", "aria-label": t("question.copy"), title: t("common.copy") }, icon("copy"));
+  copy.addEventListener("click", () => { actions.copy(m.text); flashCheck(copy); });
+  const revise = (mode: "edit" | "undo", label: string) => h("button.iconbtn.iconbtn--sm.uactions__" + mode, {
+    type: "button", title: label, "aria-label": label, onclick: () => actions.revise(m.id, mode),
+  }, icon(mode === "edit" ? "pencil" : "undo"));
   return h("div.msg.msg--user", null,
-    h("div.ubub", null, m.chips.length ? chipRow(m.chips, actions) : null, h("p.ubub__text", null, m.text)));
+    h("div.ubub", null, m.chips.length ? chipRow(m.chips, actions) : null, h("p.ubub__text", null, m.text)),
+    h("div.uactions", null, copy, revise("edit", t("question.edit")), revise("undo", t("question.undo"))));
 }
 
 function noticeView(m: NoticeMessage, actions: MsgActions): HTMLElement {
@@ -185,6 +192,7 @@ export class Feed {
   private pace = new Pacer((t) => this.line.show(t), CLOCK);
   private pending: string | null = null;
   private jump: HTMLElement;
+  private turns: TurnNav;
   private live: HTMLElement;
   private views = new Map<string, { msg: Message; el: HTMLElement; asst?: AssistantView }>();
   /** Whether new content scrolls the feed (follow.ts): only until the reader moves up. */
@@ -202,7 +210,9 @@ export class Feed {
     this.scroller = h("div.feed", { tabindex: "0", role: "log", "aria-label": t("feed.label"), "aria-live": "off" }, this.inner);
     this.jump = h("button.jump", { type: "button", hidden: true, "aria-label": t("feed.jump"), title: t("feed.jumpTip"), onclick: () => this.toBottom(true) }, icon("down"));
     this.live = h("div.sr", { role: "status", "aria-live": "polite" });
-    this.el = h("div.feedwrap", null, this.scroller, this.jump, this.live);
+    this.turns = new TurnNav(this.scroller, (id) => this.views.get(id)?.el,
+      (bottom) => this.take({ ...pinned(this.scroller), on: bottom }));
+    this.el = h("div.feedwrap", null, this.scroller, this.turns.el, this.turns.preview, this.jump, this.live);
     this.scroller.addEventListener("scroll", () => this.take(scrolled(this.follow, this.scroller)));
     // The scroll event comes a frame late, and a token rendered in that gap would snap a reader back down. Intent to read
     // upward (wheel up, PageUp, Home, arrow up, a finger dragging down) lets go of the bottom at once; only coming back
@@ -219,7 +229,7 @@ export class Feed {
     }, { passive: true });
     const RO = env.win.ResizeObserver;
     if (RO) {
-      const ro = new RO(() => { if (this.follow.on) this.toBottom(false); });
+      const ro = new RO(() => { if (this.follow.on) this.toBottom(false); this.turns.schedule(); });
       ro.observe(this.inner);
       ro.observe(this.scroller); // the feed itself shrinking (the composer grew)
     }
@@ -272,6 +282,7 @@ export class Feed {
   }
 
   toBottom(smooth: boolean): void {
+    this.turns.cancelSeek();
     const s = this.scroller;
     const reduce = env.win.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     if (smooth && !reduce) s.scrollTo({ top: s.scrollHeight, behavior: "smooth" });
@@ -310,6 +321,7 @@ export class Feed {
     });
     this.syncLine();
     this.syncEmpty();
+    this.turns.update(msgs);
     if (takeCalloutsDirty()) linkCallouts(this.inner);
     if (this.follow.on) this.toBottom(false);
   }
@@ -323,6 +335,7 @@ export class Feed {
   }
 
   private reset(): void {
+    this.turns.clear();
     this.views.clear();
     for (const k of [...this.inner.children]) if (k !== this.empty) k.remove();
     this.line.el.remove();

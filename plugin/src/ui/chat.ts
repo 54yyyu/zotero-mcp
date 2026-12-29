@@ -5,6 +5,7 @@ import { cleanTitle, clip, errMessage, nextId } from "./dom.ts";
 import { summary } from "./context.ts";
 import { chipHash, planContext } from "./economy.ts";
 import { Persister } from "./persist.ts";
+import { historyForPrompt } from "./turn-history.ts";
 import { ownProviders } from "./settings-model.ts";
 import { applyEvent, emptyTranscript, promptFor, replay } from "./transcript.ts";
 import type { TranscriptState } from "./transcript.ts";
@@ -41,6 +42,7 @@ export class Chat {
   /** The chips the last message carried, marked `repeat` when only named (the context popover lists them). */
   lastContext: ContextChip[] = [];
   private resume: SavedSession | null = null;
+  private rewinding = false;
   private unsub: (() => void) | null = null;
   private gen = 0;
   /** The send or /compact under way. A new chat (reset) drops it: what that call still does when it comes back is no longer this chat's. */
@@ -71,7 +73,7 @@ export class Chat {
     return h !== undefined && (c.kind === "reader" || c.kind === "item" || c.kind === "collection" || h === chipHash(c));
   }
 
-  get busy(): boolean { return this.sending || this.tr.running !== null; }
+  get busy(): boolean { return this.rewinding || this.sending || this.tr.running !== null; }
 
   get activity(): "running" | "waiting" | null {
     if (!this.busy) return null;
@@ -94,16 +96,56 @@ export class Chat {
 
   private write(ev: ChatEvent): void {
     if (!this.saved) return;
-    this.saved = { ...this.saved, updatedAt: Date.now(), ...(this.session ? { agentSessionId: this.session.sessionId } : {}) };
+    // Until the new agent has answered, reopening a failed start must still supply the prefix.
+    if (ev.t === "turn_end" && ev.stop === "end_turn" && this.saved.historyBefore) {
+      this.saved = { ...this.saved };
+      delete this.saved.historyBefore;
+    }
+    this.saved = { ...this.saved, updatedAt: Date.now(), ...(this.session && this.saved.historyBefore === undefined ? { agentSessionId: this.session.sessionId } : {}) };
     this.written = this.d.host.appendEvent(this.saved, ev).catch(() => { /* a failed save must not stop the chat */ });
+  }
+
+  /** Only called after confirmation. The bridge may still remember later turns, so never load its old id. */
+  async rewind(userId: string): Promise<boolean> {
+    if (this.busy || !this.saved) return false;
+    const questions = this.tr.messages.filter((m) => m.role === "user");
+    const index = questions.findIndex((m) => m.id === userId);
+    if (index < 0) return false;
+    this.rewinding = true;
+    try {
+      this.persister.flush();
+      const old = this.saved;
+      this.resume = old; // if the rewrite fails we can still reopen the original
+      await Promise.all([this.closeSession(), this.written]);
+      if (this.saved !== old) return false;
+      const next: SavedSession = {
+        ...old, updatedAt: Date.now(), revision: (old.revision ?? 0) + 1, agentSessionId: "", historyBefore: "",
+        title: old.titleLocked ? old.title : index ? clip(questions[0]!.text, 60) : t("common.newChat"),
+      };
+      const events = await this.d.host.rewindSession(next, userId, questions.map((m) => m.id));
+      if (this.saved !== old) return false;
+      this.saved = this.resume = next;
+      this.tr = replay(events);
+      if (this.tr.running) this.tr = applyEvent(this.tr, { t: "turn_end", turn: this.tr.running, stop: "cancelled" });
+      this.lastContext = [];
+      this.sent.clear();
+      this.shown.clear();
+      this.d.shownChanged();
+      return true;
+    } finally {
+      this.rewinding = false;
+      this.d.onChange();
+    }
   }
 
   /** The agent a start would use now: a saved chat is resumed on the agent it was made with, a new one uses the setting. */
   get backend(): BackendId {
-    return this.session?.backend ?? (this.resume?.agentSessionId ? this.resume.backend : this.d.host.getSettings().backend);
+    return this.session?.backend ?? (this.saved?.historyBefore !== undefined ? this.saved.backend :
+      this.resume?.agentSessionId ? this.resume.backend : this.d.host.getSettings().backend);
   }
 
   async ensureSession(): Promise<AgentSession> {
+    if (this.rewinding) throw new Error("cancelled");
     if (this.session) return this.session;
     if (this.starting) return this.starting;
     const gen = this.gen;
@@ -119,7 +161,8 @@ export class Chat {
       await this.closing;
       current();
       const resume = this.resume?.agentSessionId ? this.resume : null;
-      const folder = this.resume?.cwd;
+      const rewound = this.saved?.historyBefore !== undefined ? this.saved : null;
+      const folder = rewound?.cwd || this.resume?.cwd;
       const start = async (set: PanelSettings, b: BackendId, resumeSessionId?: string) => {
         const prep = await host.prepareSession(folder, b);
         current();
@@ -137,7 +180,7 @@ export class Chat {
       let sess: AgentSession;
       let resumed = !!resume;
       try {
-        sess = await start(set, resume ? resume.backend : set.backend, resume?.agentSessionId);
+        sess = await start(set, rewound?.backend ?? resume?.backend ?? set.backend, rewound ? undefined : resume?.agentSessionId);
       } catch (e) {
         current();
         // The agent no longer has this conversation (it prunes old ones), cannot load one, or the chat was made with an
@@ -153,7 +196,7 @@ export class Chat {
       current(sess);
       // A warm-up follows new settings. A submitted question keeps its choices if another chat changes them.
       const now = this.sending ? set : host.getSettings();
-      if (!resumed && now.backend !== sess.backend) {
+      if (!rewound && !resumed && now.backend !== sess.backend) {
         await sess.close().catch(() => {});
         current();
         sess = await start((set = now), now.backend);
@@ -197,15 +240,20 @@ export class Chat {
   async send(text: string, used: ContextChip[]): Promise<void> {
     if (this.busy || this.d.blockReason()) return;
     const host = this.d.host;
-    if (!this.saved) {
+    const userId = nextId("u") + Date.now().toString(36);
+    if (!this.saved || (this.saved.historyBefore === "" && !this.tr.messages.some((m) => m.role === "user"))) {
       const set = host.getSettings();
       // Codex may only echo the panel brief as its title. Keep questions on the same paper
       // distinguishable until a real summary arrives. Explicit naming choices still win.
-      const titleSource = set.titleSource;
-      const useQuestion = titleSource === "question" || (titleSource === "agent" && set.backend === "codex");
+      const titleSource = this.saved?.titleSource ?? set.titleSource;
+      const backend = this.saved?.backend ?? set.backend;
+      const useQuestion = titleSource === "question" || (titleSource === "agent" && backend === "codex");
       const paper = useQuestion ? null : host.paperTitle(used);
-      this.saved = { id: nextId("s") + Date.now().toString(36), title: paper ? clip(paper, 80) : clip(text, 60), titleSource, backend: set.backend, cwd: this.resume?.cwd ?? "", agentSessionId: this.resume?.agentSessionId ?? "", updatedAt: Date.now() };
+      const title = paper ? clip(paper, 80) : clip(text, 60);
+      this.saved = this.saved ? (this.saved.titleLocked ? this.saved : { ...this.saved, title }) :
+        { id: nextId("s") + Date.now().toString(36), title, titleSource, backend, cwd: this.resume?.cwd ?? "", agentSessionId: this.resume?.agentSessionId ?? "", updatedAt: Date.now() };
     }
+    if (this.saved.historyBefore === "") this.saved = { ...this.saved, historyBefore: userId };
     this.sending = true;
     const run = (this.run = {});
     const mine = () => this.run === run;
@@ -213,14 +261,14 @@ export class Chat {
     const fresh = used.filter((c) => !this.isShown(c));
     for (const c of used) this.shown.set(c.id, chipHash(c));
     this.d.shownChanged();
-    this.dispatch({ t: "user", id: nextId("u") + Date.now().toString(36), text, chips: fresh.map(summary) });
+    this.dispatch({ t: "user", id: userId, text, chips: fresh.map(summary) });
     try {
       const starting = this.ensureSession();
       // The focused paper's metadata and full-text file, prepared while the session starts (never longer than 1.5 s after).
       const paper = host.paperContext(used, starting).catch(() => [] as ContextChip[]);
       const sess = await starting;
       if (!mine() || !this.saved) return;
-      this.saved = { ...this.saved, backend: sess.backend, agentSessionId: sess.sessionId, cwd: this.cwd || this.saved.cwd };
+      this.saved = { ...this.saved, backend: sess.backend, agentSessionId: this.saved.historyBefore ? "" : sess.sessionId, cwd: this.cwd || this.saved.cwd };
       let ctx = { text: "", images: [] as { mime: string; data: string }[] };
       const extra = await paper;
       if (!mine()) return;
@@ -234,8 +282,11 @@ export class Chat {
       if (ctx.images.length && !sess.supportsImages) this.dispatch({ t: "notice", level: "warn", message: t("chat.noImages") });
       const said = await this.d.expand(text, this.cwd);
       if (!mine()) return;
+      const boundary = this.saved?.historyBefore;
+      const cut = boundary ? this.tr.messages.findIndex((m) => m.role === "user" && m.id === boundary) : -1;
+      const history = cut > 0 ? historyForPrompt(this.tr.messages.slice(0, cut)) : "";
       await sess.prompt({
-        text: [ctx.text, said].filter(Boolean).join("\n\n"),
+        text: [history, ctx.text, said].filter(Boolean).join("\n\n"),
         ...(sess.supportsImages && ctx.images.length ? { images: ctx.images } : {}),
       });
     } catch (e) {
@@ -340,7 +391,7 @@ export class Chat {
   /** Change the model, effort or permission mode: save `id` as that backend's choice ("" = the agent's default) and apply `apply` to the live session, unless it is already on it. */
   async pick(kind: "model" | "effort" | "mode", id: string, apply: string | undefined = id): Promise<void> {
     const s = this.d.host.getSettings();
-    const backend = this.session?.backend ?? s.backend;
+    const backend = this.backend;
     const live = this.session;
     const now = kind === "model" ? live?.currentModel() : kind === "effort" ? live?.currentEffort() : live?.currentMode();
     if (live && apply && apply !== now) await (kind === "model" ? live.setModel(apply) : kind === "effort" ? live.setEffort(apply) : live.setMode(apply));

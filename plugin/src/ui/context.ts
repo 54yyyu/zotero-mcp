@@ -17,6 +17,14 @@ export class ChipState {
 
   constructor(host: Pick<PanelHost, "currentContext">) { this.host = host; }
 
+  /** Restore a sent question without implicitly attaching a different paper now in focus. */
+  restore(chips: ChipSummary[]): void {
+    this.added = [];
+    this.pinned.clear();
+    for (const c of this.current()) this.dismissed.add(c.id);
+    this.added = chips.map((c) => ({ ...c, auto: false, pinned: false }));
+  }
+
   /** The chips to show and send now. */
   current(): ContextChip[] {
     let cur: ContextChip[] = [];

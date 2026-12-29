@@ -379,6 +379,10 @@ export interface SavedSession {
   cwd: string;
   /** The bridge's session id, for session/load. */
   agentSessionId: string;
+  /** Incremented on rewind. Older windows must not append to the rewritten conversation. */
+  revision?: number;
+  /** A new agent needs the history preceding this user message. Empty until the next send. */
+  historyBefore?: string;
   updatedAt: number;
 }
 
@@ -429,6 +433,8 @@ export interface PanelHost {
   sessions(): Promise<SavedSession[]>;
   loadEvents(sessionId: string): Promise<ChatEvent[]>;
   appendEvent(session: SavedSession, ev: ChatEvent): Promise<void>;
+  /** Remove this question and everything after it only if the saved questions still match the displayed chat. */
+  rewindSession(session: SavedSession, userId: string, expectedUsers: readonly string[]): Promise<ChatEvent[]>;
   deleteSession(sessionId: string): Promise<void>;
   /** A user rename: sets the title and locks it against every automatic source. */
   renameSession(sessionId: string, title: string): Promise<void>;
