@@ -115,6 +115,19 @@ def test_append_goes_inside_the_wrapper():
     assert append_note_html("<h1>T</h1>", to_note_html("hi"), at_start=True) == '<div data-schema-version="8"><h1>T</h1><p>hi</p></div>'
 
 
+def test_an_autolink_stays_a_link():
+    """CommonMark's <https://...> and <name@host> are links, not stray less-thans."""
+    assert to_note_html("See <https://example.com/paper?id=1> for details.") == (
+        '<div data-schema-version="8"><p>See <a href="https://example.com/paper?id=1">'
+        "https://example.com/paper?id=1</a> for details.</p></div>"
+    )
+    assert to_note_html("Write to <me@example.com>.") == (
+        '<div data-schema-version="8"><p>Write to <a href="mailto:me@example.com">me@example.com</a>.</p></div>'
+    )
+    # a scheme the sanitizer does not allow is still no link
+    assert "<a" not in to_note_html("<javascript:alert(1)>")
+
+
 def test_a_stray_less_than_is_text_not_a_tag():
     # #664: an unescaped "<y and y>" read as a tag lost the text between.
     assert to_note_html("Holds when x<y and y>z (p<0.05).") == (
