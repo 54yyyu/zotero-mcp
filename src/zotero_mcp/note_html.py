@@ -181,8 +181,16 @@ _MATH = re.compile(
 _PH = "ZQMATH{}Q"
 
 
-#: A "<" that opens no tag the sanitizer knows (kept or dropped) is text ("x<y and y>z"), not a tag to lose.
-_STRAY_LT = re.compile(r"<(?!/?(?:%s)\b)" % "|".join(sorted(_TAGS | _DROP, key=len, reverse=True)), re.I)
+#: CommonMark's autolinks, <https://...> and <name@host>, after their "<".
+_AUTOLINK = (
+    r"[A-Za-z][A-Za-z0-9.+-]{1,31}:[^\s<>]*>"
+    r"|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*>"
+)
+_TAG_NAMES = "|".join(sorted(_TAGS | _DROP, key=len, reverse=True))
+#: A "<" that opens no tag the sanitizer knows (kept or dropped) and no autolink is text ("x<y and y>z"), not a tag
+#: to lose.
+_STRAY_LT = re.compile(r"<(?!/?(?:" + _TAG_NAMES + r")\b)(?!" + _AUTOLINK + ")", re.I)
 
 
 def _protect_math(text: str) -> tuple[str, list[tuple[str, bool]]]:
