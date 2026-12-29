@@ -223,6 +223,7 @@ else:
     from fastmcp import FastMCP
 
     from zotero_mcp._tool_schema import advertise, drop_null_defaults
+    from zotero_mcp.library_routing import follow_keys
 
     class _ZoteroMCP(FastMCP):
         """FastMCP whose tools get a context they can log to synchronously.
@@ -245,7 +246,9 @@ else:
             kwargs.setdefault("output_schema", None)
 
             def register(fn, decorator):
-                registered = sync_context(fn)
+                # Inside sync_context, which sets the HTTP session whose
+                # active library the routing compares against.
+                registered = sync_context(follow_keys(fn))
                 if kwargs.get("description"):
                     registered.__doc__ = None
                 advertise(registered, fn)

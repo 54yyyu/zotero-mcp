@@ -167,7 +167,28 @@ def library_session(session: str | None):
         _library_session.reset(token)
 
 
+# The library one tool call runs in because the keys it was given live there
+# (see library_routing). It outranks the switched library for that call only,
+# and being a context variable it is invisible to calls running alongside.
+_call_library: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "zotero_call_library", default=None,
+)
+
+
+@contextmanager
+def call_library(library_id: str, library_type: str):
+    """Run this block in the given library without switching the active one."""
+    token = _call_library.set({"library_id": library_id, "library_type": library_type})
+    try:
+        yield
+    finally:
+        _call_library.reset(token)
+
+
 def _current_override() -> dict[str, str]:
+    call = _call_library.get()
+    if call is not None:
+        return call
     session = _library_session.get()
     if session is None:
         return _active_library_override
@@ -176,6 +197,11 @@ def _current_override() -> dict[str, str]:
 
 def set_active_library(library_id: str, library_type: str) -> None:
     """Set runtime library override for all subsequent get_zotero_client() calls."""
+    if _call_library.get() is not None:
+        # Inside a routed call (temporary_active_library in a write tool):
+        # the change belongs to that call and ends with it.
+        _call_library.set({"library_id": library_id, "library_type": library_type})
+        return
     session = _library_session.get()
     if session is None:
         _active_library_override["library_id"] = library_id
@@ -191,6 +217,9 @@ def set_active_library(library_id: str, library_type: str) -> None:
 
 def clear_active_library() -> None:
     """Clear runtime library override, reverting to environment variable defaults."""
+    if _call_library.get() is not None:
+        _call_library.set({})
+        return
     session = _library_session.get()
     if session is None:
         _active_library_override.clear()

@@ -1294,7 +1294,12 @@ def create_note(
             # Nothing can write through the API. On a Zotero build without the
             # local write endpoints and without web credentials, the connector
             # is the only thing left — but it ignores parentItem, so the note
-            # arrives standalone. Say so rather than pretending it worked.
+            # arrives standalone, in whatever library or collection happens to
+            # be selected in Zotero. Not when authorizing would attach it
+            # properly (Zotero 10), nor for a group's item: that note could
+            # land in any library, another group's included.
+            if _client.probe_local_server_id() or _client.get_active_group_id():
+                return err
             return _create_note_via_connector(
                 item_key, parent_title, html_content, tags
             ) or err
