@@ -25,6 +25,7 @@ function parseEvent(line: string): ChatEvent {
     case "user": if (typeof ev.id === "string" && ev.id && typeof ev.text === "string" && Array.isArray(ev.chips)) return ev; break;
     case "notice": if (typeof ev.message === "string") return ev; break;
     case "session_title": if (typeof ev.title === "string") return ev; break;
+    case "steer": if (typeof ev.turn === "string" && typeof ev.text === "string") return ev; break;
     case "turn_start":
     case "turn_end": if (typeof ev.turn === "string") return ev; break;
     case "thought":

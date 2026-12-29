@@ -57,11 +57,13 @@ try {
     const root = document.getElementById("zmc-root").shadowRoot;
     const panel = inj.panel.getBoundingClientRect();
     const rect = (s) => root.querySelector(s).getBoundingClientRect();
-    const controls = [...root.querySelectorAll(".ctools button")].map((b) => b.getBoundingClientRect());
+    // The Steer action is only present during an answer with a pending draft.
+    const controls = [...root.querySelectorAll(".ctools button:not(.send--steer)")].map((b) => b.getBoundingClientRect());
     const effort = root.querySelector(".pick__e");
     return {
       width: panel.width, right: panel.right, left: panel.left, notes: document.getElementById("notes").getBoundingClientRect().right,
-      visible: controls.every((r) => r.width > 0 && r.left >= panel.left && r.right <= panel.right),
+      visible: root.querySelector(".send--steer").hidden &&
+        controls.every((r) => r.width > 0 && r.left >= panel.left && r.right <= panel.right),
       model: rect(".pick--model .pick__t").width, fullEffort: effort.scrollWidth <= effort.clientWidth,
       send: rect(".send").right, saved,
     };

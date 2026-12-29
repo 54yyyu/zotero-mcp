@@ -2,6 +2,7 @@
 // Each is a plain function returning an element and a `refresh` where it has data to reload.
 import type { BackendId, DoctorCheck, PanelHost, SavedSession } from "../types.ts";
 import type { Chat } from "./chat.ts";
+import { paperKeys, readHistoryInfo } from "./history-info.ts";
 import { cleanTitle, copyText, dayGroup, env, errMessage, h, icon, isMac, relTime, setKids, slotLabel, svg } from "./dom.ts";
 import { shortPath } from "./settings-model.ts";
 import { skillLabel } from "./skills-model.ts";
@@ -112,9 +113,15 @@ export function frame(title: string, back: () => void, ...body: (HTMLElement | n
 
 export function historyView(host: PanelHost, o: {
   current(): string | null; back(): void; resume(s: SavedSession): void;
+  renamed(s: SavedSession): void;
   deleted(id: string): void; live(id: string): Chat | undefined;
 }) {
   const list = h("div.hist__list");
+  const paperList = h("div.hist__related");
+  const paper = h("section.hist__paper", { hidden: true }, h("h3.hist__heading", null, t("history.article")), paperList);
+  const bySession = new Map<string, Set<string>>();
+  let reader: string[] = [];
+  let loading = true;
   const q = h("input.input", { type: "search", placeholder: t("history.search"), "aria-label": t("history.search") }) as HTMLInputElement;
   let all: SavedSession[] | null = null;
   let confirming: string | null = null;
@@ -147,14 +154,40 @@ export function historyView(host: PanelHost, o: {
       return;
     }
     all = (all ?? []).map((x) => (x.id === done!.id ? done! : x));
+    o.renamed(done);
     paint();
   };
 
   const skeleton = () => setKids(list, [0, 1, 2, 3].map(() => h("div.sk.sk--row")));
+  const filtered = () => {
+    const needle = q.value.trim().toLowerCase();
+    return (all ?? []).filter(s => !needle || s.title.toLowerCase().includes(needle)).sort((a, b) => b.updatedAt - a.updatedAt);
+  };
+  const paintPaper = (rows = filtered()) => {
+    paper.hidden = !reader.length;
+    if (paper.hidden) { setKids(paperList); return; }
+    const matches = rows.filter(s => reader.some(key => bySession.get(s.id)?.has(key)));
+    setKids(paperList, matches.length ? matches.map(s => {
+      const activity = o.live(s.id)?.activity;
+      const title = s.title || t("history.untitled");
+      return h("button.paper-chat", { type: "button", title, onclick: () => o.resume(s),
+        ...(o.current() === s.id ? { "aria-current": "true" } : {}) },
+        h("span.paper-chat__title", null, title),
+        h("span.paper-chat__time", null, activity ? t(activity === "waiting" ? "history.waiting" : "history.running") : relTime(s.updatedAt)));
+    }) : h("div.hist__empty", null, loading ? t("common.loading") : q.value.trim() ? t("history.noMatch") : t("history.noArticle")));
+  };
+  const paperChanged = () => {
+    const ref = host.currentReader ? host.currentReader() : host.currentContext().find(c => c.kind === "reader")?.ref;
+    const next = paperKeys(ref);
+    if (reader.join() === next.join()) return;
+    reader = next;
+    paintPaper();
+  };
   const paint = () => {
     if (!all) return;
     const needle = q.value.trim().toLowerCase();
-    const rows = all.filter((s) => !needle || s.title.toLowerCase().includes(needle)).sort((a, b) => b.updatedAt - a.updatedAt);
+    const rows = filtered();
+    paintPaper(rows);
     if (!rows.length) {
       setKids(list, h("div.vempty", null, icon("history"),
         h("div.vempty__t", null, needle ? t("history.noMatch") : t("history.none")),
@@ -195,7 +228,7 @@ export function historyView(host: PanelHost, o: {
       const done = copied === s.id;
       out.push(h(`div.hrow${isCur ? ".hrow--on" : ""}`, null,
         h("button.hrow__main", { type: "button", onclick: () => o.resume(s), ...(isCur ? { "aria-current": "true" } : {}) },
-          h("span.hrow__t", null, s.title || t("history.untitled")),
+          h("span.hrow__t", { title: s.title }, s.title || t("history.untitled")),
           h("span.hrow__m", null, `${BACKEND_LABEL[s.backend] ?? s.backend} · ${status || relTime(s.updatedAt)}`),
           s.cwd ? h("span.hrow__f", { title: s.cwd }, icon("folder"), h("span", null, shortPath(s.cwd, 30))) : null),
         cmd ? h(`button.${done ? "lnk.hrow__copied" : "iconbtn.iconbtn.iconbtn--sm.hrow__cmd"}`, { type: "button", title: t("history.copyCmd"), "aria-label": done ? t("common.copied") : t("history.copyCmdFor", { title: s.title || t("history.chat") }), onclick: () => void copyCmd(s, cmd) }, icon(done ? "check" : "terminal"), done ? t("common.copied") : null) : null,
@@ -212,21 +245,53 @@ export function historyView(host: PanelHost, o: {
     o.deleted(s.id);
     paint();
   };
+  // Resolve one transcript at a time, without writing display titles back to storage.
+  let generation = 0;
+  const previews = async (sessions: SavedSession[], ticket: number) => {
+    let changed = 0;
+    for (const s of sessions) {
+      if (!list.isConnected || ticket !== generation) return;
+      const info = await readHistoryInfo(host, s).catch(() => null);
+      if (!list.isConnected || ticket !== generation) return;
+      if (!info) continue;
+      bySession.set(s.id, info.keys);
+      if (info.title !== s.title && all?.includes(s)) {
+        all = all.map(entry => entry === s ? { ...s, title: info.title } : entry);
+      }
+      if (++changed % 20 === 0 && !renaming && !confirming) paint();
+    }
+    loading = false;
+    if (!renaming && !confirming) paint();
+  };
   const refresh = () => {
+    const ticket = ++generation;
+    loading = true;
+    paperChanged();
     skeleton();
-    host.sessions().then((s) => { all = s; confirming = null; paint(); }, (e) => {
+    host.sessions().then((s) => {
+      if (ticket !== generation) return;
+      all = s;
+      confirming = null;
+      paint();
+      void previews(s, ticket);
+    }, (e) => {
+      if (ticket !== generation) return;
+      loading = false;
+      paper.hidden = true;
       setKids(list, h("div.vempty", { role: "alert" }, icon("warn"), h("div.vempty__t", null, t("history.loadFailed")), h("div.vempty__d", null, errMessage(e)),
         h("button.btn.btn--sm", { type: "button", onclick: refresh }, t("common.tryAgain"))));
     });
   };
   q.addEventListener("input", paint);
-  const el = frame(t("history.title"), o.back, h("div.hist__search", null, q), list);
+  const el = frame(t("history.title"), o.back, h("div.hist__search", null, q), paper,
+    h("section.hist__all", null, h("h3.hist__heading", null, t("history.all")), list));
   const activityChanged = (s: SavedSession) => {
     if (!all) return;
     all = all.map((entry) => entry.id === s.id ? s : entry);
     if (!renaming && !confirming) paint();
+    if (!o.live(s.id)?.busy) void previews([s], generation);
   };
-  return { el, refresh, activityChanged };
+  return { el, refresh, activityChanged, paperChanged };
 }
 
 // ───────────────────────────── status (the doctor) ─────────────────────────────

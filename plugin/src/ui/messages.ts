@@ -7,20 +7,20 @@ import { answerText, textsOf } from "./transcript.ts";
 import { linkCallouts, takeCalloutsDirty } from "./callout.ts";
 import { collectSources } from "./markdown.ts";
 import type { CitedSource } from "./markdown.ts";
-import { dots, glint, permSeg, planSeg, stepsSeg, textSeg, thoughtSeg, toSegs } from "./parts.ts";
+import { dots, glint, permSeg, planSeg, steerSeg, stepsSeg, textSeg, thoughtSeg, toSegs } from "./parts.ts";
 import type { Ctx, MsgActions, SegView } from "./parts.ts";
 import { CHIP_ICON, clear, env, flashCheck, fmtTokens, h, icon, setKids } from "./dom.ts";
 import { noteLine, trySave } from "./notes.ts";
 import type { NoteState } from "./notes.ts";
 import { Pacer, thinkOf } from "./think.ts";
-import { START, intentUp, isUpKey, pinned, scrolled } from "./follow.ts";
-import type { Follow } from "./follow.ts";
-import { TurnNav } from "./turn-nav.ts";
+import { START, intentUp, isUpKey, pinned, readingPosition, readingTop, scrolled } from "./follow.ts";
+import type { FeedPosition, Follow } from "./follow.ts";
+import { TurnNav, turnAt } from "./turn-nav.ts";
 import type { Think } from "./think.ts";
 import { t } from "../i18n.ts";
 import type { Key } from "../i18n.ts";
 
-export type { MsgActions };
+export type { FeedPosition, MsgActions };
 
 interface PatchFlags { live: boolean; canRetry: boolean; showThinking: boolean; expandTools: boolean; showUsage: boolean }
 
@@ -87,7 +87,7 @@ class AssistantView {
         v = undefined;
       }
       if (!v) {
-        v = seg.kind === "text" ? textSeg(ctx) : seg.kind === "thought" ? thoughtSeg() : seg.kind === "steps" ? stepsSeg() : seg.kind === "plan" ? planSeg() : permSeg();
+        v = seg.kind === "text" ? textSeg(ctx) : seg.kind === "steer" ? steerSeg() : seg.kind === "thought" ? thoughtSeg() : seg.kind === "steps" ? stepsSeg() : seg.kind === "plan" ? planSeg() : permSeg();
         this.segs[i] = v;
         this.parts.appendChild(v.el);
       }
@@ -197,6 +197,10 @@ export class Feed {
   private views = new Map<string, { msg: Message; el: HTMLElement; asst?: AssistantView }>();
   /** Whether new content scrolls the feed (follow.ts): only until the reader moves up. */
   private follow: Follow = START;
+  private savedPosition?: FeedPosition;
+  private restoring?: FeedPosition;
+  private restoreFrame: number | null = null;
+  private readingBlock?: Element;
   private empty: HTMLElement | null = null;
   private lastState: TranscriptState | null = null;
   private lastRetry = false;
@@ -210,10 +214,25 @@ export class Feed {
     this.scroller = h("div.feed", { tabindex: "0", role: "log", "aria-label": t("feed.label"), "aria-live": "off" }, this.inner);
     this.jump = h("button.jump", { type: "button", hidden: true, "aria-label": t("feed.jump"), title: t("feed.jumpTip"), onclick: () => this.toBottom(true) }, icon("down"));
     this.live = h("div.sr", { role: "status", "aria-live": "polite" });
-    this.turns = new TurnNav(this.scroller, (id) => this.views.get(id)?.el,
-      (bottom) => this.take({ ...pinned(this.scroller), on: bottom }));
+    this.turns = new TurnNav(this.scroller, (id) => this.views.get(id)?.el, (bottom) => {
+      this.releasePosition();
+      this.take({ ...pinned(this.scroller), on: bottom });
+    });
     this.el = h("div.feedwrap", null, this.scroller, this.turns.el, this.turns.preview, this.jump, this.live);
-    this.scroller.addEventListener("scroll", () => this.take(scrolled(this.follow, this.scroller)));
+    this.scroller.addEventListener("scroll", () => {
+      const s = this.scroller;
+      if (!s.clientHeight) return;
+      // Native scroll anchoring may run before ResizeObserver. Don't treat that as a reader's scroll.
+      if (this.restoring && (this.restoreFrame !== null || s.scrollHeight !== this.follow.height)) {
+        this.alignPosition();
+        return;
+      }
+      if (Math.abs(s.scrollTop - this.follow.top) > 0.5) this.releasePosition();
+      this.take(scrolled(this.follow, s));
+    });
+    for (const event of ["pointerdown", "wheel", "touchstart", "keydown"]) {
+      this.scroller.addEventListener(event, () => this.releasePosition(), { passive: true });
+    }
     // The scroll event comes a frame late, and a token rendered in that gap would snap a reader back down. Intent to read
     // upward (wheel up, PageUp, Home, arrow up, a finger dragging down) lets go of the bottom at once; only coming back
     // down to the bottom (or the jump button) takes it again — never a band near the bottom, which trapped a trackpad.
@@ -229,7 +248,12 @@ export class Feed {
     }, { passive: true });
     const RO = env.win.ResizeObserver;
     if (RO) {
-      const ro = new RO(() => { if (this.follow.on) this.toBottom(false); this.turns.schedule(); });
+      const ro = new RO(() => {
+        if (!this.scroller.clientHeight) return;
+        if (this.restoring) this.alignPosition();
+        else if (this.follow.on) this.toBottom(false);
+        this.turns.schedule();
+      });
       ro.observe(this.inner);
       ro.observe(this.scroller); // the feed itself shrinking (the composer grew)
     }
@@ -281,7 +305,78 @@ export class Feed {
     }
   }
 
+  /** Capture before hiding the chat. A second call from the history view keeps the visible snapshot. */
+  capturePosition(): FeedPosition {
+    const s = this.scroller;
+    if (this.restoring && (this.restoreFrame !== null || s.scrollTop === this.follow.top)) return this.restoring;
+    const p = readingPosition(this.follow, s, this.savedPosition);
+    const msgs = this.lastState?.messages;
+    if (s.clientHeight && !p.bottom && msgs?.length) {
+      // offsetTop ignores the message's entrance animation. The scroller and rows share .feedwrap.
+      const row = (i: number) => this.views.get(msgs[i]!.id)!.el;
+      const top = (i: number) => row(i).offsetTop - s.offsetTop;
+      const line = p.top + Math.min(24, s.clientHeight / 4);
+      const i = turnAt(msgs.length, top, line);
+      const el = row(i);
+      const y = top(i);
+      p.anchor = { id: msgs[i]!.id, offset: y - p.top };
+      // An image or a diagram may change height within a long answer, above the paragraph being read.
+      const blocks = el.querySelectorAll(".parts > .md > *");
+      if (blocks.length) {
+        const origin = el.getBoundingClientRect().top;
+        const blockTop = (j: number) => y + blocks[j]!.getBoundingClientRect().top - origin;
+        const j = turnAt(blocks.length, blockTop, line);
+        const blockY = blockTop(j);
+        if (blockY <= line) p.anchor.block = { index: j, offset: blockY - p.top };
+      }
+    }
+    return this.savedPosition = p;
+  }
+
+  /** Call after rendering the new transcript. ResizeObserver also handles a still-hidden history view. */
+  restorePosition(p: FeedPosition = { bottom: true, top: 0 }): void {
+    this.releasePosition();
+    this.turns.cancelSeek();
+    this.savedPosition = this.restoring = p;
+    this.take({ ...this.follow, on: false });
+    if (this.scroller.clientHeight) this.alignPosition();
+    else {
+      // Hiding and reopening within one frame can leave both observed sizes unchanged.
+      this.restoreFrame = env.win.requestAnimationFrame(() => {
+        this.restoreFrame = null;
+        this.alignPosition();
+      });
+    }
+  }
+
+  private alignPosition(): void {
+    const p = this.restoring, s = this.scroller;
+    if (!p || !s.clientHeight) return;
+    if (p.bottom) { this.toBottom(false); return; }
+    const el = p.anchor && this.views.get(p.anchor.id)?.el;
+    const y = el && el.offsetTop - s.offsetTop;
+    let blockTop: number | undefined;
+    if (p.anchor?.block && el && y != null) {
+      if (!this.readingBlock || !el.contains(this.readingBlock)) {
+        this.readingBlock = el.querySelectorAll(".parts > .md > *")[p.anchor.block.index];
+      }
+      if (this.readingBlock) blockTop = y + this.readingBlock.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    }
+    const target = readingTop(p, s, y, blockTop);
+    if (Math.abs(s.scrollTop - target) > 0.5) s.scrollTop = target;
+    this.take({ ...pinned(s), on: false });
+    this.turns.schedule();
+  }
+
+  private releasePosition(): void {
+    if (this.restoreFrame !== null) env.win.cancelAnimationFrame(this.restoreFrame);
+    this.restoreFrame = null;
+    this.readingBlock = undefined;
+    this.savedPosition = this.restoring = undefined;
+  }
+
   toBottom(smooth: boolean): void {
+    this.releasePosition();
     this.turns.cancelSeek();
     const s = this.scroller;
     const reduce = env.win.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -335,6 +430,7 @@ export class Feed {
   }
 
   private reset(): void {
+    this.releasePosition();
     this.turns.clear();
     this.views.clear();
     for (const k of [...this.inner.children]) if (k !== this.empty) k.remove();
@@ -350,5 +446,5 @@ export class Feed {
     if (this.lastState) this.update(this.lastState, this.lastRetry);
   }
 
-  clear(): void { this.reset(); clear(this.live); this.syncEmpty(); }
+  clear(): void { this.reset(); this.lastState = null; clear(this.live); this.syncEmpty(); }
 }

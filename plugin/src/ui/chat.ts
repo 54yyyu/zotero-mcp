@@ -2,6 +2,8 @@
 // renders `tr` whenever `onChange` fires.
 import type { AgentSession, BackendId, ChatEvent, ContextChip, PanelHost, PanelSettings, SavedSession } from "../types.ts";
 import { cleanTitle, clip, errMessage, nextId } from "./dom.ts";
+import { agentTitle, localTitle } from "./chat-title.ts";
+import { historyInfo } from "./history-info.ts";
 import { summary } from "./context.ts";
 import { chipHash, planContext } from "./economy.ts";
 import { Persister } from "./persist.ts";
@@ -37,6 +39,7 @@ export class Chat {
   starting: Promise<AgentSession> | null = null;
   saved: SavedSession | null = null;
   sending = false;
+  steering = false;
   /** A `/compact` the user asked for is running (sending is set too). */
   compacting = false;
   /** The chips the last message carried, marked `repeat` when only named (the context popover lists them). */
@@ -88,8 +91,22 @@ export class Chat {
 
   /** Fold an event into the transcript, ask for a render, and save it. */
   dispatch(ev: ChatEvent, persist = true): void {
+    if (ev.t === "session_title") this.takeAgentTitle(ev.title); // before the index entry is saved
     if (ev.t === "notice" && ev.compacted) { this.sent.clear(); this.shown.clear(); this.d.shownChanged(); } // the summary may have dropped what was sent
     this.tr = applyEvent(this.tr, ev);
+    if (ev.t === "turn_end" && this.saved && !this.saved.titleLocked &&
+        (this.saved.titleSource ?? "agent") === "agent" && !agentTitle(this.saved.title)) {
+      // A template like "read this passage" may only acquire a section name in the reply.
+      const events: ChatEvent[] = [];
+      for (const m of this.tr.messages) {
+        if (m.role === "user") events.push({ t: "user", id: m.id, text: m.text, chips: m.chips });
+        if (m.role === "assistant") for (const block of m.blocks) {
+          if (block.type === "text") events.push({ t: "text", turn: m.id, delta: block.text });
+        }
+      }
+      const title = historyInfo(this.d.host, this.saved, events).title;
+      if (title !== this.saved.title) this.saved = { ...this.saved, title };
+    }
     this.d.onChange();
     if (persist && (this.saved || ev.t === "user")) this.persister.push(ev);
   }
@@ -120,7 +137,8 @@ export class Chat {
       if (this.saved !== old) return false;
       const next: SavedSession = {
         ...old, updatedAt: Date.now(), revision: (old.revision ?? 0) + 1, agentSessionId: "", historyBefore: "",
-        title: old.titleLocked ? old.title : index ? clip(questions[0]!.text, 60) : t("common.newChat"),
+        title: old.titleLocked ? old.title : !index ? t("common.newChat") :
+          (old.titleSource ?? "agent") === "agent" ? localTitle(questions.slice(0, index)) : old.title,
       };
       const events = await this.d.host.rewindSession(next, userId, questions.map((m) => m.id));
       if (this.saved !== old) return false;
@@ -212,7 +230,6 @@ export class Chat {
       this.sent.clear(); // a new or resumed session: everything goes in full once (DESIGN.md "Context budget")
       this.resume = null;
       this.unsub = sess.on((ev) => {
-        if (ev.t === "session_title") this.takeAgentTitle(ev.title); // before dispatch: the persist writes the new title to the index
         this.dispatch(ev);
         if (ev.t === "turn_end") { this.d.turnEnded(ev.stop); this.persister.flush(); }
       });
@@ -249,9 +266,14 @@ export class Chat {
       const backend = this.saved?.backend ?? set.backend;
       const useQuestion = titleSource === "question" || (titleSource === "agent" && backend === "codex");
       const paper = useQuestion ? null : host.paperTitle(used);
-      const title = paper ? clip(paper, 80) : clip(text, 60);
+      const title = paper ? clip(paper, 80) : titleSource === "agent" ? localTitle([{ text, chips: used }]) : clip(text, 60);
       this.saved = this.saved ? (this.saved.titleLocked ? this.saved : { ...this.saved, title }) :
         { id: nextId("s") + Date.now().toString(36), title, titleSource, backend, cwd: this.resume?.cwd ?? "", agentSessionId: this.resume?.agentSessionId ?? "", updatedAt: Date.now() };
+    } else if (!this.saved.titleLocked && (this.saved.titleSource ?? "agent") === "agent" && !agentTitle(this.saved.title)) {
+      // A greeting or test message can precede the first real question.
+      const prior = this.tr.messages.filter(m => m.role === "user");
+      const title = localTitle([...prior, { text, chips: used }]);
+      if (agentTitle(title)) this.saved = { ...this.saved, title };
     }
     if (this.saved.historyBefore === "") this.saved = { ...this.saved, historyBefore: userId };
     this.sending = true;
@@ -305,7 +327,7 @@ export class Chat {
   /** The agent named the conversation (ACP `session_info_update`): it replaces the fallback name whenever it arrives — unless the chat runs under another naming source, or the user has named it themselves. */
   private takeAgentTitle(title: string): void {
     const s = this.saved;
-    const name = cleanTitle(title); // agent text: control characters and length are ours to bound (it renders as text, never markup)
+    const name = agentTitle(title);
     if (!s || !name || s.titleLocked || (s.titleSource === "paper" || s.titleSource === "question")) return;
     this.saved = { ...s, title: name };
   }
@@ -364,6 +386,28 @@ export class Chat {
     this.d.setupFailed();
   }
 
+  get canSteer(): boolean {
+    return !!(this.tr.running && this.session?.canSteer && this.session.steer && this.activity === "running");
+  }
+
+  async steer(text: string): Promise<boolean> {
+    const session = this.session;
+    if (!this.canSteer || this.steering || !session?.steer || !text.trim()) return false;
+    this.steering = true;
+    this.d.onChange();
+    try {
+      const ok = await session.steer(text);
+      if (!ok && session === this.session) this.dispatch({ t: "notice", level: "warn", message: t("chat.steerFailed") }, false);
+      return ok;
+    } catch {
+      if (session === this.session) this.dispatch({ t: "notice", level: "warn", message: t("chat.steerUnknown") }, false);
+      return false;
+    } finally {
+      this.steering = false;
+      this.d.onChange();
+    }
+  }
+
   async stop(): Promise<void> {
     const s = this.session;
     if (!s) return;
@@ -415,14 +459,17 @@ export class Chat {
   /** Open a saved chat; the agent is started again (and resumes it) on the next send. */
   async load(s: SavedSession): Promise<void> {
     await this.reset();
+    let title = s.title;
     try {
-      this.tr = replay(await this.d.host.loadEvents(s.id));
+      const events = await this.d.host.loadEvents(s.id);
+      this.tr = replay(events);
+      title = historyInfo(this.d.host, s, events).title;
       // A save that ends mid-turn (a crash) must not look like it is still streaming.
       if (this.tr.running) this.tr = applyEvent(this.tr, { t: "turn_end", turn: this.tr.running, stop: "cancelled" });
     } catch (e) {
       this.tr = replay([{ t: "notice", level: "error", message: t("chat.loadFailed", { error: errMessage(e) }) }]);
     }
-    this.saved = s;
+    this.saved = title === s.title ? s : { ...s, title };
     this.resume = s;
     this.d.onChange();
   }

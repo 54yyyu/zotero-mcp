@@ -1,8 +1,9 @@
 // PanelHost: what ui/ gets. This is the only place that knows both the UI's needs and Zotero's APIs.
 import type { AgentRuntime, BackendId, Catalog, ContextChip, PanelHost, Spawner } from "../types.ts";
 import { createDictation } from "./dictation.ts";
+import { chatImage } from "./chat-image.ts";
 import { BACKENDS, CALLOUT_GUIDE, DRAWING_GUIDE, FORMAT_GUIDE, TOOL_SHEET, buildBrief, catalogOf, createRuntime, dirnameOf, isNative, prepareWorkspace, resumeCommand } from "../agent/index.ts";
-import { ContextTracker, stripBidi } from "./context.ts";
+import { ContextTracker, refOf, stripBidi } from "./context.ts";
 import { describeContext } from "./describe.ts";
 import { dropChips } from "./drop.ts";
 import { createDoctor, findCli } from "./doctor.ts";
@@ -10,7 +11,7 @@ import * as keychain from "./keychain.ts";
 import { saveNote } from "./note.ts";
 import { pageChip, pageHit } from "./page.ts";
 import { createPapers } from "./paper.ts";
-import { openTarget } from "./open.ts";
+import { openTarget, parseZoteroURI } from "./open.ts";
 import { chipForHit, search } from "./search.ts";
 import { createGeckoSpawner } from "./spawn-gecko.ts";
 import { createSettingsHost, type SettingsHostOptions } from "./settings-host.ts";
@@ -90,6 +91,17 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
     ...sh.host,
     ...(dictation ? { dictate: dictation.dictate } : {}),
     runtime,
+    currentReader() {
+      const item = context.activeReader(win)?._item;
+      return item ? refOf(item) : null;
+    },
+    citationRef(uri) {
+      const ref = parseZoteroURI(uri);
+      const key = ref?.attachmentKey ?? ref?.itemKey;
+      if (!ref || !key) return null;
+      const item = Zotero.Items.getByLibraryAndKey(ref.libraryID, key);
+      return item ? refOf(item) : ref;
+    },
     currentContext() {
       const s = settings();
       if (!s.followFocus) return [];
@@ -114,6 +126,7 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
       return chipForHit(hit, text);
     },
     open: (target) => openTarget(win, target),
+    chatImage: (cwd, target, full) => chatImage(cwd, target, full, win),
     dropChips: (data) => dropChips(context, data),
     paperContext: (chips, ready) => papers.context(chips, ready),
     describeContext: (chips: ContextChip[]) => describeContext(chips),

@@ -76,6 +76,7 @@ export interface Usage {
 export type ChatEvent =
   | { t: "user"; id: string; text: string; chips: ChipSummary[] }
   | { t: "turn_start"; turn: string }
+  | { t: "steer"; turn: string; text: string }
   | { t: "thought"; turn: string; delta: string }
   | { t: "text"; turn: string; delta: string }
   | { t: "tool"; turn: string; id: string; title: string; kind: ToolKind; status: ToolStatus; input?: unknown; output?: string; /** The tool's own name when the bridge reports one (Claude: "Bash", "Read"); fall back to title/kind. */ name?: string }
@@ -178,6 +179,9 @@ export interface AgentSession {
   on(listener: (ev: ChatEvent) => void): () => void;
   /** Runs one turn; resolves when it ends (its `turn_end` has been emitted). Rejects only if the bridge died. */
   prompt(input: PromptInput): Promise<void>;
+  /** Append a user instruction to the live prompt. Never retry an unconfirmed delivery. */
+  readonly canSteer?: boolean;
+  steer?(text: string): Promise<boolean>;
   cancel(): Promise<void>;
   /** The bridge offers `/compact` (claude-agent-acp does) and the conversation has begun: `compact()` can run. */
   readonly canCompact: boolean;
@@ -408,6 +412,10 @@ export interface PanelHost {
 
   /** The chips for wherever the user's focus is now (open reader, library selection, text selection). */
   currentContext(): ContextChip[];
+  /** The frontmost reader only. Never fall back to a selected library item. */
+  currentReader?(): ZoteroRef | null;
+  /** Resolve a citation to its library and parent paper without opening it. */
+  citationRef?(uri: string): ZoteroRef | null;
   onContextChange(cb: () => void): () => void;
   /** `@` mentions: items, collections and annotations matching `query`. */
   search(query: string): Promise<ItemHit[]>;
@@ -416,6 +424,8 @@ export interface PanelHost {
   dropChips(data: DataTransfer): Promise<ContextChip[]>;
   /** Jump to a Zotero URI (`zotero://open-pdf/...`, `zotero://select/...`), or to a ref. */
   open(target: string | ZoteroRef): Promise<void>;
+  /** Read a confined raster image from this chat's workspace. Never open arbitrary file URLs. */
+  chatImage?(cwd: string, target: string, full: boolean): Promise<string>;
   /**
    * What the agent gets beside the user's chips, never shown: the focused paper's metadata at once, and its full text's
    * file (extracted in the background) if that is ready within 1.5 s of `ready` (the session being up). Never rejects.

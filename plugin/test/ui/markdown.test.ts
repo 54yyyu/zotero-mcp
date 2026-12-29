@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ALLOWED_ATTRS, ALLOWED_CLASSES, ALLOWED_TAGS, CALLOUT_KINDS, MAX_MD, collectSources, citeLabel, citeTitle, decodeEntities, mdToTree, parseZoteroUri, safeHref, safeImageSrc, walk } from "../../src/ui/markdown.ts";
+import { ALLOWED_ATTRS, ALLOWED_CLASSES, ALLOWED_TAGS, CALLOUT_KINDS, MAX_MD, collectSources, citeLabel, citeTitle, decodeEntities, isLocalImageTarget, mdToTree, parseZoteroUri, safeHref, safeImageSrc, walk } from "../../src/ui/markdown.ts";
 import type { MdNode } from "../../src/ui/markdown.ts";
 import { HOSTILE_SHAPES, XSS_CORPUS } from "./corpus.ts";
 
@@ -19,6 +19,7 @@ function violation(tree: MdNode[]): string | null {
         if (/[\s"'<>`]/.test(v.replace(/%[0-9a-f]{2}/gi, "")) && /["'<>`]/.test(v)) { /* quotes are inert in setAttribute; noted */ }
       }
       if (k === "src" && !(el.tag === "img" && DATA_IMG.test(v))) return `src ${v.slice(0, 40)} on <${el.tag}>`;
+      if (k === "target" && !(el.tag === "localImage" && isLocalImageTarget(v))) return "unsafe local image target";
       if (k === "class") for (const c of v.split(/\s+/)) if (!ALLOWED_CLASSES.has(c)) return `class ${c}`;
     }
     if (el.tag === "img" && !el.attrs?.src) return "img without src";
@@ -62,13 +63,62 @@ test("links: only http(s) and zotero survive; the rest show their text", () => {
   assert.ok(JSON.stringify(t).includes("plain words"));
 });
 
-test("images: only inline png/jpeg data URLs; everything else is its alt text", () => {
+test("images: only inline png/jpeg data URLs become img nodes, remote images show alt text", () => {
   assert.ok(safeImageSrc("data:image/png;base64,iVBORw0KGgo="));
   assert.ok(safeImageSrc("data:image/jpeg;base64,/9j/4AAQ"));
   for (const s of ["https://a.example/x.png", "data:image/svg+xml;base64,AAAA", "data:image/gif;base64,AAAA", "data:image/png;base64,AA\"onerror=1", "javascript:1", "data:image/png;base64,"]) assert.equal(safeImageSrc(s), null, s);
   const t = mdToTree("![alt words](https://a.example/x.png) ![ok](data:image/png;base64,iVBORw0KGgo=)");
   assert.deepEqual([...walk(t)].filter((e) => e.tag === "img").map((e) => e.attrs?.alt), ["ok"]);
   assert.ok(JSON.stringify(t).includes("alt words"));
+});
+
+test("local image paths stay inert, with the Markdown label or alt as the note fallback", () => {
+  const label = "查看示例原图（6100 × 7800，PNG）";
+  for (const target of [
+    "C:/Users/someone/Documents/Zotero-Agent/output/coast-study/Figure-1-zh.png",
+    "D:\\output\\图一.JPG", "/C:/output/img.jpeg", "file:///C:/output/图%201.PNG",
+    "file:///home/demo/output/pic.webp", "/home/demo/图.png", "./output/img.png",
+    "output/%E5%9B%BE%201.png", "图.webp", "out/file name.png",
+  ]) {
+    const path = target.includes(" ") ? "<" + target + ">" : target;
+    const tree = mdToTree("**[" + label + "](" + path + ")** ![预览](" + path + ")");
+    assert.equal(violation(tree), null, target);
+    const nodes = [...walk(tree)].filter((e) => e.tag === "localImage");
+    assert.deepEqual(nodes, [
+      { tag: "localImage", kids: [label], attrs: { target } },
+      { tag: "localImage", kids: ["预览"], attrs: { target } },
+    ], target);
+    assert.equal(safeHref(target), null);
+    assert.equal(safeImageSrc(target), null);
+  }
+});
+
+test("a linked thumbnail produces only one action, with the outer target and the inner alt", () => {
+  for (const thumb of ["./thumb.png", "./original.png", "data:image/png;base64,AAAA"]) {
+    const tree = mdToTree("[![图一](" + thumb + ")](./original.png)");
+    assert.deepEqual([...walk(tree)].filter((n) => n.tag !== "p"), [
+      { tag: "localImage", kids: ["图一"], attrs: { target: "./original.png" } },
+    ]);
+  }
+  const web = mdToTree("[![图一](./thumb.png)](https://example.org/page)");
+  assert.deepEqual([...walk(web)].map((n) => n.tag), ["p", "a"]);
+  assert.ok(JSON.stringify(web).includes("图一"));
+});
+
+test("network shares, foreign schemes, traversal and other file types never become local images", () => {
+  for (const target of [
+    "https://a.example/tracker.png", "http://a.example/p.jpg", "zotero://select/library/items/thing.png",
+    "javascript:alert.png", "data:text/html,evil.png", "sandbox:/mnt/data/x.png", "chrome://a/x.png",
+    "//server/a.png", "\\\\server\\share\\a.png", "\\\\?\\C:\\a.png", "file://server/a.png",
+    "file:////server/a.png", "%2f%2fserver/a.png", "%5c%5cserver%5ca.png", "file:///etc/passwd",
+    "../a.png", "a\\..\\b.png", "out/%2e%2e/x.jpg", "%252e%252e/x.png", "x%00.png",
+    "x%0A.png", "x%zz.png", "dir/file.txt:other.png", "./x.svg", "./x.gif", "./x.png.exe",
+  ]) {
+    assert.equal(isLocalImageTarget(target), false, target);
+    const tree = mdToTree("![image](" + target + ") [link](" + target + ")");
+    assert.equal(violation(tree), null, target);
+    assert.ok(![...walk(tree)].some((n) => n.tag === "localImage" || n.tag === "img"), target);
+  }
 });
 
 test("zotero links become citation nodes; others become anchors", () => {

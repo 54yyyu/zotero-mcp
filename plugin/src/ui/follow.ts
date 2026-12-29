@@ -27,6 +27,17 @@ export interface Metrics {
   clientHeight: number;
 }
 
+/** No DOM references: a transcript may be rebuilt before the reader comes back. */
+export interface FeedPosition {
+  bottom: boolean;
+  top: number;
+  anchor?: {
+    id: string;
+    offset: number;
+    block?: { index: number; offset: number };
+  };
+}
+
 /** How close to the bottom counts as "back at the bottom" (sub-pixel scroll
  *  positions under zoom never land on exactly 0). Only a downward scroll
  *  reaching it takes hold again, so it cannot trap an upward one. */
@@ -59,6 +70,21 @@ export function scrolled(f: Follow, m: Metrics): Follow {
 /** We pinned the feed to the bottom (or the jump pill asked us to). */
 export function pinned(m: Metrics): Follow {
   return { on: true, top: m.scrollTop, height: m.scrollHeight };
+}
+
+/** Switching views may precede the pending scroll event. A hidden feed reports all zeros. */
+export function readingPosition(f: Follow, m: Metrics, saved?: FeedPosition): FeedPosition {
+  if (!m.clientHeight) return saved ?? { bottom: f.on, top: f.top };
+  return { bottom: scrolled(f, m).on || distance(m) <= 0.5, top: m.scrollTop };
+}
+
+/** Re-evaluate after layout. Never replace the saved offsets with a temporarily clamped value. */
+export function readingTop(p: FeedPosition, m: Metrics, messageTop?: number, blockTop?: number): number {
+  const end = Math.max(0, m.scrollHeight - m.clientHeight);
+  if (p.bottom) return end;
+  const y = p.anchor?.block && blockTop != null ? blockTop - p.anchor.block.offset
+    : p.anchor && messageTop != null ? messageTop - p.anchor.offset : p.top;
+  return Math.max(0, Math.min(y, end));
 }
 
 /** Keys that scroll a focused scroller up. */

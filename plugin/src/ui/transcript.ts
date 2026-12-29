@@ -7,6 +7,7 @@ export type PlanEntry = { content: string; status: "pending" | "in_progress" | "
 
 export type Block =
   | { type: "text"; text: string }
+  | { type: "steer"; text: string } // A user addition inside this turn, never part of the answer.
   | { type: "thought"; text: string }
   | { type: "tool"; id: string; title: string; kind: ToolKind; status: ToolStatus; input?: unknown; output?: string; name?: string }
   | { type: "plan"; entries: PlanEntry[] }
@@ -70,6 +71,8 @@ export function applyEvent(state: TranscriptState, ev: ChatEvent): TranscriptSta
       return { ...withTurn(state, ev.turn, (m) => m), running: ev.turn };
     case "session_title": // session metadata, not a message: the saved chat's title follows it (chat.ts), the transcript shows nothing
       return state;
+    case "steer":
+      return withTurn(state, ev.turn, m => ({ ...m, blocks: [...m.blocks, { type: "steer", text: ev.text }] }));
     case "thought":
       return { ...withTurn(state, ev.turn, (m) => ({ ...m, blocks: appendText(m.blocks, "thought", ev.delta) })), running: runningAfter(state, ev.turn) };
     case "text":

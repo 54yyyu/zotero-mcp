@@ -10,6 +10,7 @@ import { imageChips, imageFiles } from "./images.ts";
 import { chatStats, contextFill, sentLine } from "./economy.ts";
 import type { Choices, SlashItem } from "./composer.ts";
 import type { Chat } from "./chat.ts";
+import { ChatTabs, type ChatTab } from "./chat-tabs.ts";
 import { Conversations } from "./conversations.ts";
 import { ChipState } from "./context.ts";
 import { BLOCKING, Health } from "./health.ts";
@@ -37,7 +38,10 @@ class Panel {
   private host: PanelHost;
   private conversations: Conversations;
   private get chat(): Chat { return this.conversations.current; }
-  private drafts = new Map<string, string>();
+  private selected: ChatTab = {};
+  private tabs: ChatTab[] = [this.selected];
+  private tabBar!: ChatTabs;
+  private closedDrafts = new Map<string, Pick<ChatTab, "draft" | "chips">>();
   private health: Health;
   private chips: ChipState;
   // Drawn by build(), and again when the interface language changes (relabel).
@@ -50,14 +54,12 @@ class Panel {
   private statusBtn!: HTMLButtonElement;
   private accountEl!: HTMLElement;
   private historyBtn!: HTMLButtonElement;
-  /** The chat's name at the top; click to rename. Drawn by build()/render(), rebuilt by relabel(). */
-  private titleBtn!: HTMLButtonElement;
   /** The inline rename input while it is open; render() must leave it alone. */
   private titleInput: HTMLInputElement | null = null;
   private look!: Look;
 
   private view: View = "chat";
-  private activeView: { render?: () => void; refresh?: () => void; activityChanged?: (s: SavedSession) => void } | null = null;
+  private activeView: { render?: () => void; refresh?: () => void; activityChanged?: (s: SavedSession) => void; paperChanged?: () => void } | null = null;
   private pendingRender = false;
   private emptyShown: boolean | null = null;
   private autoPicked = false;
@@ -75,8 +77,11 @@ class Panel {
     this.health = new Health(host, () => this.onHealth());
     this.conversations = new Conversations({
       host,
-      activityChanged: (s) => this.activeView?.activityChanged?.(s),
       codexUsesApiKey: () => this.codexUsesApiKey(),
+      activityChanged: (s) => {
+        this.updateTab(s);
+        this.activeView?.activityChanged?.(s);
+      },
       onChange: () => this.scheduleRender(),
       blockReason: () => this.health.blockReason(),
       turnEnded: (stop) => this.feed.announce(stop === "end_turn" ? t("chat.answerFinished") : t("chat.turnEnded")),
@@ -89,7 +94,7 @@ class Panel {
     this.agentKey = this.readAgentKey();
     this.build();
 
-    this.disposers.push(host.onContextChange(() => this.refreshChips()), host.onThemeChange(() => { this.app.dataset.theme = host.theme(); }),
+    this.disposers.push(host.onContextChange(() => { this.refreshChips(); this.activeView?.paperChanged?.(); }), host.onThemeChange(() => { this.app.dataset.theme = host.theme(); }),
       host.onSettingsChange(() => this.onOutsideSettings()));
     if (host.onHistoryClear) this.disposers.push(host.onHistoryClear(() => this.onCleared()));
     this.refreshChips();
@@ -114,6 +119,10 @@ class Panel {
     this.setupSlot = h("div.setupslot");
     this.accountEl = h("span.stat__t");
     this.feed = new Feed({
+      imageLoader: () => {
+        const cwd = this.chat.saved?.cwd;
+        return cwd && host.chatImage ? (path, full) => host.chatImage!(cwd, path, full) : undefined;
+      },
       open: (t) => void this.open(t),
       copy: (t) => void copyText(t),
       revise: (id, mode) => this.revise(id, mode),
@@ -135,6 +144,7 @@ class Panel {
       chipFor: (hit) => host.chipFor(hit),
       open: (t) => void this.open(t),
       onSend: (t) => this.send(t),
+      onSteer: (text) => void this.steer(text),
       onStop: () => void this.chat.stop(),
       onAddChip: (c) => { this.chips.add(c); this.refreshChips(); },
       onDrop: async (data) => {
@@ -178,13 +188,18 @@ class Panel {
     const btn = (label: string, ic: Parameters<typeof icon>[0], onclick: () => void) =>
       h("button.iconbtn", { type: "button", "aria-label": label, title: label, onclick }, icon(ic)) as HTMLButtonElement;
     this.titleInput = null;
-    this.titleBtn = h("button.hd__title", { type: "button", hidden: true, title: t("header.renameTip"), "aria-label": t("header.renameTip"), onclick: () => this.editTitle() }) as HTMLButtonElement;
+    this.tabBar = new ChatTabs({
+      activate: (tab, keyboard) => void this.chooseTab(tab, { keyboard }),
+      close: (tab) => void this.closeTab(tab),
+      rename: () => this.view === "chat" ? this.editTitle() : this.show("chat"),
+      activity: (id) => this.conversations.find(id)?.activity ?? null,
+    });
     this.historyBtn = btn(t("history.title"), "history", () => this.show(this.view === "history" ? "chat" : "history"));
     this.statusBtn = h("button.stat", { type: "button", onclick: () => this.show(this.view === "status" ? "chat" : "status") }, h("span.stat__dot"), this.accountEl) as HTMLButtonElement;
     const hd = h("header.hd", null,
       btn(t("header.close"), "close", () => (root.host ?? this.app).dispatchEvent(new env.win.CustomEvent("zmc-close", { bubbles: true, composed: true }))),
       btn(t("common.newChat"), "plus", () => void this.newChat()), this.historyBtn,
-      h("span.hd__fill", null, this.titleBtn), this.statusBtn,
+      h("div.hd__fill", null, this.tabBar.el), this.statusBtn,
       btn(t("settings.title"), "gear", () => this.show(this.view === "settings" ? "chat" : "settings")));
     this.chatEl = h("div.chat", null, this.feed.el, h("div.dock", null, this.setupSlot, this.composer.el));
     this.viewEl = h("div.viewhost", { hidden: true });
@@ -201,6 +216,8 @@ class Panel {
   private relabel(): void {
     const draft = this.composer.ta.value;
     const view = this.view;
+    if (view === "chat") this.selected.position = this.feed.capturePosition();
+    this.tabBar.dispose();
     this.composer.dispose();
     clear(this.root);
     this.emptyShown = null;
@@ -210,6 +227,7 @@ class Panel {
     this.applyBehavior();
     this.render();
     this.show(view, view === "settings" ? "#look" : undefined);
+    if (view === "chat") this.feed.restorePosition(this.selected.position);
   }
 
   // ───────────────────────────── screens ─────────────────────────────
@@ -220,6 +238,8 @@ class Panel {
     this.conversations.cancelOpen();
     // Until the welcome is finished or skipped it stands in for the chat.
     if (v === "chat" && !this.host.getSettings().welcomed) v = "welcome";
+    const returning = this.view !== "chat" && v === "chat";
+    if (this.view === "chat" && v !== "chat") this.selected.position = this.feed.capturePosition();
     this.view = v;
     this.app.dataset.view = v;
     this.chatEl.hidden = v !== "chat";
@@ -228,16 +248,22 @@ class Panel {
     this.statusBtn.setAttribute("aria-pressed", String(v === "status"));
     this.activeView = null;
     clear(this.viewEl);
-    if (v === "chat") { this.composer.focus(); return; }
+    if (v === "chat") {
+      this.composer.focus();
+      if (returning) this.feed.restorePosition(this.selected.position);
+      return;
+    }
     const back = () => this.show("chat");
     const host = this.host;
     const screen =
       v === "history" ? historyView(host, {
         current: () => this.chat.saved?.id ?? null, back, resume: (s) => void this.openSaved(s),
         live: (id) => this.conversations.find(id),
+        renamed: (s) => this.updateTab(s),
         deleted: (id) => {
-          this.drafts.delete(id);
-          if (this.chat.saved?.id === id) { this.chat.forget(); void this.newChat(); }
+          this.closedDrafts.delete(id);
+          const tab = this.tabs.find((x) => x.session?.id === id);
+          if (tab) void this.closeTab(tab, true);
         },
       })
       : v === "welcome" ? welcomeView(host, this.health, { done: () => void this.finishWelcome(), recheck: () => void this.health.refresh(), changed: () => this.onSettings(), openSettings: () => this.show("settings") })
@@ -259,9 +285,10 @@ class Panel {
 
   /** Rename the open chat: an inline input in the header. Enter saves (and locks), Esc and a click away cancel, an empty change does nothing. */
   private editTitle(): void {
+    this.conversations.cancelOpen();
     const saved = this.chat.saved;
     if (!saved || this.titleInput) return;
-    const wrap = this.titleBtn.parentElement;
+    const wrap = this.tabBar.el.parentElement;
     if (!wrap) return;
     const input = h("input.input.hd__title-input", { type: "text", value: saved.title, maxlength: "120", "aria-label": t("header.renameTip") }) as HTMLInputElement;
     let closed = false;
@@ -271,7 +298,7 @@ class Panel {
       const name = cleanTitle(input.value);
       input.remove();
       this.titleInput = null;
-      this.titleBtn.hidden = false;
+      this.tabBar.el.hidden = false;
       if (save && name && name !== saved.title) void this.chat.rename(name).catch((e) => this.warn(t("header.renameFailed", { error: errMessage(e) })));
       else this.render();
     };
@@ -283,7 +310,7 @@ class Panel {
       e.stopPropagation(); // the panel's own Escape handler closes views; this Esc only closes the edit
     });
     input.addEventListener("blur", () => done(false));
-    this.titleBtn.hidden = true;
+    this.tabBar.el.hidden = true;
     this.titleInput = input;
     wrap.append(input);
     input.focus();
@@ -377,10 +404,7 @@ class Panel {
   }
 
   private async newChat(): Promise<void> {
-    const previous = this.chat;
-    this.conversations.newChat();
-    this.bindChat(previous);
-    this.show("chat");
+    await this.chooseTab({});
   }
 
   /**
@@ -390,18 +414,27 @@ class Panel {
   private onCleared(): void {
     const previous = this.chat;
     this.conversations.clear();
-    this.drafts.clear();
-    if (previous !== this.chat) this.bindChat(previous);
+    this.closedDrafts.clear();
+    this.selected = {};
+    this.tabs = [this.selected];
+    if (previous !== this.chat) this.bindChat();
+    else this.render();
     if (this.view === "history") this.activeView?.refresh?.();
   }
 
-  private bindChat(previous: Chat): void {
-    const draft = this.composer.ta.value;
-    if (previous.saved && draft) this.drafts.set(previous.saved.id, draft);
+  private updateTab(session: SavedSession): void {
+    const tab = this.tabs.find((x) => x.session?.id === session.id);
+    if (!tab) return;
+    tab.session = session;
+    if (!this.titleInput) this.tabBar.update(this.tabs, this.selected);
+  }
+
+  private bindChat(): void {
     this.composer.clearDraft();
-    const id = this.chat.saved?.id;
-    if (id && this.drafts.has(id)) { this.composer.setText(this.drafts.get(id)!); this.drafts.delete(id); }
-    this.chips = new ChipState(this.host);
+    if (this.selected.draft) this.composer.setText(this.selected.draft);
+    this.chips = this.selected.chips ?? new ChipState(this.host);
+    this.selected.draft = undefined;
+    this.selected.chips = undefined;
     this.feed.clear();
     this.refreshChips();
     this.syncPickers();
@@ -409,11 +442,68 @@ class Panel {
   }
 
   private async openSaved(s: SavedSession): Promise<void> {
+    const tab = this.tabs.find((x) => x.session?.id === s.id) ?? { session: s, ...this.closedDrafts.get(s.id) };
+    await this.chooseTab(tab, { history: true });
+  }
+
+  private async chooseTab(tab: ChatTab, options: { history?: boolean; keyboard?: boolean; closing?: boolean } = {}): Promise<void> {
+    const old = this.selected;
     const previous = this.chat;
-    if (!await this.conversations.open(s)) return;
-    if (this.chat !== previous) this.bindChat(previous);
+    if (old !== tab) {
+      if (tab.session) {
+        if (!await this.conversations.open(tab.session)) return;
+        this.closedDrafts.delete(tab.session.id);
+      } else this.conversations.newChat();
+      old.session = previous.saved ?? undefined;
+      old.draft = this.composer.ta.value;
+      old.chips = this.chips;
+      if (this.view === "chat") old.position = this.feed.capturePosition();
+      // The untouched initial composer is a placeholder when opening History.
+      if (options.closing || (options.history && !old.session && !old.draft && !old.chips?.hasAttachments)) {
+        this.removeTab(old);
+      }
+      this.selected = tab;
+      if (!this.tabs.includes(tab)) this.tabs.push(tab);
+      this.bindChat();
+    }
+    // A history entry means reopen at the newest message. A tab means resume reading.
+    if (options.history) tab.position = undefined;
+    const visible = this.view === "chat";
     this.show("chat");
-    this.feed.toBottom(false);
+    if (visible && (old !== tab || options.history)) this.feed.restorePosition(tab.position);
+    if (options.keyboard) this.tabBar.focusCurrent();
+  }
+
+  private removeTab(tab: ChatTab, deleted = false): void {
+    this.tabs = this.tabs.filter((x) => x !== tab);
+    if (!deleted && tab.session && (tab.draft || tab.chips?.hasAttachments)) {
+      this.closedDrafts.set(tab.session.id, { draft: tab.draft, chips: tab.chips });
+    }
+  }
+
+  private async closeTab(tab: ChatTab, deleted = false): Promise<void> {
+    const index = this.tabs.indexOf(tab);
+    if (index < 0) return;
+    const active = tab === this.selected;
+    const draft = active ? this.composer.ta.value : tab.draft;
+    const chips = active ? this.chips : tab.chips;
+    if (!tab.session && (draft || chips?.hasAttachments) && !env.win.confirm(t("tabs.discard"))) return;
+    this.conversations.cancelOpen();
+    if (!active) {
+      this.removeTab(tab, deleted);
+      this.tabBar.update(this.tabs, this.selected);
+      return;
+    }
+    const next = this.tabs[index + 1] ?? this.tabs[index - 1];
+    if (deleted) {
+      // Never leave a deleted transcript visible while a neighbour loads from disk.
+      this.chat.forget();
+      this.conversations.newChat();
+      this.tabs.splice(index, 1, this.selected = {});
+      this.bindChat();
+      if (!next) { this.show("chat"); return; }
+    }
+    await this.chooseTab(next ?? {}, { closing: true });
   }
 
   // ───────────────────────────── health and settings ─────────────────────────────
@@ -587,6 +677,27 @@ class Panel {
     setKids(this.setupSlot, mid ? card() : null);
   }
 
+  private async steer(text: string): Promise<void> {
+    const chat = this.chat;
+    const id = chat.saved?.id;
+    if (!id || !chat.canSteer || chat.steering) return;
+    if (this.chips.current().some(c => !c.auto && !chat.isShown(c))) {
+      this.warn(t("chat.steerTextOnly"));
+      return;
+    }
+    // Keep the draft until the bridge accepts it. A different tab or a new edit
+    // can own the composer by then.
+    const draft = this.composer.ta.value;
+    if (!await chat.steer(text)) return;
+    if (this.chat.saved?.id === id) {
+      if (this.composer.ta.value === draft) this.composer.clearDraft();
+      if (this.host.getSettings().scrollOnSend) this.feed.toBottom(false);
+    } else {
+      const saved = this.tabs.find(x => x.session?.id === id) ?? this.closedDrafts.get(id);
+      if (saved?.draft === draft) saved.draft = undefined;
+    }
+  }
+
   private send(text: string, fromDraft = true): void {
     if (this.health.blockReason()) { this.show("status"); return; }
     if (this.chat.busy) return;
@@ -655,19 +766,17 @@ class Panel {
     const c = this.chat;
     const empty = c.tr.messages.length === 0;
     if (this.emptyShown !== empty) { this.emptyShown = empty; this.paintEmpty(); }
-    if (!this.titleInput) { // an open rename edit is not clobbered by a repaint
-      const title = c.saved?.title ?? "";
-      this.titleBtn.textContent = title;
-      this.titleBtn.hidden = !title;
-    }
+    this.selected.session = c.saved ?? undefined;
+    if (!this.titleInput) this.tabBar.update(this.tabs, this.selected);
     this.feed.update(c.tr, !c.busy);
-    this.composer.setBusy(c.busy);
+    this.composer.setBusy(c.busy, c.canSteer, c.steering);
     this.composer.setContextFill(contextFill(c.tr));
     this.feed.setPending(c.sending && c.tr.running === null ? (c.compacting ? t("work.summarising") : c.starting ? t("work.starting", { agent: BACKEND_LABEL[c.backend] }) : t("work.sending")) : null);
   }
 
   private dispose(): void {
     void this.conversations.dispose();
+    this.tabBar.dispose();
     for (const d of this.disposers.splice(0)) { try { d(); } catch { /* ignore */ } }
     this.composer.dispose();
     this.pendingRender = false;

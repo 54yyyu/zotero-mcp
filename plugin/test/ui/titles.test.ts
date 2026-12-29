@@ -19,6 +19,16 @@ const chat = (host: FakeHost) => new Chat(deps(host));
 const say = (host: FakeHost, c: Chat, text: string, used: ContextChip[] = []) => { host.sim.nextAnswer = "ok"; return c.send(text, used); };
 
 describe("the first name", () => {
+  it("a streamed section heading distinguishes generic close reading requests before reopening", async () => {
+    const host = new FakeHost({ speed: 0, noHistory: true });
+    await host.setSettings({ backend: "codex" });
+    const c = chat(host);
+    host.sim.nextAnswer = "已核对。# 一、摘要逐句精读与拆解";
+    await c.send("对上述学术论文文本进行逐句精读，按要求完成翻译", [READER]);
+    assert.equal(c.saved!.title, "摘要逐句精读");
+    assert.equal((await host.sessions())[0]!.title, c.saved!.title);
+  });
+
   it("Codex keeps different questions on the same paper distinct until a summary arrives", async () => {
     const host = new FakeHost({ speed: 0, noHistory: true });
     await host.setSettings({ backend: "codex" });

@@ -293,6 +293,15 @@ export class AcpAgentSession implements AgentSession {
   #defaultModel: string | undefined;
   #closed = false;
   #cancelled = false;
+  #supportsSteer: boolean;
+  #steering?: Promise<boolean>;
+  #earlyReply?: ChatEvent[];
+  #continuation?: Promise<void>;
+  #complete?: (failed?: boolean) => void;
+  #resumptions = 0;
+  #waitAfter = 0;
+  #idle = false;
+  #failed = false;
 
   private constructor(client: AcpClient, spec: BackendSpec, sessionId: string, init: InitializeResult, catalog: Offers, opts: StartOpts) {
     this.#client = client;
@@ -300,6 +309,8 @@ export class AcpAgentSession implements AgentSession {
     this.backend = spec.id;
     this.sessionId = sessionId;
     this.supportsImages = init.agentCapabilities?.promptCapabilities?.image === true;
+    this.#supportsSteer = spec.id === "codex" && !opts.locked && init._meta?.steering?.supported === true;
+    if (this.#supportsSteer) void client.exited.then(() => this.#complete?.(true));
     this.#catalog = catalog;
     this.#firstPromptBrief = spec.briefVia === "first-prompt" && !opts.resumeSessionId ? opts.brief : undefined;
     this.#codexSubscription = spec.id === "codex" && opts.auth === "subscription";
@@ -553,6 +564,11 @@ export class AcpAgentSession implements AgentSession {
   }
 
   #emit(ev: ChatEvent): void {
+    // An immediate follow-up can stream before the steering acknowledgement.
+    if (this.#earlyReply && (ev.t === "text" || ev.t === "thought")) {
+      this.#earlyReply.push(ev);
+      return;
+    }
     const turn = this.#turn;
     if (turn?.silent) {
       if (ev.t === "text") turn.silent.said += ev.delta;
@@ -570,11 +586,61 @@ export class AcpAgentSession implements AgentSession {
     }
   }
 
+  get canSteer(): boolean {
+    return this.#supportsSteer && !!this.#turn && !this.#turn.silent && !this.#closed && !this.#cancelled && !this.#idle;
+  }
+
+  async steer(text: string): Promise<boolean> {
+    if (!this.canSteer || !this.#turn || this.#steering || !text.trim()) return false;
+    const pending: ChatEvent[] = this.#earlyReply = [];
+    this.#steering = this.#sendSteer(this.#turn.id, text);
+    try { return await this.#steering; }
+    catch (e) { if (e instanceof JsonRpcError) return false; throw e; }
+    finally {
+      this.#steering = this.#earlyReply = undefined;
+      for (const ev of pending) this.#emit(ev);
+    }
+  }
+
+  async #sendSteer(turn: string, text: string): Promise<boolean> {
+    const previous = this.#resumptions;
+    const reply = await this.#client.request<{ outcome: string }>("_session/steering", {
+      sessionId: this.sessionId, prompt: [{ type: "text", text }],
+    });
+    if (this.#turn?.id !== turn || this.#closed || reply?.outcome === "failed") return false;
+    if (reply?.outcome !== "injected" && reply?.outcome !== "startedNewTurn") throw new Error("Unknown steering result");
+    this.#emit({ t: "steer", turn, text });
+    // codex-acp may have finished the original turn between the click and
+    // delivery. It then starts the follow-up itself on this same session.
+    // Its reply confirms start, not completion. Wait for that turn's idle
+    // status without ever sending a second prompt or dropping streamed output.
+    if (reply.outcome === "startedNewTurn" && !(this.#resumptions > previous && this.#idle)) {
+      // A second follow-up may be acknowledged before the preceding idle.
+      // Move the target forward without stranding prompt() on its old promise.
+      this.#waitAfter = previous;
+      if (!this.#complete) {
+        this.#continuation = new Promise<void>(resolve => {
+          const finish = (failed = false) => {
+            if (this.#complete !== finish) return;
+            if (!failed && this.#resumptions <= this.#waitAfter && !this.#closed && !this.#cancelled) return;
+            this.#failed = failed;
+            this.#complete = undefined;
+            resolve();
+          };
+          this.#complete = finish;
+        });
+      }
+      if (this.#cancelled) await this.cancel();
+    }
+    return true;
+  }
+
   async prompt(input: PromptInput): Promise<void> {
     if (this.#closed) throw new Error("session is closed");
     if (this.#turn) throw new Error("a turn is already running");
     const turn = { id: `t${++this.#turnCount}-${Date.now().toString(36)}`, tools: new Map<string, ToolState>(), costBase: this.#cost, produced: false };
     this.#turn = turn;
+    this.#idle = this.#failed = false;
     this.#cancelled = false;
     this.#emit({ t: "turn_start", turn: turn.id });
 
@@ -585,7 +651,20 @@ export class AcpAgentSession implements AgentSession {
 
     let result: Obj | undefined;
     try {
-      result = asObj(await this.#client.requestUnbounded("session/prompt", { sessionId: this.sessionId, prompt: blocks }));
+      try {
+        result = asObj(await this.#client.requestUnbounded("session/prompt", { sessionId: this.sessionId, prompt: blocks }));
+      } finally {
+        // A rejected original prompt can still have a live follow-up.
+        while (this.#steering || this.#continuation) {
+          if (this.#steering) await this.#steering.catch(() => false);
+          if (this.#continuation) {
+            const current = this.#continuation;
+            await current;
+            if (this.#continuation === current) this.#continuation = undefined;
+            result = { stopReason: this.#cancelled ? "cancelled" : "end_turn" };
+          }
+        }
+      }
     } catch (e) {
       this.#cancelPending();
       const rpc = e instanceof JsonRpcError ? e : undefined;
@@ -608,7 +687,7 @@ export class AcpAgentSession implements AgentSession {
     }
     this.#cancelPending();
     const usage = usageOf(result, this.#cost - turn.costBase, this.#ctx);
-    const stop = stopOf(result?.["stopReason"]);
+    const stop = this.#failed ? "error" : stopOf(result?.["stopReason"]);
     // pi, for one, reports a rejected request (a 400 for a reasoning level the model refuses) as a clean, empty end_turn.
     if (stop === "end_turn" && !turn.produced) {
       this.#emit({ t: "notice", level: "warn", message: t("agent.noAnswer"), hint: t("agent.noAnswerHint") });
@@ -691,6 +770,10 @@ export class AcpAgentSession implements AgentSession {
     // "cancelled", and the turn ends "cancelled".
     this.#client.notify("session/cancel", { sessionId: this.sessionId });
     this.#cancelPending();
+    // A detached turn has no prompt reply. Allow final updates to drain, but
+    // a missing idle notification must not leave Stop waiting indefinitely.
+    const finish = this.#complete;
+    if (finish) setTimeout(finish, 1000);
   }
 
   respondPermission(id: string, optionId: string | null): void {
@@ -709,6 +792,7 @@ export class AcpAgentSession implements AgentSession {
 
   async close(): Promise<void> {
     this.#closed = true;
+    this.#complete?.();
     this.#cancelPending();
     await this.#client.close();
   }
@@ -773,6 +857,20 @@ export class AcpAgentSession implements AgentSession {
       return;
     }
     if (kind === "session_info_update") {
+      if (this.#supportsSteer && this.#turn) {
+        const status = asObj(asObj(asObj(update["_meta"])?.["codex"])?.["threadStatus"])?.["type"];
+        // The original turn may still be starting or changing active flags.
+        // Only an idle -> active transition identifies the next turn.
+        if (status === "active") {
+          if (this.#idle) this.#resumptions++;
+          this.#idle = this.#failed = false;
+        }
+        if (status === "idle" || status === "systemError" || status === "notLoaded") {
+          this.#idle = true;
+          this.#failed = status !== "idle";
+          this.#complete?.(this.#failed);
+        }
+      }
       // The agent's own name for the conversation (often a summary it wrote after the first exchange). A session-level
       // fact, not a turn event: it counts whenever it arrives, and an empty/null title (the protocol's "clear") is ignored —
       // the saved chat's fallback title stays rather than being wiped.

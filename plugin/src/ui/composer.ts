@@ -21,6 +21,7 @@ export interface ComposerOpts {
   chipFor(hit: ItemHit): Promise<ContextChip>;
   open(target: string | ZoteroRef): void;
   onSend(text: string): void;
+  onSteer?(text: string): void;
   onStop(): void;
   onAddChip(chip: ContextChip): void;
   onRemoveChip(chip: ContextChip): void;
@@ -57,14 +58,18 @@ export class Composer {
   readonly ta: HTMLTextAreaElement;
   private chipsEl = h("div.cchips", { hidden: true });
   private sendBtn: HTMLButtonElement;
+  private steerBtn: HTMLButtonElement;
   private mic?: HTMLButtonElement;
   private recording?: Dictation;
   private voiceStatus = h("div.voice-status", { role: "status", hidden: true });
+  private draftVersion = 0;
   private plusBtn: HTMLButtonElement;
   private pop: SearchPopup;
   private pickers: Pickers;
   private enterToSend = true;
   private busy = false;
+  private steerable = false;
+  private steering = false;
   private blocked: string | null = null;
   private atStart = -1;
   private warmed = false;
@@ -93,7 +98,11 @@ export class Composer {
     this.slash = new SlashMenu(this.el, () => opts.slashItems(), (it) => this.pickSlash(it));
     this.slash.onActive = active;
     this.pickers = new Pickers(this.el, { load: () => opts.loadChoices(), pick: (k, id) => opts.onPick(k, id), switchAgent: (id) => opts.switchAgent(id), hasMessages: () => opts.hasMessages(), checkSetup: () => opts.checkSetup() });
-    this.sendBtn = h("button.send", { type: "button", "aria-label": t("keys.send"), title: t("composer.sendTip", { keys: "Enter" }), onclick: () => this.send() }, icon("send")) as HTMLButtonElement;
+    this.sendBtn = h("button.send", { type: "button", onclick: () => this.busy ? opts.onStop() : this.send() }, icon("send")) as HTMLButtonElement;
+    const steer = t("chat.steerLabel");
+    this.steerBtn = h("button.btn.btn--sm.btn--solid.send--steer", {
+      type: "button", "aria-label": steer, title: steer, onclick: () => { if (this.busy) { this.ta.focus(); this.send(); } },
+    }, steer) as HTMLButtonElement;
 
     this.ring = new ContextRing(this.el, { info: () => opts.contextInfo(), newChat: () => opts.onNewChat(), compact: () => opts.onCompact(), opening: () => { this.pickers.close(); this.pop.close(); } });
     this.longNote = h("div.cnote", { hidden: true, role: "status" },
@@ -107,7 +116,7 @@ export class Composer {
       onclick: () => this.toggleDictation(),
     }, icon("mic")) as HTMLButtonElement;
     append(this.el, [this.pop.el, this.longNote, this.voiceStatus, this.chipsEl, this.ta,
-      h("div.ctools", null, this.plusBtn, b.model, h("span.ctools__fill"), this.ring.el, b.mode, this.mic, this.sendBtn)]);
+      h("div.ctools", null, this.plusBtn, b.model, h("span.ctools__fill"), this.ring.el, b.mode, this.mic, this.steerBtn, this.sendBtn)]);
     this.wireDrop();
     env.doc.addEventListener("pointerdown", this.outside, true);
     this.syncSend();
@@ -128,7 +137,7 @@ export class Composer {
     });
   }
 
-  dispose(): void { this.stopDictation(); env.doc.removeEventListener("pointerdown", this.outside, true); }
+  dispose(): void { this.draftVersion++; this.stopDictation(); env.doc.removeEventListener("pointerdown", this.outside, true); }
 
   private voice(message: string, finishing = false): void {
     this.voiceStatus.hidden = !message;
@@ -188,7 +197,12 @@ export class Composer {
 
   // --- state from the controller
 
-  setBusy(busy: boolean): void { this.busy = busy; this.syncSend(); }
+  setBusy(busy: boolean, steerable = false, steering = false): void {
+    this.busy = busy;
+    this.steerable = steerable;
+    this.steering = steering;
+    this.syncSend();
+  }
   get dictating(): boolean { return !!this.recording; }
   /** A reason sending is impossible right now (no backend, ...); null when fine. */
   setBlocked(reason: string | null): void { this.blocked = reason; this.syncSend(); }
@@ -197,7 +211,7 @@ export class Composer {
   focus(): void { this.ta.focus(); }
   setText(t: string): void { this.ta.value = t; this.autosize(); this.syncSend(); if (!t.startsWith("/")) this.slash.close(); }
 
-  clearDraft(): void { this.stopDictation(); this.setText(""); }
+  clearDraft(): void { this.draftVersion++; this.stopDictation(); this.setText(""); }
 
   /** How full the agent's context is: the ring whenever the backend says (hidden when it does not), a new-chat suggestion from FULL_AT. */
   setContextFill(fill: Fill | null): void {
@@ -300,7 +314,7 @@ export class Composer {
     const mod = e.metaKey || e.ctrlKey;
     if (e.key === "Enter" && (this.enterToSend ? !e.shiftKey && !e.altKey && !mod : mod)) {
       e.preventDefault();
-      this.send();
+      if (!e.repeat) this.send();
     } else if (e.key === "Escape" && this.busy) {
       e.preventDefault();
       this.opts.onStop();
@@ -310,6 +324,8 @@ export class Composer {
   private syncSend(): void {
     const has = this.ta.value.trim().length > 0;
     const stop = this.busy;
+    this.steerBtn.hidden = !(stop && has && this.steerable && this.opts.onSteer);
+    this.steerBtn.disabled = this.steering || !!this.recording || !!this.blocked;
     this.sendBtn.className = stop ? "send send--stop" : "send";
     this.sendBtn.setAttribute("aria-label", stop ? t("composer.stop") : t("keys.send"));
     const key = this.enterToSend ? "Enter" : isMac() ? "⌘Enter" : "Ctrl+Enter";
@@ -320,13 +336,14 @@ export class Composer {
   }
 
   private send(): void {
-    if (this.busy) { this.opts.onStop(); return; }
-    if (this.recording) return;
+    // A send shortcut while reading a reply may steer it, but must never stop it.
+    if (this.busy && (this.steerBtn.hidden || this.steerBtn.disabled)) return;
     const t = this.ta.value.trim();
-    if (!t || this.blocked) return;
+    if (!t || this.blocked || this.recording) return;
     this.pop.close();
     this.slash.close();
-    this.opts.onSend(t);
+    if (this.busy) this.opts.onSteer?.(t);
+    else this.opts.onSend(t);
   }
 
   // --- the `/` menu
@@ -361,6 +378,7 @@ export class Composer {
   }
 
   private async pickHit(hit: ItemHit): Promise<void> {
+    const version = this.draftVersion;
     if (this.atStart >= 0) { // remove "@query" from the draft
       const v = this.ta.value;
       this.setText(v.slice(0, this.atStart) + v.slice(this.ta.selectionStart ?? v.length).replace(/^\s/, ""));
@@ -368,8 +386,11 @@ export class Composer {
     }
     this.pop.close();
     try {
-      this.opts.onAddChip(await this.opts.chipFor(hit));
+      const chip = await this.opts.chipFor(hit);
+      if (version !== this.draftVersion) return;
+      this.opts.onAddChip(chip);
     } catch (e) {
+      if (version !== this.draftVersion) return;
       this.chipsEl.hidden = false;
       const err = h("div.cerr", { role: "alert" }, t("composer.addFailed", { title: hit.title, error: errMessage(e) }));
       this.chipsEl.appendChild(err);

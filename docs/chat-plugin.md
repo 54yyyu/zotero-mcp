@@ -70,7 +70,9 @@ Install the Antigravity CLI, sign in with `agy acp --login` and choose **Antigra
 
 With a subscription, open the model menu and choose **Fast** if the current session offers it. The lightning icon indicates that the agent has confirmed Fast. It can use more of your plan. Reasoning effort is a separate choice.
 
-When the agent names chats, a Codex chat starts with your first question as its title. A summary from the agent replaces it. The panel ignores titles that just repeat its instructions or context tags. Manual titles and the paper and question naming options keep their existing behaviour.
+If your Codex bridge supports steering, you can add instructions while an answer is in progress. Type a short message and click **Steer** or use your usual send shortcut. Only the new text goes to the running session. Wait for confirmation before steering again. If delivery is uncertain, check the reply before resending. **Stop** still cancels the answer.
+
+With automatic naming, the panel filters out titles that repeat the agent's role, instructions or context tags. It can use the task, figure number or paper to distinguish similar chats. The panel can also show a clearer title for an older chat using its saved messages, without contacting the agent or renaming the saved record. Manual titles and the paper and question naming options keep their existing behaviour.
 
 ### OpenCode
 
@@ -163,6 +165,12 @@ Click the microphone in the message box, wait for the listening indicator and sp
 
 The panel preloads Windows speech recognition locally using Windows PowerShell and System.Speech. It opens the microphone only after a click. Each recording lasts up to 90 seconds. Switching chats or leaving the panel stops recording. The recogniser releases the audio device between recordings and exits when the panel closes or after five idle minutes.
 
+## Switching chats
+
+Use **+** to open a new tab. Switching tabs keeps your reading position and draft in each chat. Open a chat from **History** to jump to its newest message, even if its tab is already open. Closing a tab leaves the saved chat in History.
+
+When a paper is open in the active reader, **Current paper** lists chats that reference it. A comparison of several papers appears under each of them. **All chats** includes those same chats and is the only list shown outside the reader.
+
 ## While the agent works
 
 Starting a new chat or opening another one leaves the current answer running. History marks chats that are running or waiting for approval. Reopen a chat to see the answer, review a request or press Stop for that chat. Each running chat keeps its own agent process until it finishes. Closing Zotero, disabling the plugin or clearing history ends those tasks.
@@ -176,6 +184,12 @@ Rewinding only changes the panel's history. The agent retains its original sessi
 When the reader and notes pane share the window, the chat panel temporarily shrinks to keep the message controls in view. If all three panes cannot fit at their minimum widths, chat can overlap the adjacent pane until you widen the window or close notes.
 
 One small indicator says what the agent is doing: Thinking (in the thinking row, which you can open to read along), Searching your library (or the web), Reading page 7, Working, Writing the answer, or Waiting for your OK when a permission card needs you. A grid of dots in your accent colour moves in a different pattern for each. The line changes at most every 0.4 s, so it never flickers, and it is gone when the turn ends. With your system's "reduce motion" setting the dots stand still.
+
+## Images in answers
+
+When an answer links to a PNG, JPEG or WebP file in the chat's working folder, a thumbnail loads as you scroll to it. Click it to view the original, zoom, switch to 1:1 or fit the image to the panel. Each image can be up to 16 MiB, 64 megapixels and 16,384 pixels on either side.
+
+Chats can share a working folder. The history keeps the link, so moving, replacing or deleting the file changes what you see when you reopen the chat.
 
 ## Diagrams
 

@@ -3,8 +3,9 @@
 // createElement; there is no HTML string anywhere between the agent's text and the screen.
 //
 // Policy (the panel runs in a privileged window and the agent reads the web):
-//   links    http(s): and zotero: only; anything else renders as its plain text
-//   images   data:image/png|jpeg;base64 only; anything else renders as its alt text
+//   links    http(s): and zotero: only
+//   images   data:image/png|jpeg;base64 only
+//   local image references are inert metadata for a separate host check, never a DOM href or src
 //   raw HTML renders as escaped text (it is a text node, so there is nothing to escape), except the formatting
 //            subset Zotero notes have and markdown lacks: <u> <s> <del> <sub> <sup> <mark> and <span style="color: …;
 //            background-color: …"> with a palette name or a hex colour (FORMAT_TAGS); any other attribute is dropped
@@ -20,10 +21,10 @@ export interface MdEl { tag: string; attrs?: Record<string, string>; kids?: MdNo
 export const ALLOWED_TAGS: ReadonlySet<string> = new Set([
   "p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre", "code", "em", "strong", "del",
   "a", "br", "hr", "table", "thead", "tbody", "tr", "th", "td", "img", "span",
-  "codeblock", "math", "cite", "tablewrap", "diagram", "callout", "calloutTitle", "ref", "u", "sub", "sup",
+  "codeblock", "math", "cite", "tablewrap", "diagram", "callout", "calloutTitle", "ref", "u", "sub", "sup", "localImage",
 ]);
 /** `color` and `bg` (on span only) hold a validated hex colour, nothing else. */
-export const ALLOWED_ATTRS: ReadonlySet<string> = new Set(["href", "src", "alt", "title", "start", "align", "lang", "display", "class", "colspan", "open", "color", "bg", "kind", "label"]);
+export const ALLOWED_ATTRS: ReadonlySet<string> = new Set(["href", "src", "alt", "title", "start", "align", "lang", "display", "class", "colspan", "open", "color", "bg", "kind", "label", "target"]);
 /** The only class names a tree may carry (set by this file, never from agent text). */
 export const ALLOWED_CLASSES: ReadonlySet<string> = new Set(["md-raw", "md-task", "md-task--on", "md-nobr"]);
 
@@ -51,6 +52,20 @@ export function safeImageSrc(src: string | null | undefined): string | null {
   const u = src.trim();
   if (u.length > MAX_IMG) return null;
   return /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(u) ? u : null;
+}
+
+/** Recognize a path spelling only. The host must verify the file is inside the chat workspace. */
+export function isLocalImageTarget(target: string | null | undefined): boolean {
+  if (!target || target.length > 4096 || !/\.(?:png|jpe?g|webp)$/i.test(target)) return false;
+  let path: string;
+  try { path = decodeURIComponent(target.replace(/^file:\/\/(?=\/)/i, "")); }
+  catch { return false; }
+  // Strip one local root. A second slash would name a network share. Marked can also
+  // turn a leading pair of backslashes into just one, so never accept a lone one.
+  const rest = path.replace(/^\/?[a-z]:[\\/]|^\//i, "");
+  // eslint-disable-next-line no-control-regex
+  return !/[:?#<>"|\x00-\x1f\x7f-\x9f\u2028\u2029]|%[0-9a-f]{2}/i.test(rest)
+    && rest.split(/[\\/]/).every((part) => part === "." || (!!part && !/[. ]$/.test(part)));
 }
 
 export interface ZoteroLink {
@@ -506,8 +521,15 @@ function inlineRaw(tokens: Token[] | undefined, depth: number): MdNode[] {
       case "texRef": out.push(el("ref", [(t as unknown as { label: string }).label])); break;
       case "link": {
         const l = t as Tokens.Link;
-        const kids = inline(l.tokens, depth + 1);
         const href = safeHref(l.href);
+        const local = !href && isLocalImageTarget(l.href);
+        // A linked preview is one action. Keep its label and let the outer destination win.
+        const image = local && l.tokens.length === 1 && l.tokens[0]?.type === "image" ? l.tokens[0] as Tokens.Image : null;
+        let kids = image ? [image.text || ""] : inline(l.tokens, depth + 1);
+        if (href || local) {
+          for (const n of walk(kids)) if (n.tag === "localImage") { kids = [plain(kids)]; break; }
+        }
+        if (local) { out.push(el("localImage", kids, { target: l.href })); break; }
         if (!href) { out.push(...kids); break; }
         const attrs: Record<string, string> = { href };
         if (l.title) attrs.title = l.title;
@@ -519,6 +541,7 @@ function inlineRaw(tokens: Token[] | undefined, depth: number): MdNode[] {
         const i = t as Tokens.Image;
         const src = safeImageSrc(i.href);
         if (src) out.push(el("img", undefined, { src, alt: i.text || "" }));
+        else if (isLocalImageTarget(i.href)) out.push(el("localImage", [i.text || ""], { target: i.href }));
         else out.push(i.text || "");
         break;
       }

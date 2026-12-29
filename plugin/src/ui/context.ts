@@ -17,6 +17,8 @@ export class ChipState {
 
   constructor(host: Pick<PanelHost, "currentContext">) { this.host = host; }
 
+  get hasAttachments(): boolean { return this.added.length > 0 || this.pinned.size > 0; }
+
   /** Restore a sent question without implicitly attaching a different paper now in focus. */
   restore(chips: ChipSummary[]): void {
     this.added = [];

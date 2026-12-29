@@ -10,6 +10,7 @@ import { language, t } from "../i18n.ts";
 import type { Key } from "../i18n.ts";
 
 export interface MsgActions {
+  imageLoader?(): ((target: string, full: boolean) => Promise<string>) | undefined;
   open(target: string | ZoteroRef): void;
   copy(text: string): void;
   revise(userId: string, mode: "edit" | "undo"): void;
@@ -31,6 +32,7 @@ export interface MsgActions {
 type Of<T extends Block["type"]> = Extract<Block, { type: T }>;
 type Seg =
   | { kind: "text"; block: Of<"text"> }
+  | { kind: "steer"; block: Of<"steer"> }
   | { kind: "thought"; block: Of<"thought"> }
   | { kind: "steps"; blocks: Of<"tool">[] }
   | { kind: "plan"; block: Of<"plan"> }
@@ -42,6 +44,7 @@ export function toSegs(blocks: readonly Block[], showThinking = true): Seg[] {
   for (const b of blocks) {
     switch (b.type) {
       case "text": out.push({ kind: "text", block: b }); break;
+      case "steer": out.push({ kind: "steer", block: b }); break;
       case "thought": if (showThinking) out.push({ kind: "thought", block: b }); break;
       case "plan": out.push({ kind: "plan", block: b }); break;
       case "permission": out.push({ kind: "perm", block: b }); break;
@@ -69,8 +72,17 @@ const streaming = (c: Ctx, b: Block) => c.live && c.msg.blocks[c.msg.blocks.leng
 
 export function textSeg(ctx: Ctx): SegView {
   const a = ctx.actions;
-  const md = new MdView({ open: (href) => a.open(href), saveFile: (n, d, m) => a.saveFile(n, d, m), saveNote: (n) => a.saveNote(n) });
+  const md = new MdView({ open: (href) => a.open(href), saveFile: (n, d, m) => a.saveFile(n, d, m),
+    saveNote: (n) => a.saveNote(n), image: a.imageLoader?.() });
   return { kind: "text", el: md.el, update(s, c) { if (s.kind === "text") md.set(s.block.text, streaming(c, s.block)); } };
+}
+
+export function steerSeg(): SegView {
+  const body = h("span.steer-note__text");
+  const el = h("div.steer-note", null, h("span.steer-note__label", null, t("chat.steerLabel")), body);
+  return { kind: "steer", el, update(s) {
+    if (s.kind === "steer" && body.textContent !== s.block.text) body.textContent = s.block.text;
+  } };
 }
 
 // ───────────────────────────── the indicator ─────────────────────────────
