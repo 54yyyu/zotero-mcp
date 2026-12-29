@@ -148,7 +148,7 @@ metadata updates remain available.
 
 ### 🏛 Libraries (`libraries`)
 - `zotero_list_libraries`: Personal, group and feed libraries with their IDs
-- `zotero_switch_library`: Set the library every later call works on
+- `zotero_switch_library`: Set the library every later call works on. In local mode a call given an item, attachment, annotation or collection key runs in that key's library without switching
 
 #### Copy references to a group collection (`libraries-copy`)
 

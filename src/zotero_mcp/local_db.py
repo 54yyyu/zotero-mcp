@@ -3033,6 +3033,36 @@ class LocalZoteroReader:
             self._library_labels = labels
         return self._library_labels
 
+    def find_key_libraries(self, keys: list[str]) -> dict[str, dict[int, str]]:
+        """Which libraries hold each item or collection key.
+
+        Returns ``{key: {group_id: library name}}`` for the keys that exist,
+        trashed ones included. A key is unique only within a library, so one
+        key can name several. Feeds are left out, as in
+        ``get_library_labels``.
+        """
+        labels = self.get_library_labels()
+        keys = list(dict.fromkeys(keys))
+        found: dict[str, dict[int, str]] = {}
+        if not keys or not labels:
+            return found
+        libraries = ",".join("?" * len(labels))
+        conn = self._get_connection()
+        for start in range(0, len(keys), 400):  # SQLite's bound-variable limit
+            chunk = keys[start:start + 400]
+            marks = ",".join("?" * len(chunk))
+            for table in ("items", "collections"):
+                # libraryID first: the index is on (libraryID, key).
+                rows = conn.execute(
+                    f"SELECT key, libraryID FROM {table} "
+                    f"WHERE libraryID IN ({libraries}) AND key IN ({marks})",
+                    [*labels, *chunk],
+                )
+                for row in rows:
+                    group_id, name = labels[row["libraryID"]]
+                    found.setdefault(row["key"], {})[group_id] = name
+        return found
+
     def _collection_condition(
         self, conn: sqlite3.Connection, operation: str, value: str, *, recursive: bool = False
     ) -> tuple[str, list] | None:

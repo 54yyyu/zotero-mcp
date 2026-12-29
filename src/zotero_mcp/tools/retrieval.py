@@ -1119,12 +1119,12 @@ def _switch_note() -> str:
 @mcp.tool(
     name="zotero_switch_library",
     description=(
-        "Set the library that every later tool call reads and writes, for the "
-        "rest of the session. library_id: an ID from zotero_list_libraries "
-        "('user' or '0' for the personal library). library_type: 'group' "
-        "(default), 'user', 'feeds', or 'default' to go back to the "
-        "configured library (library_id is then ignored). Fails if the "
-        "library is not accessible."
+        "Set the library later tool calls use, for this session. "
+        "In local mode, calls given a key already run in that key's library. "
+        "library_id: an ID from zotero_list_libraries ('user' or '0' for the "
+        "personal library). library_type: 'group' (default), 'user', 'feed', "
+        "or 'default' to go back to the configured library (library_id is "
+        "then ignored)."
     ),
 )
 

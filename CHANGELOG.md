@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Tool calls follow their keys into shared libraries.** In local mode, a call given an item, attachment, annotation or collection key from another library now runs in that library, for that call only, and the answer names it. Before, it said "No item found" until `zotero_switch_library` was called first. Keys in the active library, keys spread over several libraries and web mode behave as before; when keys are in different libraries, the answer says which is where and points to `zotero_copy_items_between_libraries`.
+
 ### Fixed
 
+- **No more stray notes on Zotero 10.** Creating a note without write authorization fell back to Zotero's connector endpoint, which ignores the parent item and saves into whatever is selected in Zotero. When local writes are available, or the item is in a group library, it now asks for authorization and creates nothing.
+- `zotero_switch_library` described the feed library type as `'feeds'`; the accepted value is `'feed'`.
 - **Zotero Agent on Windows finds node, zotero-cli and the agent when PATH has an empty entry** (#949, #950). 0.18.0 looked programs up through Gecko's `Subprocess.pathSearch`, which throws on an empty or relative PATH entry; the error was swallowed, so every lookup after the bad entry came back "not found" and node, zotero-cli and the agent all showed as missing at once. Lookups now skip entries that are not absolute (a drive or UNC path), strip quotes and use backslashes; the environment of the programs it starts is unchanged. If you hit this on 0.18.0 or 0.18.1, remove the empty entry from PATH and restart Zotero, or update. Thanks @akutaa for the report and @nithish-27 for the fix.
 - **`zotero-cli` rejects a reversed page range** (#951). `--pages 1,9-6` quietly ran page 1 only and `6-3,7` ran page 7 only, because the reversed range gave no pages; a reversed range next to other pages is now a `bad_pages` error, as a lone `9-6` already was. Thanks @nithish-27.
 - **A large document no longer logs transformers' "Token indices sequence length is longer than the specified maximum" warning with Hugging Face embedding models** (#947, #948). Cutting a text to the model's limit encoded the whole text first, which set the warning off; the text was cut correctly all along, nothing was lost. Thanks @kiki-i.
