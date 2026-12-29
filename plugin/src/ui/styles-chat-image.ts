@@ -9,12 +9,11 @@ export const CHAT_IMAGE_STYLES = `
 .zmc .chat-image__thumb { display: block; max-width: 100%; max-height: min(42vh, 380px); object-fit: contain; }
 .zmc .chat-image__title { color: var(--link); font-weight: 500; }
 .zmc .chat-image__retry { text-decoration: underline; color: var(--link); cursor: pointer; }
-.zmc .chat-image-view[open] {
-  display: flex; flex-direction: column; position: fixed; inset: 0; width: calc(100vw - 20px); height: calc(100vh - 20px);
-  max-width: none; max-height: none; margin: auto; padding: 0; overflow: hidden; border: 1px solid var(--rule);
-  border-radius: var(--r2); background: var(--paper); color: var(--ink); font: 400 var(--fs-3)/1.4 var(--font);
+.zmc .chat-image-card { display: block; margin: var(--s2) auto; max-width: 36rem; }
+.zmc .chat-image__copy { display: block; margin-left: auto; }
+.zmc .chat-image-view {
+  display: flex; flex-direction: column; height: 100%; overflow: hidden;
 }
-.zmc .chat-image-view::backdrop { background: rgb(0 0 0 / .6); }
 .zmc .chat-image-view__bar, .zmc .chat-image-view__tools, .zmc .chat-image-view__message {
   display: flex; gap: 5px; align-items: center; justify-content: center;
 }

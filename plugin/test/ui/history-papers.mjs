@@ -32,6 +32,11 @@ try {
       return canvas.toDataURL("image/png");
     };
     sim.imageCalls = [];
+    sim.copies = [];
+    host.copyChatImage = src => {
+      if (sim.failCopy) throw new Error("Clipboard unavailable");
+      sim.copies.push(src);
+    };
     host.chatImage = async (cwd, target, full) => {
       sim.imageCalls.push({ cwd, target, full });
       return full ? png(1600, 1200) : png(200, 150);
@@ -97,29 +102,61 @@ try {
   const request = { cwd: "/preview/comparison", target: "./output/figure%201.png", full: false };
   const calls = () => p.evaluate(() => window.__zmc.sim.imageCalls);
   assert.deepEqual(await calls(), [request], "opening a chat only requests the thumbnail");
-  const original = p.locator(".chat-image-view[open] .chat-image-view__image");
-  await p.locator(".chat-image__thumb").click();
+  const copied = () => p.evaluate(async () => Promise.all(window.__zmc.sim.copies.map(async src => {
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    return [img.naturalWidth, img.naturalHeight];
+  })));
+  const open = async selector => {
+    const popup = p.waitForEvent("popup");
+    await p.locator(selector).click();
+    const w = await popup;
+    w.setDefaultTimeout(5000);
+    return w;
+  };
+  const w = await open(".chat-image__thumb");
+  const original = w.locator(".chat-image-view__image");
   await original.waitFor();
   assert.deepEqual(await original.evaluate(img => [img.naturalWidth, img.naturalHeight]), [1600, 1200]);
   assert.deepEqual(await calls(), [request, { ...request, full: true }]);
-  await p.locator(".chat-image-view__actual").click();
+  assert.equal(await p.locator(".chat-image-view").count(), 0);
+  await w.locator(".chat-image-view__actual").click();
   assert.equal(await original.evaluate(img => img.width), 1600);
-  assert.ok(await p.locator(".chat-image-view__stage").evaluate(el => el.scrollWidth > el.clientWidth && el.scrollHeight > el.clientHeight));
-  await p.locator(".chat-image-view__fit").click();
+  assert.ok(await w.locator(".chat-image-view__stage").evaluate(el => el.scrollWidth > el.clientWidth && el.scrollHeight > el.clientHeight));
+  await w.locator(".chat-image-view__fit").click();
   assert.ok(await original.evaluate(img => img.width <= img.parentElement.clientWidth && img.height <= img.parentElement.clientHeight));
-  await p.keyboard.press("Escape");
-  await original.waitFor({ state: "hidden" });
+  await p.locator(".chat-image__copy").click();
+  await p.waitForFunction(() => window.__zmc.sim.copies.length === 1);
+  assert.deepEqual(await copied(), [[1600, 1200]], "copy the full image from the thumbnail");
   await history.click();
   await titles(paperTitle, [comparison, singles[1]]);
+  await p.locator(".hist__all .hrow__main").filter({ hasText: singles[0] }).click();
+  await p.locator(".cin").fill("draft while viewing the figure");
+  await w.locator(".chat-image-view__copy").click();
+  assert.deepEqual(await copied(), [[1600, 1200], [1600, 1200]]);
+  assert.equal(await p.locator(".cin").inputValue(), "draft while viewing the figure");
+  const closed = w.waitForEvent("close");
+  // The window closes on keydown, before Playwright could send keyup.
+  await w.keyboard.down("Escape").catch(error => { if (!w.isClosed()) throw error; });
+  await closed;
+  await history.click();
   await p.locator(".hist__all .hrow__main").filter({ hasText: comparison }).click();
-  await p.locator(".chat-image__title").click();
-  await original.waitFor();
-  await p.locator(".chat-image-view__close").click();
-  await original.waitFor({ state: "hidden" });
-  assert.equal(await p.locator(".tabs__label").count(), 1, "reopening the same conversation keeps a single tab");
+  const second = await open(".chat-image__title");
+  await second.locator(".chat-image-view__image").waitFor();
+  await second.keyboard.press("Control+c");
+  assert.deepEqual(await copied(), Array(3).fill([1600, 1200]));
+  const done = second.waitForEvent("close");
+  await second.locator(".chat-image-view__close").click();
+  await done;
+  await p.evaluate(() => { window.__zmc.sim.failCopy = true; });
+  await p.locator(".chat-image__copy").click();
+  await p.locator(".chat-image__copy").filter({ hasText: "That did not work" }).waitFor();
+  assert.equal((await copied()).length, 3);
+  assert.equal(await p.locator(".tabs__label").count(), 2, "reopening the same conversation keeps a single tab");
   assert.equal(await p.evaluate(() => window.__zmc.sim.prompts.length), 0);
   assert.deepEqual(p.errors, []);
-  console.log("PASS current-paper and all history, switching, deduplication, search, reopen, thumbnail and original");
+  console.log("PASS paper history, non-modal image windows, full-size copy, keyboard and clipboard failure");
 } finally {
   await browser.close();
 }

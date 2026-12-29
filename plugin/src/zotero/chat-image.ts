@@ -82,15 +82,41 @@ function dimensions(bytes: Uint8Array, mime: string): [number, number] {
   throw new Error(t("image.bad"));
 }
 
+function pixels(bytes: Uint8Array, mime: string): number {
+  const [w, h] = dimensions(bytes, mime);
+  check(w && h && Math.max(w, h) <= 16384 && w * h <= 64_000_000);
+  return w * h;
+}
+
+/** Mirror Zotero's reader: put an imgIContainer on the native clipboard at original resolution. */
+export function copyChatImage(src: string): void {
+  check(src.length <= 24 + 4 * Math.ceil(MAX_BYTES / 3));
+  const data = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(src);
+  check(data);
+  const mime = data[1]!;
+  const raw = Zotero.getMainWindow().atob(data[2]);
+  check(raw.length <= MAX_BYTES);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  const count = pixels(bytes, mime);
+  const image = Cc["@mozilla.org/image/tools;1"].getService(Ci.imgITools).decodeImageFromArrayBuffer(bytes.buffer, mime);
+  check(image.width * image.height === count);
+  const transfer = Cc["@mozilla.org/widget/transferable;1"].createInstance(Ci.nsITransferable);
+  const type = "application/x-moz-nativeimage";
+  transfer.init(null);
+  transfer.addDataFlavor(type);
+  transfer.setTransferData(type, image);
+  Services.clipboard.setData(transfer, null, Ci.nsIClipboard.kGlobalClipboard);
+}
+
 export async function chatImage(cwd: string, target: string, full: boolean, win = Zotero.getMainWindow()): Promise<string> {
   const ref = location(cwd, target);
   const bytes = await read(ref);
-  const [w, h] = dimensions(bytes, ref.mime);
-  check(w && h && Math.max(w, h) <= 16384 && w * h <= 64_000_000);
+  const count = pixels(bytes, ref.mime);
   const blob = new win.Blob([bytes], { type: ref.mime });
   const bmp = await win.createImageBitmap(blob);
   try {
-    check(bmp.width * bmp.height === w * h); // JPEG orientation can exchange the axes
+    check(bmp.width * bmp.height === count); // JPEG orientation can exchange the axes
     if (!full) {
       const canvas = win.document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
       const scale = Math.min(1, 1000 / Math.max(bmp.width, bmp.height));

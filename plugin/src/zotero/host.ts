@@ -1,7 +1,7 @@
 // PanelHost: what ui/ gets. This is the only place that knows both the UI's needs and Zotero's APIs.
 import type { AgentRuntime, BackendId, Catalog, ContextChip, PanelHost, Spawner } from "../types.ts";
 import { createDictation } from "./dictation.ts";
-import { chatImage } from "./chat-image.ts";
+import { chatImage, copyChatImage } from "./chat-image.ts";
 import { BACKENDS, CALLOUT_GUIDE, DRAWING_GUIDE, FORMAT_GUIDE, TOOL_SHEET, buildBrief, catalogOf, createRuntime, dirnameOf, isNative, prepareWorkspace, resumeCommand } from "../agent/index.ts";
 import { ContextTracker, refOf, stripBidi } from "./context.ts";
 import { describeContext } from "./describe.ts";
@@ -127,6 +127,8 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
     },
     open: (target) => openTarget(win, target),
     chatImage: (cwd, target, full) => chatImage(cwd, target, full, win),
+    copyChatImage,
+    openImageWindow: () => win.openDialog("about:blank", "_blank", "chrome,dialog=no,resizable,centerscreen,width=820,height=700"),
     dropChips: (data) => dropChips(context, data),
     paperContext: (chips, ready) => papers.context(chips, ready),
     describeContext: (chips: ContextChip[]) => describeContext(chips),

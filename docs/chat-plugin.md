@@ -187,7 +187,9 @@ One small indicator says what the agent is doing: Thinking (in the thinking row,
 
 ## Images in answers
 
-When an answer links to a PNG, JPEG or WebP file in the chat's working folder, a thumbnail loads as you scroll to it. Click it to view the original, zoom, switch to 1:1 or fit the image to the panel. Each image can be up to 16 MiB, 64 megapixels and 16,384 pixels on either side.
+When an answer links to a PNG, JPEG or WebP file in the chat's working folder, a thumbnail loads as you scroll to it. Click the thumbnail or its label to open the original in a separate window. You can keep reading or switch chats while the window stays open. Use the toolbar to zoom, switch to 1:1 or fit the image to the window. Press Esc to close it.
+
+Use **Copy as an image** below the thumbnail or in the viewer to copy the full-resolution image. Ctrl+C (Cmd+C on macOS) also works in the viewer. Zooming leaves the copied resolution unchanged. Each local image can be up to 16 MiB, 64 megapixels and 16,384 pixels on either side.
 
 Chats can share a working folder. The history keeps the link, so moving, replacing or deleting the file changes what you see when you reopen the chat.
 

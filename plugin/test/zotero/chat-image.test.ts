@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { win32, posix } from "node:path";
-import { chatImage } from "../../src/zotero/chat-image.ts";
+import { chatImage, copyChatImage } from "../../src/zotero/chat-image.ts";
 
 const root = "C:\\Paper Lab\\Zotero-Agent";
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
@@ -153,4 +153,66 @@ test("JPEG and WebP headers must agree with their extension and the decoder", as
     await assert.rejects(chatImage(root, "x." + ext, false));
     assert.equal(env.closed, 2);
   }
+});
+
+function mockClipboard() {
+  const image = { width: 1, height: 1 };
+  const calls: unknown[] = [];
+  const transfer = {
+    init(ctx: unknown) { calls.push(["init", ctx]); },
+    addDataFlavor(type: string) { calls.push(["flavor", type]); },
+    setTransferData(type: string, value: unknown) { calls.push(["data", type, value]); },
+  };
+  const tools = {
+    decodeImageFromArrayBuffer(buffer: ArrayBuffer, mime: string) {
+      calls.push(["decode", Buffer.from(buffer), mime]);
+      return image;
+    },
+  };
+  Object.assign(globalThis, {
+    Zotero: { getMainWindow: () => ({ atob }) },
+    Ci: { imgITools: {}, nsITransferable: {}, nsIClipboard: { kGlobalClipboard: 7 } },
+    Cc: {
+      "@mozilla.org/image/tools;1": { getService: () => tools },
+      "@mozilla.org/widget/transferable;1": { createInstance: () => transfer },
+    },
+    Services: { clipboard: { setData(...args: unknown[]) { calls.push(["write", ...args]); } } },
+  });
+  return { calls, image, transfer, tools };
+}
+
+test("copy transfers the original image bytes as a single native image flavor", () => {
+  for (const [mime, bytes] of [
+    ["image/png", png],
+    ["image/jpeg", Buffer.from("ffd8ffe000040000ffc2000b080001000101011100ffd9", "hex")],
+    ["image/webp", Buffer.from("524946461600000057454250565038580a00000000000000000000000000", "hex")],
+  ] as const) {
+    const { calls, image, transfer } = mockClipboard();
+    const type = "application/x-moz-nativeimage";
+    copyChatImage("data:" + mime + ";base64," + bytes.toString("base64"));
+    assert.deepEqual(calls, [
+      ["decode", bytes, mime], ["init", null], ["flavor", type], ["data", type, image], ["write", transfer, null, 7],
+    ]);
+  }
+});
+
+test("invalid or oversized images and decoder failures leave the clipboard alone", () => {
+  const { calls, image, tools } = mockClipboard();
+  const prefix = "data:image/png;base64,";
+  const wide = Buffer.from(png);
+  wide.writeUInt32BE(16385, 16);
+  const large = Buffer.from(png);
+  large.writeUInt32BE(8200, 16);
+  large.writeUInt32BE(8200, 20);
+  for (const src of [
+    "file:///test.png", "https://example.org/test.jpg", "data:image/svg+xml;base64,AAAA",
+    "data:image/jpeg;base64," + png.toString("base64"), prefix + "!!!!",
+    prefix + wide.toString("base64"), prefix + large.toString("base64"), prefix + "A".repeat(23_000_000),
+  ]) assert.throws(() => copyChatImage(src));
+  assert.deepEqual(calls, []);
+  image.width = 2;
+  assert.throws(() => copyChatImage(prefix + png.toString("base64")));
+  tools.decodeImageFromArrayBuffer = () => { throw new Error("decode failed"); };
+  assert.throws(() => copyChatImage(prefix + png.toString("base64")), /decode failed/);
+  assert.deepEqual(calls, [["decode", png, "image/png"]]);
 });

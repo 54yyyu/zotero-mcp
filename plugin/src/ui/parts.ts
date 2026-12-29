@@ -10,7 +10,7 @@ import { language, t } from "../i18n.ts";
 import type { Key } from "../i18n.ts";
 
 export interface MsgActions {
-  imageLoader?(): ((target: string, full: boolean) => Promise<string>) | undefined;
+  imageLoader?(): import("./chat-image.ts").ImageActions;
   open(target: string | ZoteroRef): void;
   copy(text: string): void;
   revise(userId: string, mode: "edit" | "undo"): void;

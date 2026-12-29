@@ -426,6 +426,8 @@ export interface PanelHost {
   open(target: string | ZoteroRef): Promise<void>;
   /** Read a confined raster image from this chat's workspace. Never open arbitrary file URLs. */
   chatImage?(cwd: string, target: string, full: boolean): Promise<string>;
+  copyChatImage?(src: string): void;
+  openImageWindow?(): Window;
   /**
    * What the agent gets beside the user's chips, never shown: the focused paper's metadata at once, and its full text's
    * file (extracted in the background) if that is ready within 1.5 s of `ready` (the session being up). Never rejects.

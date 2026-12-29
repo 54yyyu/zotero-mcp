@@ -64,6 +64,7 @@ class Panel {
   private emptyShown: boolean | null = null;
   private autoPicked = false;
   private disposers: (() => void)[] = [];
+  private viewers = new Set<Window>();
   private catalogs = new Map<BackendId, Catalog>();
   /** What decides which agent runs and whether it can (agentKey): a settings change that leaves it alone starts no check and closes no session. */
   private agentKey = "";
@@ -121,7 +122,17 @@ class Panel {
     this.feed = new Feed({
       imageLoader: () => {
         const cwd = this.chat.saved?.cwd;
-        return cwd && host.chatImage ? (path, full) => host.chatImage!(cwd, path, full) : undefined;
+        return {
+          load: cwd && host.chatImage ? (path, full) => host.chatImage!(cwd, path, full) : undefined,
+          copy: host.copyChatImage,
+          open: () => {
+            const w = host.openImageWindow ? host.openImageWindow() : env.win.open("about:blank", "_blank", "popup,width=820,height=700");
+            if (!w) throw new Error("Window unavailable");
+            this.viewers.add(w);
+            w.addEventListener("unload", () => this.viewers.delete(w), { once: true });
+            return w;
+          },
+        };
       },
       open: (t) => void this.open(t),
       copy: (t) => void copyText(t),
@@ -775,6 +786,8 @@ class Panel {
   }
 
   private dispose(): void {
+    for (const w of this.viewers) if (!w.closed) w.close();
+    this.viewers.clear();
     void this.conversations.dispose();
     this.tabBar.dispose();
     for (const d of this.disposers.splice(0)) { try { d(); } catch { /* ignore */ } }

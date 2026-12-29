@@ -6,7 +6,7 @@ import type { NoteRequest, SavedNote } from "../types.ts";
 import { ALLOWED_ATTRS, ALLOWED_CLASSES, ALLOWED_TAGS, HEX_COLOR, MAX_MD, blockNodes, citeTitle, lexBlocks, safeHref, safeImageSrc, settledBlock } from "./markdown.ts";
 import type { MdNode } from "./markdown.ts";
 import { isLocalImageTarget } from "./markdown.ts";
-import { chatImageCard } from "./chat-image.ts";
+import { chatImageCard, type ImageActions } from "./chat-image.ts";
 import { copyText, edgeFade, env, flashCheck, h, icon } from "./dom.ts";
 import { calloutEl, jumpToCallout, refEl } from "./callout.ts";
 import { t } from "../i18n.ts";
@@ -14,7 +14,7 @@ import { t } from "../i18n.ts";
 /** `open` gets a link or citation chip that was clicked (http(s) or zotero: only ever reaches it); `saveFile` is the host's file picker
  *  (diagram export), `saveNote` the host's note writer (a diagram's "Add to a note"). */
 interface MdHooks {
-  image?(target: string, full: boolean): Promise<string>;
+  image?: ImageActions;
   open(href: string): void;
   saveFile?(name: string, data: Uint8Array | string, mime: string): Promise<string | null>;
   saveNote?(note: NoteRequest): Promise<SavedNote>;
@@ -198,19 +198,23 @@ function toDom(node: MdNode, rc: RenderCtx): Node {
     case "ref": return refEl(textOf(node));
     case "localImage": {
       const label = textOf(node);
-      if (rc.live || !rc.hooks.image || !attrs.target || !isLocalImageTarget(attrs.target)) {
+      if (rc.live || !rc.hooks.image?.load || !attrs.target || !isLocalImageTarget(attrs.target)) {
         return env.doc.createTextNode(label);
       }
-      return chatImageCard(attrs.target, label, rc.hooks.image);
+      const image = rc.hooks.image;
+      return chatImageCard(label, full => image.load!(attrs.target!, full), image);
     }
     case "img": {
       const src = safeImageSrc(attrs.src);
+      if (src && !rc.live && rc.hooks.image) return chatImageCard(attrs.alt ?? "", async () => src, rc.hooks.image);
       return src ? h("img", { src, alt: attrs.alt ?? "" }) : env.doc.createTextNode(attrs.alt ?? "");
     }
     case "a": {
       const href = safeHref(attrs.href);
       if (!href) return h("span", null, ...kids.map(sub));
-      return h("a", { href, ...(attrs.title ? { title: attrs.title } : {}), rel: "noopener noreferrer" }, ...kids.map(sub));
+      // Leave inline images inside an external link inert. A copy button must not navigate.
+      const linked = { ...rc, hooks: { ...rc.hooks, image: undefined } };
+      return h("a", { href, ...(attrs.title ? { title: attrs.title } : {}), rel: "noopener noreferrer" }, ...kids.map(k => toDom(k, linked)));
     }
   }
   if (!ALLOWED_TAGS.has(tag)) return h("span", null, ...kids.map(sub));
