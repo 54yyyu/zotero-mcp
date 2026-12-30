@@ -481,7 +481,8 @@ export class FakeHost implements PanelHost {
   async saveNote(n: NoteRequest) {
     await sleep(this.sim.speed ? 150 : 0);
     if (this.sim.noteFails) throw new Error(this.sim.noteFails);
-    const images = (n.images ?? []).map((i) => (i ? { width: i.width, height: i.height, size: i.data.length, png: i.data[0] === 0x89 && i.data[1] === 0x50 } : null));
+    const data = typeof n.images === "function" ? await n.images() : n.images;
+    const images = (data ?? []).map((i) => (i ? { width: i.width, height: i.height, size: i.data.length, png: i.data[0] === 0x89 && i.data[1] === 0x50 } : null));
     this.sim.notes.push({ ...(n.title ? { title: n.title } : {}), markdown: n.markdown, images });
     const key = `NOTE${String(this.sim.notes.length).padStart(4, "0")}`;
     return { noteKey: key, itemKey: "BM2004AB", uri: `zotero://select/library/items/${key}` };

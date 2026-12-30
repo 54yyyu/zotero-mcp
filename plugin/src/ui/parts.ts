@@ -21,7 +21,7 @@ export interface MsgActions {
   saveFile(name: string, data: Uint8Array | string, mime: string): Promise<string | null>;
   /** A diagram as a Zotero note (PanelHost.saveNote). */
   saveNote(note: NoteRequest): Promise<SavedNote>;
-  /** The answer `assistantId` as a Zotero note: its question is the title, each diagram an image. */
+  /** Append an answer to the paper or chat notebook, with each diagram as an image. */
   saveAnswer(assistantId: string): Promise<SavedNote>;
   /** Ask the last answer again, intuition first. */
   explain(): void;

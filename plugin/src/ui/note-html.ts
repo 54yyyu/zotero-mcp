@@ -12,6 +12,8 @@ import { t } from "../i18n.ts";
 export interface NoteHtmlOpts {
   /** The note's first line (Zotero titles a note by it). */
   title?: string;
+  /** Each saved turn starts a section. Keep long original questions out of the heading. */
+  entry?: { heading: string; question?: string };
   /** The embedded image for the i-th closed ```svg or ```mermaid block, or null to keep it as code. */
   image?(i: number): { key: string; width: number; height: number } | null;
 }
@@ -116,11 +118,29 @@ export function noteHtml(markdown: string, o: NoteHtmlOpts = {}): string {
       }
       case "ref": return esc(names.get(textOf(n)) ?? textOf(n));
     }
-    if (PLAIN.has(n.tag)) return `<${n.tag}>${kids(n)}</${n.tag}>`;
+    if (PLAIN.has(n.tag)) {
+      const tag = o.entry && /^h[1-6]$/.test(n.tag) ? "h" + Math.min(6, Number(n.tag[1]) + 2) : n.tag;
+      return `<${tag}>${kids(n)}</${tag}>`;
+    }
     return kids(n, block); // tablewrap, our spans: their content only
   }
 
   const body = tree.map((n) => node(n, true)).join("");
   const title = o.title?.trim() ? `<h1>${esc(o.title.replace(/\s+/g, " ").trim())}</h1>` : "";
-  return `<div data-schema-version="${math ? 9 : 8}">${title}${body}</div>`;
+  const entry = o.entry ? `<h2>${esc(o.entry.heading)}</h2>` +
+    (o.entry.question ? `<blockquote><p>${esc(o.entry.question).replace(/\r?\n/g, "<br>")}</p></blockquote>` : "") : "";
+  return `<div data-schema-version="${math ? 9 : 8}">${title}${entry}${body}</div>`;
+}
+
+/** Keep Zotero's editor metadata and the old body byte-for-byte, except a required schema upgrade. */
+export function appendNoteHtml(existing: string, addition: string): string {
+  if (!existing.trim()) return addition;
+  const envelope = /^\s*(<div\b[^>]*>)([\s\S]*)(<\/div>\s*)$/i;
+  const before = envelope.exec(existing), after = envelope.exec(addition);
+  const version = /\bdata-schema-version=["'](\d+)["']/i;
+  const oldSchema = before && version.exec(before[1]!), nextSchema = after && version.exec(after[1]!);
+  if (!before || !after || !oldSchema || !nextSchema) throw new Error(t("note.unsafe"));
+  const upgraded = Number(oldSchema[1]) < Number(nextSchema[1])
+    ? existing.replace(version, nextSchema[0]) : existing;
+  return upgraded.slice(0, -before[3]!.length) + after[2] + before[3];
 }

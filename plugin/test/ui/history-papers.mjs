@@ -33,6 +33,13 @@ try {
     };
     sim.imageCalls = [];
     sim.copies = [];
+    sim.notebooks = { ARTICLEA: "First note", ARTICLEC: "Last note" };
+    sim.noteOpens = [];
+    host.currentPaperNote = () => {
+      const item = host.currentContext().find(c => c.kind === "reader")?.ref.itemKey;
+      const note = sim.notebooks[item];
+      return note ? { async open() { sim.noteOpens.push(note); } } : null;
+    };
     host.copyChatImage = src => {
       if (sim.failCopy) throw new Error("Clipboard unavailable");
       sim.copies.push(src);
@@ -80,16 +87,30 @@ try {
   };
   await history.click();
   await titles(allTitle, all);
+  const openNote = p.locator(".hist__open-note");
   for (const [i, letter] of [..."ABC"].entries()) {
     if (i) await focus(letter);
     await titles(paperTitle, [comparison, singles[i]]);
     await titles(allTitle, all);
     assert.equal(await p.locator(".hist__paper .paper-chat").filter({ hasText: comparison }).count(), 1);
+    assert.equal(await openNote.isVisible(), letter !== "B");
+    if (letter !== "B") await openNote.click();
   }
+  assert.deepEqual(await p.evaluate(() => window.__zmc.sim.noteOpens), ["First note", "Last note"]);
   await focus("A", "item");
+  assert.equal(await openNote.isVisible(), false);
   await titles(paperTitle, []);
   await titles(allTitle, all);
   await focus("B");
+  await p.evaluate(() => { window.__zmc.sim.notebooks.ARTICLEB = "Second note"; });
+  await focus("B");
+  await openNote.focus();
+  await openNote.press("Enter");
+  assert.equal(await p.evaluate(() => window.__zmc.sim.noteOpens.at(-1)), "Second note");
+  await p.evaluate(() => { delete window.__zmc.sim.notebooks.ARTICLEB; });
+  await openNote.click();
+  assert.equal(await openNote.isVisible(), false, "a stale button never opens a missing note");
+  assert.equal(await p.evaluate(() => window.__zmc.sim.noteOpens.length), 3);
   await titles(paperTitle, [comparison, singles[1]]);
   await search.fill("three experiments");
   await titles(allTitle, [comparison]);
@@ -156,7 +177,7 @@ try {
   assert.equal(await p.locator(".tabs__label").count(), 2, "reopening the same conversation keeps a single tab");
   assert.equal(await p.evaluate(() => window.__zmc.sim.prompts.length), 0);
   assert.deepEqual(p.errors, []);
-  console.log("PASS paper history, non-modal image windows, full-size copy, keyboard and clipboard failure");
+  console.log("PASS paper history, linked notes, non-modal image windows, full-size copy, keyboard and clipboard failure");
 } finally {
   await browser.close();
 }

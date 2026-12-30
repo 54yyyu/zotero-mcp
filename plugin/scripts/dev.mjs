@@ -189,6 +189,7 @@ rmSync(out + ".log", { force: true });
 mkdirSync(shots, { recursive: true });
 const env = { ...process.env, ZMC_DEFAULT_CHAT_FOLDER: chatDefault, ZMC_TEST_PDF: testPdf, ZMC_TEST_OUT: out, ZMC_SNAPSHOT_DIR: shots, ZMC_KEEP: flag("keep") ? "1" : "" };
 if (script) env.ZMC_TEST_SCRIPT = resolve(script);
+if (flag("mock-agent")) env.ZMC_MOCK_DIR = dev;
 // --home <dir>: start Zotero as on a machine with nothing set up: that HOME (inside .dev/) and only the system PATH, so no uv, node or zotero-cli is found.
 const fresh = opt("home");
 if (fresh) {

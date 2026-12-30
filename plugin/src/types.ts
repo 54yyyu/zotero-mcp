@@ -218,6 +218,8 @@ export interface Proc {
   readonly drained?: Promise<unknown>;
   readonly pid: number;
   write(data: string): void;
+  /** Signal EOF after all queued writes, for a single request passed on stdin. */
+  endInput?(): void;
   /** Called with each complete stdout line (no newline). */
   onStdoutLine(cb: (line: string) => void): void;
   onStderr(cb: (chunk: string) => void): void;
@@ -246,11 +248,19 @@ export interface Spawner {
 export interface ItemHit { ref: ZoteroRef; title: string; subtitle: string; kind: "item" | "collection" | "annotation" | "page" }
 
 /** What "Save as note" hands the host. The i-th closed ```svg block of `markdown` becomes `images[i]` (a PNG); without one it stays code. */
-export interface NoteRequest { title?: string; markdown: string; images?: (NoteImage | null)[] }
+export interface NoteRequest {
+  title?: string;
+  markdown: string;
+  /** Capture the destination before PNG rendering or editing the text takes time. */
+  images?: (NoteImage | null)[] | (() => Promise<(NoteImage | null)[]>);
+  /** Only chats append. An individual diagram joins the same notebook without a model call. */
+  chat?: Pick<SavedSession, "id" | "title">;
+  polish?: { question: string; backend: BackendId; model?: string; keyLogin?: boolean };
+}
 /** A PNG and the size to show it at in the note (CSS px). */
 export interface NoteImage { data: Uint8Array; width: number; height: number }
 /** `uri` selects the note in Zotero (`zotero://select/...`); `itemKey` is the parent item, absent for a standalone note. */
-export interface SavedNote { noteKey: string; itemKey?: string; uri: string }
+export interface SavedNote { noteKey: string; itemKey?: string; uri: string; polished?: boolean }
 
 export interface PromptEntry {
   id: string;
@@ -414,6 +424,8 @@ export interface PanelHost {
   currentContext(): ContextChip[];
   /** The frontmost reader only. Never fall back to a selected library item. */
   currentReader?(): ZoteroRef | null;
+  /** The notebook linked to the frontmost paper. A lookup never creates a note. */
+  currentPaperNote?(): { open(): Promise<void> } | null;
   /** Resolve a citation to its library and parent paper without opening it. */
   citationRef?(uri: string): ZoteroRef | null;
   onContextChange(cb: () => void): () => void;

@@ -201,7 +201,11 @@ Agents often answer with a ```` ```mermaid ```` block instead. The panel draws t
 
 ## Notes, math and formatting
 
-Under each answer, **Save as note** turns it into a Zotero note on the paper you are reading (or the selected item; with nothing selected, a standalone note in the current collection). The note keeps headings, lists, tables, code, links (citation links still open the page), math (Zotero's note editor typesets it) and drawings as images; **Open** selects it. On the last answer, the bulb asks the agent to explain again, intuition first.
+Under each answer, **Add to note** appends an entry to the notebook for the paper you are reading or the item you selected. Different chats about the same paper share that notebook. Without a paper, each chat gets a standalone notebook in the current library. The panel remembers the note by its Zotero key in this profile. If you move it to a different parent or delete it, the next save starts a new notebook. A same-titled note you created yourself stays separate.
+
+Saving an answer can use additional model quota. The panel sends the current question, follow-ups and answer to the selected agent for editing in a separate restricted session. Earlier notebook entries stay local to this operation. If editing is unavailable, runs out of quota or returns an unusable result, the panel saves the original exchange and tells you. Adding an individual drawing skips editing.
+
+In the PDF reader, choose **History → Current paper → Open note** to see the linked note beside the paper. This action appears once a note exists. It reuses the reader's editor when available and falls back to opening the note separately on older versions. The note keeps headings, lists, tables, code, citation links, math and embedded drawings. On the last answer, the bulb asks the agent to explain again, intuition first.
 
 Answers and notes share a little formatting beyond Markdown: underline, strikethrough, sub- and superscript, and Zotero's text and highlight colours. The agent knows it, and `zotero-cli notes create/update` take the same text, so it can also write formatted notes directly.
 

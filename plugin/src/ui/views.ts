@@ -118,7 +118,11 @@ export function historyView(host: PanelHost, o: {
 }) {
   const list = h("div.hist__list");
   const paperList = h("div.hist__related");
-  const paper = h("section.hist__paper", { hidden: true }, h("h3.hist__heading", null, t("history.article")), paperList);
+  const noteButton = h("button.lnk.hist__open-note", { type: "button", hidden: true, title: t("note.show") },
+    icon("note"), t("history.openNote")) as HTMLButtonElement;
+  const noteError = h("div.vwerr", { hidden: true, role: "alert" });
+  const paper = h("section.hist__paper", { hidden: true },
+    h("div.hist__paper-head", null, h("h3.hist__heading", null, t("history.article")), noteButton), noteError, paperList);
   const bySession = new Map<string, Set<string>>();
   let reader: string[] = [];
   let loading = true;
@@ -179,10 +183,24 @@ export function historyView(host: PanelHost, o: {
   const paperChanged = () => {
     const ref = host.currentReader ? host.currentReader() : host.currentContext().find(c => c.kind === "reader")?.ref;
     const next = paperKeys(ref);
-    if (reader.join() === next.join()) return;
+    // A note can be created, moved or trashed without switching papers.
+    const note = next.length ? host.currentPaperNote?.() : null;
+    noteButton.hidden = !note;
+    if (reader.join() === next.join()) return note;
+    noteError.hidden = true;
     reader = next;
     paintPaper();
   };
+  noteButton.addEventListener("click", async () => {
+    noteError.hidden = true;
+    noteButton.disabled = true;
+    try {
+      await paperChanged()?.open();
+    } catch (e) {
+      noteError.textContent = t("chat.openFailed", { error: errMessage(e) });
+      noteError.hidden = false;
+    } finally { noteButton.disabled = false; }
+  });
   const paint = () => {
     if (!all) return;
     const needle = q.value.trim().toLowerCase();

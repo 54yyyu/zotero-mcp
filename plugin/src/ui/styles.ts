@@ -359,6 +359,9 @@ const BASE = `
 .zmc .hist__search { position: sticky; top: 0; z-index: 2; padding: var(--s2) 0; background: var(--paper); }
 .zmc .hist__heading { font-size: inherit; font-weight: 650; margin: var(--s3) var(--s1) var(--s1); }
 .zmc .hist__paper { padding-bottom: var(--s3); border-bottom: 1px solid var(--rule); }
+.zmc .hist__paper-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s1); margin: var(--s2) 0 var(--s1); }
+.zmc .hist__paper-head .hist__heading { margin: 0 var(--s1); }
+.zmc .hist__open-note { margin-inline-start: auto; color: var(--link); white-space: nowrap; }
 .zmc .hist__related { max-height: 15em; overflow-y: auto; }
 .zmc .paper-chat { width: 100%; display: flex; align-items: center; gap: var(--s2); padding: var(--s2); border: 0; border-radius: var(--r1); background: none; text-align: start; }
 .zmc .paper-chat[aria-current] { background: var(--tint-on); }

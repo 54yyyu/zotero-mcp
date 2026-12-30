@@ -8,7 +8,9 @@ import { describeContext } from "./describe.ts";
 import { dropChips } from "./drop.ts";
 import { createDoctor, findCli } from "./doctor.ts";
 import * as keychain from "./keychain.ts";
-import { saveNote } from "./note.ts";
+import { currentPaperNote, saveNote } from "./note.ts";
+import { PREFIX } from "./settings.ts";
+import { polishNote } from "./note-polish.ts";
 import { pageChip, pageHit } from "./page.ts";
 import { createPapers } from "./paper.ts";
 import { openTarget, parseZoteroURI } from "./open.ts";
@@ -86,6 +88,10 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
   const papers = createPapers({ dataDir, defaultFolder, chatFolder });
   // The context settings decide what the tracker hands over, wherever they were changed.
   const offSettings = sh.host.onSettingsChange(() => context.refresh());
+  // Zotero can notify about the new item before the notebook key is saved. Refresh all open panels then.
+  const notebookPrefs = PREFIX + "notebooks.";
+  const notebookObserver = { observe: () => context.refresh() };
+  Services.prefs.addObserver(notebookPrefs, notebookObserver);
 
   const host: PanelHost = {
     ...sh.host,
@@ -95,6 +101,7 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
       const item = context.activeReader(win)?._item;
       return item ? refOf(item) : null;
     },
+    currentPaperNote: () => currentPaperNote(win, context),
     citationRef(uri) {
       const ref = parseZoteroURI(uri);
       const key = ref?.attachmentKey ?? ref?.itemKey;
@@ -168,7 +175,24 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
       else await IOUtils.write(path, data);
       return path;
     },
-    saveNote: (note) => saveNote(win, context, note),
+    saveNote(note) {
+      const s = settings();
+      return saveNote(win, context, note, async (choice, markdown) => {
+        const b = choice.backend;
+        const auth = s.auth[b] ?? "subscription";
+        if (auth === "subscription" && choice.keyLogin) return null;
+        const env: Record<string, string> = {};
+        const name = keychain.API_KEY_ENV[b];
+        if (auth === "api-key" && name) {
+          const key = await keychain.getApiKey(b);
+          if (!key) return null;
+          env[name] = key;
+        }
+        const cwd = PathUtils.join(dataDir, "note-polish");
+        await IOUtils.makeDirectory(cwd, { createAncestors: true, ignoreExisting: true });
+        return polishNote({ runtime: base, spawner, cwd, auth, env }, choice, markdown);
+      });
+    },
     resumeCommand: (s) => resumeCommand(s.backend, s.cwd, s.agentSessionId),
 
     doctor,
@@ -194,5 +218,8 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
       return { cwd, brief: `${buildBrief()}\n\n${TOOL_SHEET}\n\n${DRAWING_GUIDE}\n\n${CALLOUT_GUIDE}\n\n${FORMAT_GUIDE}`, env: key && varName ? { [varName]: key } : {} };
     },
   };
-  return { host, spawner, dictation, context, prefetchPaper: () => papers.prefetch(host.currentContext()), importImage: images.importImage, knownCatalog: (b) => b === "custom" ? undefined : known.get(b), dispose: () => { dictation?.close(); offSettings(); sh.dispose(); context.stop(); } };
+  return { host, spawner, dictation, context, prefetchPaper: () => papers.prefetch(host.currentContext()), importImage: images.importImage, knownCatalog: (b) => b === "custom" ? undefined : known.get(b), dispose: () => {
+    Services.prefs.removeObserver(notebookPrefs, notebookObserver);
+    dictation?.close(); offSettings(); sh.dispose(); context.stop();
+  } };
 }

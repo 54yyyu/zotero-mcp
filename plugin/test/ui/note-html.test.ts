@@ -1,6 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { noteDiagrams, noteHtml } from "../../src/ui/note-html.ts";
+import { appendNoteHtml, noteDiagrams, noteHtml } from "../../src/ui/note-html.ts";
+
+test("append preserves hand edits, editor metadata and images, only upgrading older math schemas", () => {
+  const old = '<div data-citation-items="%5B%5D" data-schema-version="10"><h1>手写标题</h1><p><img data-attachment-key="ABC12345"></p></div>';
+  const part = noteHtml("# Details\n\n$x+y$", { entry: { heading: "New <entry>", question: "line 1\n<b>text</b>" } });
+  assert.equal(appendNoteHtml(old, part), old.slice(0, -6) +
+    '<h2>New &lt;entry&gt;</h2><blockquote><p>line 1<br>&lt;b&gt;text&lt;/b&gt;</p></blockquote><h3>Details</h3><p><span class="math">$x+y$</span></p></div>');
+  assert.equal(appendNoteHtml("", part), part);
+  assert.match(appendNoteHtml(old.replace('"10"', '"8"'), part), /data-schema-version="9"/);
+  assert.throws(() => appendNoteHtml("<p>user note</p>", part));
+});
 import { XSS_CORPUS } from "./corpus.ts";
 
 /** Every tag and attribute the note may contain; anything else in the output is a leak. */

@@ -1816,7 +1816,7 @@ await test("save as note: the answer goes to the host with its question as the t
   const answer = await p.evaluate(() => [...window.__zmc.shadow.querySelectorAll(".msg--assistant .md")].map((m) => m.textContent).join(""));
   assert.ok(answer.length > 0);
   await p.locator('button[aria-label="Save as a Zotero note"]').click();
-  await p.waitForSelector(".foot .noteline");
+  await p.waitForSelector(".foot .noteline .lnk");
   const notes = await sim(p, () => window.__zmc.sim.notes);
   assert.equal(notes.length, 1);
   assert.equal(notes[0].title, "draw it");

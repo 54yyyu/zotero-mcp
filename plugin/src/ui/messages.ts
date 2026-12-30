@@ -10,7 +10,7 @@ import type { CitedSource } from "./markdown.ts";
 import { dots, glint, permSeg, planSeg, steerSeg, stepsSeg, textSeg, thoughtSeg, toSegs } from "./parts.ts";
 import type { Ctx, MsgActions, SegView } from "./parts.ts";
 import { CHIP_ICON, clear, env, flashCheck, fmtTokens, h, icon, setKids } from "./dom.ts";
-import { noteLine, trySave } from "./notes.ts";
+import { noteLine, savedLabel, trySave } from "./notes.ts";
 import type { NoteState } from "./notes.ts";
 import { Pacer, thinkOf } from "./think.ts";
 import { START, intentUp, isUpKey, pinned, readingPosition, readingTop, scrolled } from "./follow.ts";
@@ -139,7 +139,8 @@ class AssistantView {
     setKids(this.foot,
       note ? h(`div.stopnote.stopnote--${msg.stop}`, null, icon(msg.stop === "cancelled" ? "stop" : "warn"), note) : null,
       h("div.foot__row", null, srcBtn, h("span.foot__fill"), usage ? h("span.foot__usage", null, usage) : null, h("span.foot__acts", null, copyBtn, noteBtn, explainBtn, retryBtn)),
-      this.note ? noteLine(this.note, (uri) => this.actions.open(uri)) : null,
+      this.saving ? h("div.noteline.noteline--saving", { role: "status" }, t("note.organizing")) :
+        this.note ? noteLine(this.note, (uri) => this.actions.open(uri)) : null,
       list);
   }
 
@@ -149,7 +150,7 @@ class AssistantView {
     this.note = await trySave(() => this.actions.saveAnswer(this.msg.id));
     this.saving = false;
     this.paintFoot(this.msg, this.flags);
-    this.announce("ok" in this.note ? t("note.saved") : t("note.saveFailedShort"));
+    this.announce("ok" in this.note ? savedLabel(this.note.ok) : t("note.saveFailedShort"));
   }
 }
 

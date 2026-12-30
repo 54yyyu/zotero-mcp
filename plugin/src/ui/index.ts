@@ -141,11 +141,19 @@ class Panel {
       answer: (turn, pid, oid) => this.chat.answerPermission(turn, pid, oid),
       checkSetup: () => this.show("status"),
       saveFile: (n, d, m) => host.saveFile(n, d, m),
-      saveNote: (n) => host.saveNote(n),
+      saveNote: (n) => {
+        const chat = this.chat.saved;
+        if (!chat) throw new Error(t("chat.answerGone"));
+        return host.saveNote({ ...n, chat: { id: chat.id, title: chat.title } });
+      },
       saveAnswer: async (id) => {
         const m = this.chat.tr.messages.find((x) => x.id === id);
-        if (m?.role !== "assistant") throw new Error(t("chat.answerGone"));
-        return host.saveNote(await answerNote(answerText(m), promptFor(this.chat.tr, id)?.text));
+        const chat = this.chat.saved;
+        if (!chat || m?.role !== "assistant") throw new Error(t("chat.answerGone"));
+        const question = [promptFor(this.chat.tr, id)?.text, ...m.blocks.flatMap((b) => b.type === "steer" ? [b.text] : [])].filter(Boolean).join("\n\n");
+        const { backend, model } = this.choices();
+        return host.saveNote({ ...answerNote(answerText(m), question), chat: { id: chat.id, title: chat.title },
+          polish: { question, backend, model, keyLogin: backend === "codex" && (this.codexUsesApiKey() || /api key/i.test(this.chat.session?.account ?? "")) } });
       },
       explain: () => this.send(t("answer.explainPrompt"), false), // the last answer again, the way a good teacher would start
     });
