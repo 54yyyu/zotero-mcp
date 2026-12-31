@@ -104,6 +104,55 @@ jobs:
           name: xpi
           path: plugin/dist/zotero-agent.xpi
 
+  wheel-tools:
+    name: Check tool selection in the wheel
+    needs: build
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the wheel without optional extras
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel"
+          "$RUNNER_TEMP/wheel/bin/pip" install dist/*.whl
+      - name: Check the core tool set in the installed server
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        env:
+          ZOTERO_LOCAL: "true"
+          ZOTERO_MCP_TOOLSETS: "none"
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/core.json",
+            "--stdio", "--", "env", "-C", "${{ runner.temp }}",
+            "${{ runner.temp }}/wheel/bin/zotero-mcp", "serve", "--transport", "stdio"]
+      - name: Enable feeds using the same install
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        env:
+          ZOTERO_LOCAL: "true"
+          ZOTERO_MCP_TOOLSETS: "none,feeds"
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/feeds.json",
+            "--stdio", "--", "env", "-C", "${{ runner.temp }}",
+            "${{ runner.temp }}/wheel/bin/zotero-mcp", "serve", "--transport", "stdio"]
+      - name: Check that enabling feeds adds just the two feed tools
+        run: |
+          jq -e --slurpfile core "$RUNNER_TEMP/core.json" '
+            def names: [.normalized_events[].payload.tools[]?.name] | sort;
+            ($core[0] | names) as $base |
+            ($base | index("zotero_search_items") != null) and
+            (names == ($base + ["zotero_get_feed_items", "zotero_list_feeds"] | sort))
+          ' "$RUNNER_TEMP/feeds.json"
+
   publish:
     needs: [test, build]
     runs-on: ubuntu-latest
