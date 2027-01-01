@@ -186,7 +186,7 @@ def normalize_arxiv_id(raw):
         s = s[6:].strip()
     if s.lower().startswith("http://") or s.lower().startswith("https://"):
         m = re.search(
-            r"arxiv\.org/(?:abs|pdf)/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?|"
+            r"arxiv\.org/(?:abs|pdf|html)/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?|"
             + _ARXIV_LEGACY_RE + r")(?:\.pdf)?",
             s, flags=re.IGNORECASE,
         )
