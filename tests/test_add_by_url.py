@@ -186,6 +186,22 @@ class TestArxivUrl:
         assert len(fake_zot.created) == 1
         assert fake_zot.created[0]["itemType"] == "preprint"
 
+    def test_arxiv_html_url(self, dummy_ctx, patch_write_client):
+        """https://arxiv.org/html/2401.00001v1 -> same arXiv handling, not a webpage."""
+        fake_zot = patch_write_client
+        mock_resp = _make_arxiv_response(ARXIV_ATOM_XML)
+
+        with patch("zotero_mcp.tools.write.requests.get", return_value=mock_resp) as mock_get:
+            write.add_item(
+                source="https://arxiv.org/html/2401.00001v1",
+                source_type="url",
+                ctx=dummy_ctx,
+            )
+            assert "export.arxiv.org" in str(mock_get.call_args_list[0])
+
+        assert len(fake_zot.created) == 1
+        assert fake_zot.created[0]["itemType"] == "preprint"
+
     def test_arxiv_old_id_format(self, dummy_ctx, patch_write_client):
         """Old arXiv format hep-ph/9901234 should work."""
         fake_zot = patch_write_client

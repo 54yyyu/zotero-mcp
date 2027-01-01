@@ -165,6 +165,14 @@ class TestNormalizeArxivId:
     def test_pdf_url(self):
         assert server._normalize_arxiv_id("https://arxiv.org/pdf/2401.00001.pdf") == "2401.00001"
 
+    def test_html_url(self):
+        """arXiv's HTML rendering (the "HTML (experimental)" link on every
+        abstract page) is as much a paper URL as /abs/ and /pdf/."""
+        assert server._normalize_arxiv_id("https://arxiv.org/html/2401.00001v2") == "2401.00001v2"
+        assert server._normalize_arxiv_id("https://arxiv.org/html/2401.00001v2/") == "2401.00001v2"
+        assert server._normalize_arxiv_id("https://arxiv.org/html/2401.00001v2#S3") == "2401.00001v2"
+        assert _helpers._arxiv_identity("https://arxiv.org/html/2401.00001v2") == "2401.00001"
+
     def test_invalid_returns_none(self):
         assert server._normalize_arxiv_id("not-an-id") is None
         assert server._normalize_arxiv_id("") is None
