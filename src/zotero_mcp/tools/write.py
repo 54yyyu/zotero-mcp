@@ -2539,6 +2539,12 @@ def add_by_url(
         url = (url or "").strip()
         if not url:
             return "Error: No URL provided."
+        # detect_source_type takes a scheme-less host ("www.example.com/page",
+        # "doi.org/10.1234/x") for a URL. Give it one before routing: the DOI
+        # and arXiv checks want a scheme, and requests refuses to fetch a URL
+        # without one, which left only the bare text recorded.
+        if not url.lower().startswith(("http://", "https://")) and _looks_like_url(url):
+            url = "https://" + url
 
         # DOI URL routing
         doi = _helpers._normalize_doi(url)

@@ -311,6 +311,32 @@ class TestGenericUrl:
         assert item["itemType"] == "webpage"
         assert item["url"] == "https://example.com/interesting-article"
 
+    def test_scheme_less_url_is_fetched_over_https(self, dummy_ctx, patch_write_client):
+        """Auto-detection takes "www.example.com/article" for a URL; it must be
+        fetched and recorded as https://..., not refused for lacking a scheme
+        and saved as bare text."""
+        fake_zot = patch_write_client
+
+        with patch("zotero_mcp.tools.write.requests.get") as mock_get:
+            write.add_item(
+                source="www.example.com/interesting-article",
+                ctx=dummy_ctx,
+            )
+            assert mock_get.call_args_list[0][0][0] == (
+                "https://www.example.com/interesting-article"
+            )
+
+        assert len(fake_zot.created) == 1
+        assert fake_zot.created[0]["url"] == "https://www.example.com/interesting-article"
+
+    def test_scheme_less_doi_org_url_delegates(self, dummy_ctx, patch_write_client):
+        """doi.org/10.xxx without a scheme is still a DOI link."""
+        with patch("zotero_mcp.tools.write.add_by_doi") as mock_doi:
+            mock_doi.return_value = "Added via DOI"
+            write.add_item(source="doi.org/10.1234/test.2024", ctx=dummy_ctx)
+            mock_doi.assert_called_once()
+            assert "10.1234/test.2024" in str(mock_doi.call_args)
+
 
 # ---------------------------------------------------------------------------
 # arXiv API error handling
