@@ -122,6 +122,7 @@ export type IconName = keyof typeof ICONS;
 
 /** The icon for a context chip's kind and a search hit's kind. */
 export const CHIP_ICON: Record<string, IconName> = {
+  file: "file",
   item: "item", reader: "item", selection: "selection", area: "area", image: "area", page: "file", annotation: "highlight", collection: "folder", note: "file",
 };
 

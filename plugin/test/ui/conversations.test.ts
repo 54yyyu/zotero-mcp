@@ -25,6 +25,39 @@ const until = async (condition: () => boolean) => {
   while (!condition()) { assert.ok(Date.now() < deadline, "timed out waiting for the fake session"); await delay(5); }
 };
 
+test("local attachments go to the agent, but only their names enter history and a retry never drops them silently", async () => {
+  const { chats, host } = setup();
+  const chat = chats.current;
+  const base = { ref: { libraryID: 0 }, pinned: false, auto: false };
+  host.sim.nextAnswer = "OK";
+  await chat.send("Summarize", [
+    { ...base, kind: "file", id: "f", label: "facts.txt", text: "secret text" },
+    { ...base, kind: "image", id: "i", label: "plot.png", image: { mime: "image/png", data: "encoded" } },
+  ]);
+  assert.match(host.sim.prompts[0]!.text, /secret text/);
+  assert.equal(host.sim.prompts[0]!.images?.[0]?.data, "encoded");
+  const assistant = chat.tr.messages.find(m => m.role === "assistant")!;
+  chat.retry(assistant.id);
+  assert.equal(chat.busy, false);
+  const id = chat.saved!.id;
+  await chats.dispose();
+  const events = JSON.stringify(await host.loadEvents(id));
+  assert.match(events, /facts\.txt/);
+  assert.match(events, /plot\.png/);
+  assert.doesNotMatch(events, /secret text|encoded/);
+});
+
+test("an unsupported picture blocks the request instead of sending the text alone", async () => {
+  const { chats, host } = setup();
+  const chat = chats.current;
+  Object.assign(await chat.ensureSession(), { supportsImages: false });
+  await chat.send("Read this", [{ ref: { libraryID: 0 }, pinned: false, auto: false, kind: "image",
+    id: "i", label: "plot.png", image: { mime: "image/png", data: "encoded" } }]);
+  assert.equal(host.sim.prompts.length, 0);
+  assert.equal(chat.busy, false);
+  await chats.dispose();
+});
+
 test("new chat during startup preserves the submitted agent, saves its complete answer and releases the process", async () => {
   const { host, chats, announcements } = setup();
   const a = chats.current;

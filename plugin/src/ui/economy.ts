@@ -111,7 +111,7 @@ export function chatStats(tr: TranscriptState): { messages: number; compactions:
 }
 
 const SENT_KIND: Partial<Record<ContextChip["kind"], Key>> = {
-  reader: "sent.reader", selection: "sent.selection", area: "sent.area", annotation: "sent.annotation", item: "sent.item", collection: "sent.collection", note: "sent.note", image: "sent.image",
+  reader: "sent.reader", selection: "sent.selection", area: "sent.area", annotation: "sent.annotation", item: "sent.item", collection: "sent.collection", note: "sent.note", image: "sent.image", file: "sent.file",
 };
 
 /** What the last message's <zotero-context> carried: "Reader p.8 and selection p.3 in full; item Bell 2017 named only". */

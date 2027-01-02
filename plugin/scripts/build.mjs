@@ -1,7 +1,7 @@
 // Bundle src/ into dist/ and zip it as the installable .xpi.
 //   node scripts/build.mjs            -> dist/<slug>.xpi
 //   node scripts/build.mjs --dev      -> unminified, readable stack traces (the dev harness uses this)
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -49,7 +49,18 @@ const compactLocales = {
     });
   },
 };
-await build({ ...common, plugins: dev ? [] : [compactLocales], entryPoints: [join(root, "src", "zotero", "panel.ts")], outfile: join(out, "panel.js"), globalName: "ZoteroChatPanel" });
+// The panel embeds a stylesheet as a JS string. Compact its whitespace too, keeping selector order and specificity.
+const compactStyles = {
+  name: "compact-styles",
+  setup(b) {
+    b.onLoad({ filter: /[\\/]ui[\\/]styles\.ts$/ }, async ({ path }) => {
+      const { STYLES } = await import(pathToFileURL(path).href);
+      const { code } = await transform(STYLES, { loader: "css", target: common.target, charset: "utf8", legalComments: "none", minifyWhitespace: true });
+      return { contents: `export const STYLES = ${JSON.stringify(code)};` };
+    });
+  },
+};
+await build({ ...common, plugins: dev ? [] : [compactLocales, compactStyles], entryPoints: [join(root, "src", "zotero", "panel.ts")], outfile: join(out, "panel.js"), globalName: "ZoteroChatPanel" });
 
 const xpi = join(root, "dist", `${addon.slug}.xpi`);
 if (process.platform === "win32") {

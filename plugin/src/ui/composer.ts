@@ -2,7 +2,6 @@
 // It owns the draft and the popups; the controller (index.ts) owns what a send does.
 import type { BackendId, ContextChip, Dictation, ItemHit, PanelHost, ZoteroRef } from "../types.ts";
 import { CHIP_ICON, append, env, errMessage, h, icon, isMac, setKids } from "./dom.ts";
-import { imageFiles } from "./images.ts";
 import type { Fill } from "./economy.ts";
 import { SearchPopup } from "./search.ts";
 import { Pickers } from "./pickers.ts";
@@ -28,8 +27,9 @@ export interface ComposerOpts {
   onTogglePin(chip: ContextChip): void;
   /** Something was dropped on the composer; resolves with how many chips it added. */
   onDrop(data: DataTransfer): Promise<number>;
-  /** Pictures pasted into the message box. */
-  onPasteImages(files: File[]): void;
+  /** The + picker (no arguments) or a paste with file data. */
+  onFiles(files?: File[]): void;
+  dismissFileError(): void;
   onPick(kind: PickKind, id: string): void;
   /** The agent's models and modes. May start the agent, so it is asked only when a picker opens. */
   loadChoices(): Promise<Choices>;
@@ -57,6 +57,8 @@ export class Composer {
   readonly el: HTMLElement;
   readonly ta: HTMLTextAreaElement;
   private chipsEl = h("div.cchips", { hidden: true });
+  private fileStatus = h("div.file-status", { role: "status", hidden: true });
+  private hasFile = false;
   private sendBtn: HTMLButtonElement;
   private steerBtn: HTMLButtonElement;
   private mic?: HTMLButtonElement;
@@ -86,7 +88,10 @@ export class Composer {
       rows: "1", placeholder: t("composer.placeholder"), "aria-label": t("composer.message"), "aria-autocomplete": "list",
       oninput: () => this.onInput(),
       onkeydown: (e: KeyboardEvent) => this.onKey(e),
-      onpaste: (e: ClipboardEvent) => { const files = imageFiles(e.clipboardData); if (files.length) { e.preventDefault(); this.opts.onPasteImages(files); } },
+      onpaste: (e: ClipboardEvent) => {
+        const files = Array.from(e.clipboardData?.files ?? []);
+        if (files.length) { e.preventDefault(); this.opts.onFiles(files); }
+      },
       onfocus: () => { if (!this.warmed) { this.warmed = true; this.opts.onFirstFocus(); } },
     }) as HTMLTextAreaElement;
     this.pop = new SearchPopup(opts, (hit) => this.pickHit(hit), () => this.afterPopClose());
@@ -115,7 +120,7 @@ export class Composer {
       type: "button", "aria-pressed": "false", title: t("voice.start"), "aria-label": t("voice.start"),
       onclick: () => this.toggleDictation(),
     }, icon("mic")) as HTMLButtonElement;
-    append(this.el, [this.pop.el, this.longNote, this.voiceStatus, this.chipsEl, this.ta,
+    append(this.el, [this.pop.el, this.longNote, this.voiceStatus, this.fileStatus, this.chipsEl, this.ta,
       h("div.ctools", null, this.plusBtn, b.model, h("span.ctools__fill"), this.ring.el, b.mode, this.mic, this.steerBtn, this.sendBtn)]);
     this.wireDrop();
     env.doc.addEventListener("pointerdown", this.outside, true);
@@ -221,7 +226,15 @@ export class Composer {
     this.longNote.hidden = pct < FULL_AT || this.noteDismissed;
   }
 
-  setChips(chips: ContextChip[]): void {
+  setChips(chips: ContextChip[], reading = false, error = ""): void {
+    this.fileStatus.hidden = !reading && !error;
+    setKids(this.fileStatus, reading ? t("attach.reading") : error && [
+      h("span.cnote__t", null, error),
+      h("button.chip__btn", { type: "button", "aria-label": t("common.dismiss"), onclick: () => this.opts.dismissFileError() }, icon("close")),
+    ]);
+    this.hasFile = chips.some(c => c.kind === "file" || c.kind === "image");
+    this.ta.placeholder = t(this.hasFile ? "attach.describe" : "composer.placeholder");
+    this.syncSend();
     this.chipsEl.hidden = chips.length === 0;
     const pic = (c: ContextChip) => c.kind === "area" || c.kind === "image";
     const thumbs = chips.filter(pic).map((c) => this.thumb(c));
@@ -236,7 +249,7 @@ export class Composer {
       : null;
     const x = h("button.chip__btn.chip__x", { type: "button", "aria-label": t("chip.remove", { label }), title: t("common.remove"), onclick: () => this.opts.onRemoveChip(c) }, icon("close"));
     return h(`div.chip${c.auto ? ".chip--auto" : ""}${c.pinned ? ".chip--pinned" : ""}`, { title: tip },
-      h("button.chip__main", { type: "button", onclick: () => this.opts.open(c.ref), "aria-label": t("chip.open", { label }) },
+      h("button.chip__main", { type: "button", ...(c.kind === "file" ? { disabled: true } : { onclick: () => this.opts.open(c.ref), "aria-label": t("chip.open", { label }) }) },
         h("span.chip__i", null, icon(CHIP_ICON[c.kind] ?? "item")), h("span.chip__t", null, label)),
       pin, x);
   }
@@ -323,27 +336,28 @@ export class Composer {
 
   private syncSend(): void {
     const has = this.ta.value.trim().length > 0;
+    const blocked = !!this.blocked || !!this.recording || !this.fileStatus.hidden;
     const stop = this.busy;
     this.steerBtn.hidden = !(stop && has && this.steerable && this.opts.onSteer);
-    this.steerBtn.disabled = this.steering || !!this.recording || !!this.blocked;
+    this.steerBtn.disabled = this.steering || blocked;
     this.sendBtn.className = stop ? "send send--stop" : "send";
     this.sendBtn.setAttribute("aria-label", stop ? t("composer.stop") : t("keys.send"));
     const key = this.enterToSend ? "Enter" : isMac() ? "⌘Enter" : "Ctrl+Enter";
     this.sendBtn.title = stop ? t("composer.stopTip") : this.blocked ?? t("composer.sendTip", { keys: key });
     this.ta.setAttribute("aria-keyshortcuts", this.enterToSend ? "Enter" : "Control+Enter Meta+Enter");
-    this.sendBtn.disabled = !stop && (!has || !!this.blocked || !!this.recording);
+    this.sendBtn.disabled = !stop && ((!has && !this.hasFile) || blocked);
     this.sendBtn.replaceChildren(icon(stop ? "stop" : "send"));
   }
 
   private send(): void {
     // A send shortcut while reading a reply may steer it, but must never stop it.
     if (this.busy && (this.steerBtn.hidden || this.steerBtn.disabled)) return;
-    const t = this.ta.value.trim();
-    if (!t || this.blocked || this.recording) return;
+    const text = this.ta.value.trim() || (this.hasFile ? t("attach.describe") : "");
+    if (!text || this.blocked || this.recording || !this.fileStatus.hidden) return;
     this.pop.close();
     this.slash.close();
-    if (this.busy) this.opts.onSteer?.(t);
-    else this.opts.onSend(t);
+    if (this.busy) this.opts.onSteer?.(text);
+    else this.opts.onSend(text);
   }
 
   // --- the `/` menu

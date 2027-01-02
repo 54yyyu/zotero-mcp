@@ -27,7 +27,8 @@ export interface ContextChip {
   id: string;
   /** `paper`: for the agent only, never shown (zotero/paper.ts): a paper's metadata, or where its full text's file is. */
   /** `image`: a picture the user pasted or dropped (ui/images.ts), not from Zotero. */
-  kind: "item" | "reader" | "selection" | "area" | "annotation" | "collection" | "note" | "paper" | "image";
+  /** `file`: the contents of an explicitly chosen document. Its name, never its path, is the label. */
+  kind: "item" | "reader" | "selection" | "area" | "annotation" | "collection" | "note" | "paper" | "image" | "file";
   /** What the chip says: "Bell 2017", "Text Selection", "Selected Area · p.19". */
   label: string;
   /** Added by the panel because the user's focus moved there; false = the user added it. */
@@ -428,6 +429,7 @@ export interface SideQuestion {
   model?: string;
   keyLogin?: boolean;
   context: string;
+  attachments?: ContextChip[];
   history: { question: string; answer: string }[];
   question: string;
 }
@@ -436,6 +438,11 @@ export interface PanelHost {
   /** Temporary follow-ups do not use the main thread or its history store. */
   askSide?(request: SideQuestion, signal: AbortSignal): Promise<string>;
   openSideWindow?(): Window;
+  /** User-chosen files only. The picker belongs to the window that opened it. */
+  pickFiles?(doc: Document): Promise<File[]>;
+  extractPDF?(file: File): Promise<string>;
+  /** Resolve explicitly dropped library sources for a tool-free follow-up. */
+  sideSources?(chips: ContextChip[]): Promise<ContextChip[]>;
   dictate?(ready: () => void, text: (phrase: string) => void): Dictation;
   runtime: AgentRuntime;
   skills: SkillHost;

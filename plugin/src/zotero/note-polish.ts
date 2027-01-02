@@ -1,6 +1,6 @@
 // A note edit has no access to the active chat, the paper, or earlier notes. A failed edit is optional;
 // a failed write is not. Never retry a write (or switch billing modes) because the editor failed.
-import type { AgentRuntime, AgentSession, NoteRequest, Spawner } from "../types.ts";
+import type { AgentRuntime, AgentSession, ContextChip, NoteRequest, Spawner } from "../types.ts";
 import { mdToTree, walk } from "../ui/markdown.ts";
 import { codexNote } from "../agent/codex-note.ts";
 import { agyText } from "../agent/agy-text.ts";
@@ -36,6 +36,9 @@ export function readEdit(text: string, original: string): Edited | null {
   return { heading, markdown };
 }
 
+type Png = NonNullable<ContextChip["image"]>;
+export class ImagesUnsupported extends Error {}
+
 export interface LockedOptions {
   runtime: Pick<AgentRuntime, "start">;
   spawner: Spawner;
@@ -43,6 +46,8 @@ export interface LockedOptions {
   auth: "subscription" | "api-key";
   env: Record<string, string>;
   timeoutMs?: number;
+  /** Codex exec takes image files. Use fresh private names for each temporary turn. */
+  stageImages?(images: Png[]): Promise<{ paths: string[]; cleanup(): Promise<void> }>;
 }
 
 export async function polishNote(o: LockedOptions, choice: Choice, markdown: string): Promise<Edited | null> {
@@ -54,6 +59,7 @@ export async function polishNote(o: LockedOptions, choice: Choice, markdown: str
 /** Run a single tool-free turn without accessing the panel's live agent or transcript. */
 export async function lockedText(
   o: LockedOptions, choice: Pick<Choice, "backend" | "model">, brief: string, data: string, signal?: AbortSignal,
+  images: Png[] = [],
 ): Promise<string | null> {
   if (signal?.aborted) return null;
   const { backend, model } = choice;
@@ -61,10 +67,19 @@ export async function lockedText(
   // These bridges have no locked mode. Never fall back to the general-purpose agent.
   if (backend === "custom" || (backend === "pi" && o.spawner.windows)) return null;
   if (backend === "antigravity") {
+    // The restricted stream-json interface accepts strings and text blocks only.
+    if (images.length) throw new ImagesUnsupported();
     return auth === "subscription" ? agyText(o.spawner, { cwd, env, model, timeoutMs, prompt: brief + "\n\n" + data, signal }) : null;
   }
   if (backend === "codex") {
-    return codexNote(o.spawner, { cwd, auth, env, model, timeoutMs, prompt: brief + "\n\n" + data, signal });
+    const files = images.length ? await o.stageImages?.(images) : undefined;
+    if (images.length && !files) throw new ImagesUnsupported();
+    try {
+      if (files && files.paths.length !== images.length) return null;
+      return await codexNote(o.spawner, { cwd, auth, env, model, timeoutMs, prompt: brief + "\n\n" + data, signal, imagePaths: files?.paths });
+    } finally {
+      await files?.cleanup();
+    }
   }
   let session: AgentSession | undefined;
   let finished = false;
@@ -74,6 +89,7 @@ export async function lockedText(
     const s = await o.runtime.start({ backend, cwd, auth, env, model, brief, ephemeral: true, locked: true });
     if (finished || signal?.aborted) { await s.close(); return null; }
     session = s;
+    if (images.length && !s.supportsImages) throw new ImagesUnsupported();
     if (model && s.currentModel() !== model) return null;
     const effort = pickLowEffort(s.efforts());
     if (effort && effort !== s.currentEffort()) await s.setEffort(effort).catch(() => {});
@@ -87,7 +103,7 @@ export async function lockedText(
       else if (ev.t === "text") text += ev.delta;
       else if (ev.t === "turn_end") complete = ev.stop === "end_turn";
     });
-    await s.prompt({ text: data });
+    await s.prompt({ text: data, ...(images.length ? { images } : {}) });
     return !failed && complete ? text : null;
   };
   let stop!: () => void;
@@ -98,7 +114,8 @@ export async function lockedText(
   });
   try {
     return await Promise.race([run(), stopped]);
-  } catch {
+  } catch (error) {
+    if (error instanceof ImagesUnsupported) throw error;
     return null;
   } finally {
     finished = true;

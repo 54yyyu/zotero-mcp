@@ -1253,6 +1253,73 @@ const pictureData = (p, { w, h, name }) => p.evaluateHandle(async ([w, h, name])
   const d = new DataTransfer(); d.items.add(new File([blob], name, { type: "image/png" })); return d;
 }, [w, h, name]);
 
+await test("attachments: + selects multiple files, allows removal and sends the rest once without a typed question", async (p) => {
+  const chosen = p.waitForEvent("filechooser");
+  await p.locator('button[aria-label="Add a source"]').click();
+  await p.locator(".pop__files").click();
+  const picker = await chosen;
+  assert.ok(picker.isMultiple());
+  const doc = "paragraph\n".repeat(400) + "last line";
+  await picker.setFiles([
+    { name: "report.txt", mimeType: "text/plain", buffer: Buffer.from(doc) },
+    { name: "discard.md", mimeType: "text/markdown", buffer: Buffer.from("private line") },
+  ]);
+  await p.locator(".cchips .chip", { hasText: "discard.md" }).locator(".chip__x").click();
+  assert.deepEqual(await p.evaluate(OVERFLOW), []);
+  await p.locator(".send").click();
+  await done(p);
+  const first = await sim(p, () => window.__zmc.sim.prompts[0].text);
+  assert.ok(first.includes(doc));
+  assert.doesNotMatch(first, /discard\.md|private line/);
+  assert.match(first, /Describe the attached material\./);
+  assert.equal(await p.locator(".cchips .chip").count(), 0);
+  assert.equal(await p.locator(".ubub__chips .chip").innerText(), "report.txt");
+  await send(p, "next");
+  await p.waitForFunction(() => window.__zmc.sim.prompts.length === 2);
+  assert.doesNotMatch(await sim(p, () => window.__zmc.sim.prompts[1].text), /report\.txt|last line/);
+}, { width: 300, height: 610, params: { ctx: "none" } });
+
+await test("attachments: a pending PDF stays with its draft and blocks sending while it loads", async (p) => {
+  await p.locator(".cin").fill("First draft");
+  const pdf = await p.evaluateHandle(() => {
+    window.__zmc.host.extractPDF = () => new Promise(resolve => { window.releasePDF = resolve; });
+    const dt = new DataTransfer();
+    dt.items.add(new File(["sample"], "source.pdf", { type: "application/pdf" }));
+    return dt;
+  });
+  await fire(p, "drop", pdf);
+  await p.waitForSelector(".file-status:not([hidden])");
+  await p.locator(".cin").press("Enter");
+  assert.ok(await p.locator(".send").isDisabled());
+  await p.locator('button[aria-label="New chat"]').click();
+  await p.waitForFunction(() => window.__zmc.shadow.querySelectorAll(".tabs__label").length === 2);
+  await p.evaluate(() => window.releasePDF("synthetic text"));
+  assert.equal(await p.locator(".cchips .chip").count(), 0);
+  assert.equal(await sim(p, () => window.__zmc.sim.prompts.length), 0);
+  await p.locator(".tabs__label").first().click();
+  await p.waitForSelector('.cchips .chip:has-text("source.pdf")');
+  await p.locator(".cin").press("Enter");
+  await done(p);
+  assert.match(await sim(p, () => window.__zmc.sim.prompts[0].text), /synthetic text[\s\S]*First draft/);
+}, { params: { ctx: "none" } });
+
+await test("attachments: a mixed paste fails as a whole and cannot silently send the draft", async (p) => {
+  await p.locator(".cin").fill("My draft");
+  await p.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["valid"], "ok.txt", { type: "text/plain" }));
+    dt.items.add(new File(["binary"], "bad.bin", { type: "application/octet-stream" }));
+    window.__zmc.shadow.querySelector(".cin").dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, cancelable: true }));
+  });
+  await p.waitForSelector(".file-status button");
+  assert.equal(await p.locator(".cchips .chip").count(), 0);
+  await p.locator(".cin").press("Enter");
+  assert.equal(await p.locator(".cin").inputValue(), "My draft");
+  assert.equal(await sim(p, () => window.__zmc.sim.prompts.length), 0);
+  await p.locator(".file-status button").click();
+  assert.ok(await p.locator(".send").isEnabled());
+}, { params: { ctx: "none" } });
+
 await test("a pasted or dropped picture becomes an image chip, scaled to 1568 px, sent once with the next message", async (p) => {
   const shot = await pictureData(p, { w: 3200, h: 1000, name: "image.png" });
   await p.evaluate((dt) => window.__zmc.shadow.querySelector(".cin").dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true })), shot);

@@ -278,6 +278,8 @@ const BASE = `
 /* the @ / + search popup and the pickers' menus sit above the composer */
 .zmc :is(.pop, .menu) { position: absolute; left: 0; right: 0; bottom: calc(100% + var(--s2)); z-index: 30; background: var(--paper-raised); border: 1px solid var(--rule); border-radius: var(--r2); box-shadow: var(--shadow); animation: zmc-fade 120ms ease; }
 .zmc .pop { display: flex; flex-direction: column; max-height: min(320px, 60cqh); overflow: hidden; }
+.zmc .pop:has(> .pop__files) { animation: none; }
+.zmc .pop .pop__files { justify-content: flex-start; flex: none; color: var(--ink); margin: var(--s1); }
 .zmc .pop__search { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s3); height: var(--h-row); border-bottom: 1px solid var(--rule); color: var(--ink-faint); }
 .zmc .pop__q { flex: 1; min-width: 0; border: 0; background: none; outline: none; font-size: var(--fs-3); color: var(--ink); }
 .zmc .pop__list { list-style: none; margin: 0; padding: var(--s1); overflow-y: auto; min-height: 0; } .zmc .pop__list:empty { display: none; }

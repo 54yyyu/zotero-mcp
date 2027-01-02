@@ -2,7 +2,7 @@
 // tokens as styles.ts; the popover is a `.menu`, so it takes the menus' surface, glass included (styles-look.ts).
 export const CONTEXT_STYLES = `
 .zmc .cmeter { flex: none; display: grid; place-items: center; width: var(--h-sm); height: var(--h-sm); padding: 0; border: 0; border-radius: 50%; background: none; color: var(--ink-muted); cursor: pointer; transition: background var(--ease); }
-.zmc .cmeter[hidden], .zmc .cnote[hidden], .zmc .voice-status[hidden], .zmc .ctip[hidden] { display: none; }
+.zmc .cmeter[hidden], .zmc .cnote[hidden], .zmc .voice-status[hidden], .zmc .file-status[hidden], .zmc .ctip[hidden] { display: none; }
 .zmc .cmeter svg { width: 16px; height: 16px; transform: rotate(-90deg); }
 .zmc .cmeter circle { fill: none; stroke-width: 2; transition: stroke-width var(--ease), stroke var(--ease); }
 .zmc .cmeter__track { stroke: var(--rule); }
@@ -37,7 +37,7 @@ export const CONTEXT_STYLES = `
 .zmc .cpop__acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s1); }
 .zmc[data-glass="on"] .cpop__facts { border-top-color: var(--glass-line); }
 
-.zmc :is(.cnote, .voice-status) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin-bottom: var(--s2); padding: var(--s1) var(--s1) var(--s1) var(--s3); border-radius: var(--r1); background: var(--tint-hover); color: var(--ink-muted); font-size: var(--fs-2); }
+.zmc :is(.cnote, .voice-status, .file-status) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin-bottom: var(--s2); padding: var(--s1) var(--s1) var(--s1) var(--s3); border-radius: var(--r1); background: var(--tint-hover); color: var(--ink-muted); font-size: var(--fs-2); overflow-wrap: anywhere; }
 .zmc .cnote__t { flex: 1 1 12em; min-width: 0; }
 .zmc .cnote .lnk { color: var(--ink); }
 @media (prefers-reduced-motion: no-preference) { .zmc .cmeter__arc { transition: stroke-dasharray 400ms ease, stroke-width var(--ease); } }

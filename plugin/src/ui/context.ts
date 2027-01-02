@@ -5,10 +5,14 @@ import type { ChipSummary, ContextChip, PanelHost } from "../types.ts";
 import { t } from "../i18n.ts";
 
 export const summary = (c: ContextChip): ChipSummary => ({
-  id: c.id, kind: c.kind, label: c.kind === "selection" ? t("chip.selection") : c.label, ref: c.ref, ...(c.text ? { text: c.text.slice(0, 2000) } : {}),
+  id: c.id, kind: c.kind, label: c.kind === "selection" ? t("chip.selection") : c.label, ref: c.ref,
+  ...(c.text && c.kind !== "file" ? { text: c.text.slice(0, 2000) } : {}),
 });
 
 export class ChipState {
+  // Attachment work belongs to the draft, even when another tab owns the composer.
+  reading = false;
+  attachmentError = "";
   private added: ContextChip[] = [];
   private pinned = new Map<string, ContextChip>();
   private dismissed = new Set<string>();
@@ -17,7 +21,7 @@ export class ChipState {
 
   constructor(host: Pick<PanelHost, "currentContext">) { this.host = host; }
 
-  get hasAttachments(): boolean { return this.added.length > 0 || this.pinned.size > 0; }
+  get hasAttachments(): boolean { return this.reading || this.added.length > 0 || this.pinned.size > 0; }
 
   /** Restore a sent question without implicitly attaching a different paper now in focus. */
   restore(chips: ChipSummary[]): void {

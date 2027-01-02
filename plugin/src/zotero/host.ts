@@ -6,6 +6,8 @@ import { BACKENDS, CALLOUT_GUIDE, DRAWING_GUIDE, FORMAT_GUIDE, TOOL_SHEET, build
 import { ContextTracker, refOf, stripBidi } from "./context.ts";
 import { describeContext } from "./describe.ts";
 import { dropChips } from "./drop.ts";
+import { pickFiles, stageImages } from "./attachment-io.ts";
+import { extractPDF, sideSources } from "./file-input.ts";
 import { createDoctor, findCli } from "./doctor.ts";
 import * as keychain from "./keychain.ts";
 import { currentPaperNote, saveNote } from "./note.ts";
@@ -111,7 +113,8 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
     const cwd = PathUtils.join(dataDir, folder);
     await IOUtils.makeDirectory(cwd, { createAncestors: true, ignoreExisting: true });
     if (b === "antigravity") await prepareAgyText(cwd);
-    return { runtime: base, spawner, cwd, auth, env };
+    return { runtime: base, spawner, cwd, auth, env,
+      stageImages: (files: NonNullable<ContextChip["image"]>[]) => stageImages(win, files) };
   }
 
   const host: PanelHost = {
@@ -161,6 +164,7 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
     askSide: (request, signal) => askSide(request, signal, !!spawner.windows, () =>
       lockedOptions(request.backend, settings().auth[request.backend] ?? "subscription", request.keyLogin, "side-question")),
     dropChips: (data) => dropChips(context, data),
+    pickFiles, extractPDF, sideSources,
     paperContext: (chips, ready) => papers.context(chips, ready),
     describeContext: (chips: ContextChip[]) => describeContext(chips),
 

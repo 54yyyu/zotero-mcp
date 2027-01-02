@@ -1,12 +1,12 @@
 // The panel: `mountPanel(root, host)` renders into a shadow root and returns its handle. This file wires
 // the parts together: header, the feed and composer (the chat), and the other screens. The conversation is
 // in chat.ts, setup health in health.ts, and the DOM of each part in messages / composer / views.
-import type { BackendId, Catalog, MountPanel, PanelHost, SavedSession, ZoteroRef } from "../types.ts";
+import type { BackendId, Catalog, ContextChip, MountPanel, PanelHost, SavedSession, ZoteroRef } from "../types.ts";
 import { STYLES } from "./styles.ts";
 import { Look } from "./appearance.ts";
 import { clear, cleanTitle, clip, copyText, env, errMessage, h, icon, initEnv, setKids } from "./dom.ts";
 import { Composer } from "./composer.ts";
-import { imageChips, imageFiles } from "./images.ts";
+import { dropAttachments, fileChips, pickFiles } from "./attachments.ts";
 import { chatStats, contextFill, sentLine } from "./economy.ts";
 import type { Choices, SlashItem } from "./composer.ts";
 import type { Chat } from "./chat.ts";
@@ -172,11 +172,11 @@ class Panel {
           this.viewers.add(popup);
           popup.addEventListener("unload", () => this.viewers.delete(popup), { once: true });
           openSideQuestion({
-            win: popup, theme: host.theme(), context, selection: !!selection, agy: backend === "antigravity",
+            win: popup, host, theme: host.theme(), context, selection: !!selection, agy: backend === "antigravity",
             open: (target) => void this.open(target),
-            ask: (history, question, signal) => {
+            ask: (history, question, signal, attachments) => {
               if (!host.askSide) return Promise.reject(new Error("side.unsupported"));
-              return host.askSide({ backend, model, keyLogin, context, history, question }, signal);
+              return host.askSide({ backend, model, keyLogin, context, history, question, attachments }, signal);
             },
           });
         } catch {
@@ -198,24 +198,9 @@ class Panel {
       onSteer: (text) => void this.steer(text),
       onStop: () => void this.chat.stop(),
       onAddChip: (c) => { this.chips.add(c); this.refreshChips(); },
-      onDrop: async (data) => {
-        // Only the host reads a drop: Zotero's drag formats are not the UI's business.
-        const chips = this.chips;
-        const dropped = await host.dropChips(data).catch(() => []);
-        const pics = await imageChips(imageFiles(data)); // pictures are for the next message only, like a paste
-        if (chips !== this.chips) return 0;
-        for (const c of dropped) chips.add(c, true);
-        for (const c of pics) chips.add(c);
-        if (dropped.length || pics.length) this.refreshChips();
-        return dropped.length + pics.length;
-      },
-      onPasteImages: async (files) => {
-        const chips = this.chips;
-        const pics = await imageChips(files);
-        if (chips !== this.chips) return;
-        for (const c of pics) chips.add(c);
-        if (pics.length) this.refreshChips();
-      },
+      onDrop: data => this.attach(existing => dropAttachments(data, host, existing)),
+      onFiles: files => void this.attach(async existing => fileChips(files ?? await pickFiles(env.doc, host), host, existing)),
+      dismissFileError: () => { this.chips.attachmentError = ""; this.refreshChips(); this.composer.focus(); },
       onRemoveChip: (c) => { this.chips.remove(c); this.refreshChips(); },
       onTogglePin: (c) => { this.chips.togglePin(c); this.refreshChips(); },
       onPick: (kind, id) => void this.pick(kind, id),
@@ -387,19 +372,20 @@ class Panel {
     const original = this.root.activeElement as HTMLElement | null;
     const reason = () => {
       if (chat.busy) return t("question.busy");
+      if (this.chips.reading) return t("attach.reading");
       const attached = this.chips.current().some((c) => (!c.auto || c.pinned) && !chat.isShown(c));
       return this.composer.ta.value.trim() || this.composer.dictating || attached ? t("question.draft") : "";
     };
     const problem = reason();
     const title = t(mode === "edit" ? "question.edit" : "question.undo");
-    const unsupported = question.chips.filter((c) => c.kind === "image" || c.kind === "area" || (c.text?.length ?? 0) >= 2000);
+    const unsupported = question.chips.filter((c) => c.kind === "file" || c.kind === "image" || c.kind === "area" || (c.text?.length ?? 0) >= 2000);
     const note = h("div.rewind__note", { role: "status" }, problem || t("question.remove", { n: questions.length - index }));
     const cancel = h("button.btn.btn--sm.rewind__cancel", { type: "button" }, problem ? t("common.done") : t("common.cancel")) as HTMLButtonElement;
     const confirm = h("button.btn.btn--sm.btn--danger.rewind__confirm", { type: "button", hidden: !!problem }, t("question.confirm")) as HTMLButtonElement;
     const overlay = h("div.rewind", null, h("section.rewind__box", { role: "alertdialog", "aria-modal": "true", "aria-label": title, "aria-describedby": "rewind-detail" },
       h("h3", null, title), h("div.rewind__quote", null, clip(question.text, 140)),
       h("div.rewind__detail", { id: "rewind-detail" }, note, !problem && h("div", null, t("question.rewind")),
-        !problem && !!unsupported.length && h("div", null, t("question.files"))),
+        !problem && !!unsupported.length && h("div", null, t(unsupported.some(c => c.kind === "file") ? "attach.missing" : "question.files"))),
       h("div.rewind__actions", null, cancel, confirm)));
     const siblings = [...this.app.children];
     for (const el of siblings) el.setAttribute("inert", "");
@@ -722,8 +708,33 @@ class Panel {
 
   // ───────────────────────────── the chat ─────────────────────────────
 
+  /** Keep a slow PDF read with the draft where it began, even across a tab change. */
+  private async attach(read: (existing: ContextChip[]) => Promise<ContextChip[]>): Promise<number> {
+    const chips = this.chips;
+    if (chips.reading) { chips.attachmentError = t("attach.failed"); return 0; }
+    chips.reading = true;
+    const previous = chips.attachmentError;
+    chips.attachmentError = "";
+    this.refreshChips();
+    try {
+      const added = await read(chips.current());
+      if (!added.length) chips.attachmentError ||= previous;
+      // Only Zotero sources dropped from the library or reader stay pinned.
+      for (const c of added) chips.add(c, c.kind !== "image" && c.kind !== "file");
+      return this.chips === chips ? added.length : 0;
+    } catch (e) {
+      chips.attachmentError = errMessage(e) || t("attach.failed");
+      return 0;
+    } finally {
+      chips.reading = false;
+      if (chips === this.chips && this.app.isConnected) this.refreshChips();
+    }
+  }
+
   /** Chips already shown in a sent message are left out: they still reach the agent, as a one-line reminder. */
-  private refreshChips(): void { if (this.chat) this.composer.setChips(this.chips.current().filter((c) => !this.chat.isShown(c))); }
+  private refreshChips(): void {
+    if (this.chat) this.composer.setChips(this.chips.current().filter(c => !this.chat.isShown(c)), this.chips.reading, this.chips.attachmentError);
+  }
 
   private paintEmpty(): void {
     const s = this.host.getSettings();
@@ -741,6 +752,7 @@ class Panel {
   }
 
   private async steer(text: string): Promise<void> {
+    if (this.chips.reading || this.chips.attachmentError) return;
     const chat = this.chat;
     const id = chat.saved?.id;
     if (!id || !chat.canSteer || chat.steering) return;
@@ -762,9 +774,14 @@ class Panel {
   }
 
   private send(text: string, fromDraft = true): void {
+    if (this.chips.reading || this.chips.attachmentError) return;
     if (this.health.blockReason()) { this.show("status"); return; }
     if (this.chat.busy) return;
     const used = this.chips.current();
+    if (this.chat.session?.supportsImages === false && used.some(c => c.kind === "image")) {
+      this.warn(t("side.noImages"));
+      return;
+    }
     if (fromDraft) this.composer.clearDraft();
     this.chips.clearAdded();
     this.refreshChips();

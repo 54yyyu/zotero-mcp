@@ -10,12 +10,16 @@ interface CodexNoteOpts {
   env: Record<string, string>;
   model?: string;
   prompt: string;
+  /** Only generated names of private temporary PNGs. Never pass source file paths or base64. */
+  imagePaths?: string[];
   timeoutMs: number;
   signal?: AbortSignal;
 }
 
 export async function codexNote(spawner: Spawner, opts: CodexNoteOpts): Promise<string | null> {
   if (opts.signal?.aborted) return null;
+  // Codex splits --image at commas. A single staged name must never select extra files.
+  if (opts.imagePaths?.some(path => !path || path.includes(","))) return null;
   const model = opts.model?.replace(/\[[^\]]+\]$/, ""); // legacy ACP ids may include the reasoning level
   if ((model && !/^[a-z0-9][a-z0-9._:/-]*$/i.test(model)) || !opts.prompt.trim()) return null;
   let child: Proc | undefined;
@@ -33,7 +37,9 @@ export async function codexNote(spawner: Spawner, opts: CodexNoteOpts): Promise<
     const cli = env.CODEX_PATH || await findCli(spawner, env, BACKENDS.codex);
     if (!cli || expired) return null;
     const args = [
-      "exec", "--ephemeral", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "--ignore-user-config",
+      "exec", "--ephemeral", "--json", "--skip-git-repo-check",
+      ...(opts.imagePaths ?? []).flatMap(path => ["--image", path]),
+      "--sandbox", "read-only", "--ignore-user-config",
       // A clean config still needs the Windows user's network route, just like their main chat.
       ...(spawner.windows ? ["-c", "features.respect_system_proxy=true"] : []),
       ...["shell_tool", "unified_exec", "apps", "plugins", "hooks", "memories", "multi_agent", "view_image", "image_generation", "goals"]

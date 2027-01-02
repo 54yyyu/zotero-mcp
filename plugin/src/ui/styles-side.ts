@@ -16,7 +16,13 @@ export const SIDE_STYLES = `
 .zmc .side-pending { color: var(--ink-muted); animation: zmc-pulse 1.5s ease-in-out infinite; }
 .zmc .side-error { display: flex; align-items: center; gap: var(--s1); flex-wrap: wrap; color: var(--ink-muted); }
 .zmc .side-retry { color: var(--link); }
-.zmc .side-compose { display: flex; align-items: flex-end; gap: var(--s2); background: var(--paper-raised); border: 1px solid var(--rule-strong); border-radius: var(--r3); padding: var(--s2); box-shadow: var(--shadow); }
+.zmc .side-compose { flex: none; background: var(--paper-raised); border: 1px solid var(--rule-strong); border-radius: var(--r3); padding: var(--s2); box-shadow: var(--shadow); }
+.zmc .side-controls { display: flex; gap: var(--s1); align-items: flex-end; }
+.zmc .side-status:not([hidden]) { display: flex; align-items: center; justify-content: space-between; color: var(--ink-muted); font-size: var(--fs-2); }
+.zmc .side-chips { margin-block: var(--s1) var(--s2); max-height: 20vh; overflow: auto; }
+.zmc .side-preview { width: 24px; height: 24px; border-radius: var(--r1); object-fit: contain; }
+.zmc .side-compose.side-drop { outline: 2px dashed var(--focus); }
+.zmc .side-user .cchips { margin-bottom: var(--s1); }
 .zmc .side-compose:focus-within { border-color: var(--focus); }
 .zmc .side-input { min-width: 0; max-height: min(168px, 25vh); margin: var(--s1); }
 .zmc .side-input:focus-visible { outline: none; }

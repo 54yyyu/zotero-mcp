@@ -299,9 +299,20 @@ export class Chat {
         const next = new Map(this.sent);
         const plan = planContext([...used, ...extra], next);
         ctx = host.describeContext(plan);
+        if (!sess.supportsImages && plan.some(c => c.kind === "image" && !c.repeat)) {
+          this.dispatch({ t: "notice", level: "warn", message: t("side.noImages") });
+          return;
+        }
         this.sent = next;
-        this.lastContext = plan;
-      } catch { /* the question still goes */ }
+        // The context meter needs only labels after the prompt has been assembled.
+        this.lastContext = plan.map(c => c.kind === "file" || c.kind === "image" ? { ...c, text: undefined, image: undefined } : c);
+      } catch {
+        if (used.some(c => c.kind === "file" || c.kind === "image")) {
+          this.dispatch({ t: "notice", level: "warn", message: t("attach.failed") });
+          return;
+        }
+        // Automatic Zotero context remains optional.
+      }
       if (ctx.images.length && !sess.supportsImages) this.dispatch({ t: "notice", level: "warn", message: t("chat.noImages") });
       const said = await this.d.expand(text, this.cwd);
       if (!mine()) return;
@@ -422,6 +433,10 @@ export class Chat {
   retry(assistantId: string): void {
     const u = promptFor(this.tr, assistantId);
     if (!u || this.busy) return;
+    if (u.chips.some(c => c.kind === "file" || c.kind === "image")) {
+      this.dispatch({ t: "notice", level: "warn", message: t("attach.missing") }, false);
+      return;
+    }
     void this.send(u.text, u.chips.map((c) => ({ ...c, auto: false, pinned: false })));
   }
 
