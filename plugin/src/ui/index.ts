@@ -15,6 +15,7 @@ import { Conversations } from "./conversations.ts";
 import { ChipState } from "./context.ts";
 import { BLOCKING, Health } from "./health.ts";
 import { Feed } from "./messages.ts";
+import { openSideQuestion } from "./side-question.ts";
 import { answerNote } from "./notes.ts";
 import { answerText, promptFor } from "./transcript.ts";
 import { settingsView } from "./settings.ts";
@@ -155,7 +156,38 @@ class Panel {
         return host.saveNote({ ...answerNote(answerText(m), question), chat: { id: chat.id, title: chat.title },
           polish: { question, backend, model, keyLogin: backend === "codex" && (this.codexUsesApiKey() || /api key/i.test(this.chat.session?.account ?? "")) } });
       },
+      askAside: (id, selection) => {
+        const m = this.chat.tr.messages.find(x => x.id === id);
+        if (m?.role !== "assistant") return this.warn(t("chat.answerGone"));
+        // Snapshot only the chosen passage or the originating turn before the main tab can change.
+        const context = selection || [promptFor(this.chat.tr, id)?.text,
+          ...m.blocks.flatMap(b => b.type === "steer" ? [b.text] : []), answerText(m)].filter(Boolean).join("\n\n");
+        const { backend, model } = this.choices();
+        const keyLogin = backend === "codex" && (this.codexUsesApiKey() || /api key/i.test(this.chat.session?.account ?? ""));
+        let win: Window | null = null;
+        try {
+          win = host.openSideWindow ? host.openSideWindow() : env.win.open("about:blank", "_blank", "popup,width=480,height=610");
+          if (!win) throw new Error();
+          const popup = win;
+          this.viewers.add(popup);
+          popup.addEventListener("unload", () => this.viewers.delete(popup), { once: true });
+          openSideQuestion({
+            win: popup, theme: host.theme(), context, selection: !!selection, agy: backend === "antigravity",
+            open: (target) => void this.open(target),
+            ask: (history, question, signal) => {
+              if (!host.askSide) return Promise.reject(new Error("side.unsupported"));
+              return host.askSide({ backend, model, keyLogin, context, history, question }, signal);
+            },
+          });
+        } catch {
+          win?.close();
+          this.warn(t("side.failed"));
+        }
+      },
       explain: () => this.send(t("answer.explainPrompt"), false), // the last answer again, the way a good teacher would start
+    }, (chatZoom) => {
+      const appearance = { ...host.getSettings().appearance, chatZoom };
+      void host.setSettings({ appearance }).catch((e) => this.feed.announce(t("settings.saveFailed", { error: errMessage(e) })));
     });
     this.composer = new Composer({
       dictate: host.dictate,
@@ -297,6 +329,12 @@ class Panel {
   }
 
   private onKey(e: KeyboardEvent): void {
+    if (this.view === "chat" && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key === "0" && !e.defaultPrevented) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.feed.resetZoom();
+      return;
+    }
     if (e.key !== "Escape" || this.view === "chat" || this.view === "welcome" || e.defaultPrevented || (e.target as HTMLElement | null)?.tagName === "SELECT") return;
     e.preventDefault();
     this.show("chat");
@@ -562,7 +600,7 @@ class Panel {
   /** The agent, how it signs in, a custom agent's command and the folder chats run in. */
   private readAgentKey(): string {
     const s = this.host.getSettings();
-    return JSON.stringify([s.backend, s.auth, s.customAgent ?? null, s.chatFolder]);
+    return JSON.stringify([s.backend, s.auth, s.claudeProfile, s.customAgent ?? null, s.chatFolder]);
   }
 
   private onSettings(): void {
@@ -573,6 +611,7 @@ class Panel {
     if (key !== this.agentKey) {
       this.agentKey = key;
       this.catalogs.delete("custom");
+      this.catalogs.delete("claude-code");
       // An empty chat has no history to protect: a changed agent takes effect at once, also over a session still starting
       // (the panel starts one as soon as it opens, and that one was for the agent chosen before).
       if (!this.chat.tr.messages.length && (this.chat.session || this.chat.starting) && !this.chat.sending) void this.chat.closeSession();
@@ -602,6 +641,8 @@ class Panel {
     const saved = (k: "model" | "mode" | "effort") => s[k][b] || cat?.[k];
     // The agent's own default: what this session started on by itself, else what a probe session started on.
     const defaultModel = (sess?.backend === b ? sess.defaultModel() : undefined) ?? cat?.model;
+    const profile = !sess && b === "claude-code" && s.claudeProfile && s.auth[b] === "api-key";
+    const pinned = profile ? this.health.statuses?.find(st => st.id === b)?.profileModel : undefined;
     return {
       backend: sess?.backend ?? b,
       ...(b === "codex" && s.auth.codex === "subscription" && !this.codexUsesApiKey()
@@ -613,6 +654,8 @@ class Panel {
       defaultEffort: this.catalogs.get(sess?.backend ?? b)?.effort,
       models: sess?.models() ?? cat?.models ?? [], model: sess ? sess.currentModel() : saved("model"), defaultModel,
       efforts: sess?.efforts() ?? cat?.efforts ?? [], effort: sess ? sess.currentEffort() : saved("effort"),
+      ...(profile ? { models: pinned ? [{ id: pinned, name: pinned }] : [], model: pinned, defaultModel: pinned,
+        efforts: [], effort: undefined, defaultEffort: undefined } : {}),
       modes: sess?.modes() ?? cat?.modes ?? [], mode: sess ? sess.currentMode() : saved("mode"),
     };
   }
@@ -673,6 +716,7 @@ class Panel {
   private applyBehavior(): void {
     const s = this.host.getSettings();
     this.composer.setEnterToSend(s.enterToSend);
+    this.feed.setZoom(s.appearance.chatZoom);
     this.feed.setOptions({ showThinking: s.showThinking, expandTools: s.expandTools, showUsage: s.showUsage });
   }
 

@@ -1,4 +1,4 @@
-// One note, one ephemeral CLI turn. The ACP bridge persists even a "locked" Codex session.
+// One ephemeral CLI turn for a note or a side question. The ACP bridge persists even a "locked" Codex session.
 // Never put the question, answer or API key on the command line.
 import type { Proc, Spawner } from "../types.ts";
 import { BACKENDS, findCli } from "./backends.ts";
@@ -11,9 +11,11 @@ interface CodexNoteOpts {
   model?: string;
   prompt: string;
   timeoutMs: number;
+  signal?: AbortSignal;
 }
 
 export async function codexNote(spawner: Spawner, opts: CodexNoteOpts): Promise<string | null> {
+  if (opts.signal?.aborted) return null;
   const model = opts.model?.replace(/\[[^\]]+\]$/, ""); // legacy ACP ids may include the reasoning level
   if ((model && !/^[a-z0-9][a-z0-9._:/-]*$/i.test(model)) || !opts.prompt.trim()) return null;
   let child: Proc | undefined;
@@ -68,19 +70,24 @@ export async function codexNote(spawner: Spawner, opts: CodexNoteOpts): Promise<
     return code === 0 && complete && !failed && answer ? answer : null;
   }
 
+  let stop!: () => void;
+  const stopped = new Promise<null>((resolve) => {
+    stop = () => {
+      if (expired) return;
+      expired = true;
+      void child?.kill().catch(() => {});
+      resolve(null);
+    };
+    timer = setTimeout(stop, opts.timeoutMs);
+    opts.signal?.addEventListener("abort", stop, { once: true });
+  });
   try {
-    const timeout = new Promise<null>((resolve) => {
-      timer = setTimeout(() => {
-        expired = true;
-        void child?.kill().catch(() => {});
-        resolve(null);
-      }, opts.timeoutMs);
-    });
-    return await Promise.race([run(), timeout]);
+    return await Promise.race([run(), stopped]);
   } catch {
     void child?.kill().catch(() => {});
     return null;
   } finally {
     clearTimeout(timer);
+    opts.signal?.removeEventListener("abort", stop);
   }
 }

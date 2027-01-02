@@ -162,7 +162,14 @@ const BASE = `
 .zmc .stat[data-state="checking"] .stat__dot { animation: zmc-pulse 900ms ease-in-out infinite; }
 .zmc .body, .zmc .chat, .zmc .viewhost { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .zmc .body { position: relative; }
-.zmc .dock { flex: none; width: 100%; max-width: 46rem; margin: 0 auto; padding: 0 var(--s4) var(--s3); }
+/* The centered conversation and composer share a column. Only message text uses the font scale. */
+.zmc .chat { --chat-width-scale: max(1, var(--chat-zoom, 1)); --chat-column: calc(46rem * var(--chat-width-scale)); --chat-gutter: 0px; }
+.zmc .chat:has(.feed__inner--empty) { --chat-width-scale: 1; }
+.zmc :is(.feed__inner, .dock) { max-width: var(--chat-column); }
+.zmc .dock {
+  flex: none; width: calc(100% - var(--chat-gutter)); padding: 0 var(--s4) var(--s3);
+  margin-inline-start: max(0px, calc((100% - var(--chat-gutter) - var(--chat-column)) / 2));
+}
 
 /* ---------- setup card and fix log ---------- */
 .zmc .setup { padding: var(--s3) var(--s4); border: 1px solid var(--rule-strong); border-radius: var(--r2); background: var(--paper-raised); box-shadow: inset 2px 0 0 var(--warn); }
@@ -238,7 +245,7 @@ const BASE = `
 .zmc .pick--m-bypassPermissions { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
 @container zmc (max-width: 440px) { .zmc .pick--mode .pick__t { display: none; } }
 @container zmc (max-width: 360px) {
-  .zmc .dock { padding-inline: var(--s2); }
+  .zmc .chat:has(.feed__inner--empty) .dock { padding-inline: var(--s2); }
   .zmc .ctools { gap: 2px; }
   .zmc .pick { padding-inline: var(--s1); gap: var(--s1); }
   .zmc .ctools:has(.send--steer:not([hidden])) .pick__e,
@@ -363,11 +370,17 @@ const BASE = `
 .zmc .hist__paper-head .hist__heading { margin: 0 var(--s1); }
 .zmc .hist__open-note { margin-inline-start: auto; color: var(--link); white-space: nowrap; }
 .zmc .hist__related { max-height: 15em; overflow-y: auto; }
-.zmc .paper-chat { width: 100%; display: flex; align-items: center; gap: var(--s2); padding: var(--s2); border: 0; border-radius: var(--r1); background: none; text-align: start; }
-.zmc .paper-chat[aria-current] { background: var(--tint-on); }
-.zmc .paper-chat:hover { background: var(--tint-hover); }
-.zmc .paper-chat__title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zmc .paper-chat { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); padding: var(--s2); border: 0; border-radius: var(--r1); background: none; text-align: start; }
+.zmc .paper-chat__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zmc .paper-chat__time, .zmc .hist__empty { font-size: var(--fs-2); color: var(--ink-muted); }
+.zmc .hist__related :is(.hrow__ren, .hrow__cmd, .hrow__del) { opacity: .75; }
+.zmc .hist__related .hrow__del:disabled { opacity: .35; }
+.zmc .hist__related .hrow__copied { width: var(--h-sm); justify-content: center; padding: 0; }
+@container zmc (max-width: 410px) {
+  .zmc .paper-chat { flex-direction: column; align-items: stretch; gap: 0; }
+  .zmc .paper-chat__title { flex: none; }
+  .zmc .paper-chat__time { font-size: var(--fs-1); }
+}
 .zmc .hist__empty { padding: var(--s2); }
 .zmc .hist__group { padding: var(--s4) var(--s1) var(--s1); }
 .zmc .hrow { display: flex; align-items: center; gap: 2px; padding-right: var(--s2); border-radius: var(--r1); }

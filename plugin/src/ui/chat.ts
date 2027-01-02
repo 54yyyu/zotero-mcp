@@ -260,11 +260,12 @@ export class Chat {
     const userId = nextId("u") + Date.now().toString(36);
     if (!this.saved || (this.saved.historyBefore === "" && !this.tr.messages.some((m) => m.role === "user"))) {
       const set = host.getSettings();
-      // Codex may only echo the panel brief as its title. Keep questions on the same paper
+      // Some agents echo the panel brief or do not generate titles. Keep questions on the same paper
       // distinguishable until a real summary arrives. Explicit naming choices still win.
       const titleSource = this.saved?.titleSource ?? set.titleSource;
       const backend = this.saved?.backend ?? set.backend;
-      const useQuestion = titleSource === "question" || (titleSource === "agent" && backend === "codex");
+      const useQuestion = titleSource === "question" ||
+        (titleSource === "agent" && (backend === "codex" || backend === "antigravity" || backend === "claude-code"));
       const paper = useQuestion ? null : host.paperTitle(used);
       const title = paper ? clip(paper, 80) : titleSource === "agent" ? localTitle([{ text, chips: used }]) : clip(text, 60);
       this.saved = this.saved ? (this.saved.titleLocked ? this.saved : { ...this.saved, title }) :

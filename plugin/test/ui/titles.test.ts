@@ -29,9 +29,9 @@ describe("the first name", () => {
     assert.equal((await host.sessions())[0]!.title, c.saved!.title);
   });
 
-  it("Codex keeps different questions on the same paper distinct until a summary arrives", async () => {
+  for (const backend of ["codex", "antigravity", "claude-code"] as const) it(backend + " keeps different questions on the same paper distinct until a summary arrives", async () => {
     const host = new FakeHost({ speed: 0, noHistory: true });
-    await host.setSettings({ backend: "codex" });
+    await host.setSettings({ backend });
     const a = chat(host), b = chat(host);
     await say(host, a, "这篇文章如何划分样本？", [READER]);
     await say(host, b, "表格中的误差怎么算？", [READER]);
@@ -53,8 +53,9 @@ describe("the first name", () => {
     }
   });
 
-  it("agent source: the focused paper's title, snapshotted as an agent-named chat", async () => {
+  it("pi agent source: the focused paper's title, snapshotted as an agent-named chat", async () => {
     const host = new FakeHost({ speed: 0, noHistory: true });
+    await host.setSettings({ backend: "pi" });
     const c = chat(host);
     await say(host, c, "what is the callback gap?", [READER]);
     assert.equal(c.saved!.title, "Are Emily and Greg More Employable than Lakisha and Jamal?");
@@ -72,6 +73,7 @@ describe("the first name", () => {
 
   it("an item chip (the library selection, no reader open) names the chat too", async () => {
     const host = new FakeHost({ speed: 0, noHistory: true });
+    await host.setSettings({ titleSource: "paper" });
     const c = chat(host);
     await say(host, c, "what did they find?", [{ id: "item:BM2004AB", kind: "item", label: "Bertrand and Mullainathan 2004", auto: true, pinned: false, ref: { libraryID: 1, itemKey: "BM2004AB" } }]);
     assert.equal(c.saved!.title, "Are Emily and Greg More Employable than Lakisha and Jamal?");
@@ -96,6 +98,7 @@ describe("the first name", () => {
 
   it("a long paper title clips at 80 characters, a long question at 60", async () => {
     const host = new FakeHost({ speed: 0, noHistory: true });
+    await host.setSettings({ titleSource: "paper" });
     const c = chat(host);
     await say(host, c, "read this", [LONG_PAPER]);
     assert.equal(c.saved!.title.length, 80);

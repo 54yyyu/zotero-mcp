@@ -7,6 +7,7 @@ import { BACKENDS, BACKEND_IDS, backendOf, findClaudeExecutable, findCli, isNati
 import { ensureBridge, locateBridge, locateBundledCodex, systemCodexForChats } from "./bridges.ts";
 import { bridgeEnv, dirnameOf, findBinary, nodeEval, stripApiKeys, withPathFirst } from "./env.ts";
 import { AcpAgentSession } from "./session.ts";
+import { applyClaudeProfile, type ClaudeProfile } from "./claude-profile.ts";
 import { t } from "../i18n.ts";
 
 export interface RuntimeOpts {
@@ -21,6 +22,7 @@ export interface RuntimeOpts {
   onProgress?: (message: string) => void;
   /** Read at each launch so a changed command never reuses the old catalog. */
   customAgent?: () => CustomAgentConfig | undefined;
+  claudeProfile?: () => Promise<ClaudeProfile | undefined>;
 }
 
 const nodeMissing = () => t("agent.nodeMissing");
@@ -139,6 +141,12 @@ export function createRuntime(opts: RuntimeOpts): AgentRuntime {
         if (spec.cli && !cli) return { ...base, available: false, reason: t(spec.cli.hint) };
         const installed = await locateBridge(spawner, nodeEnv, node, bridgeDir, spec).catch(() => null);
         if (!installed && !npm) return { ...base, available: false, reason: t("agent.npmMissing", { agent: spec.label }) };
+        if (id === "claude-code" && opts.claudeProfile) {
+          try {
+            const profile = await opts.claudeProfile();
+            if (profile) return { ...base, available: true, profileModel: profile.model };
+          } catch { return { ...base, available: false, reason: t("settings.claudeProfileError") }; }
+        }
         // The Codex chats run is the one asked. That is the user's own when it is at least as new as the bridge's
         // (systemCodexForChats), else the bundled one, which can be older than the one on PATH: then a config.toml
         // only the newer one reads is reported here, not as "failed to load workspace requirements" at the first
@@ -171,7 +179,7 @@ export function createRuntime(opts: RuntimeOpts): AgentRuntime {
 
   const runtime: AgentRuntime = {
     catalog(id: BackendId): Promise<Catalog> {
-      if (id === "custom") return probeCatalog(id);
+      if (id === "custom" || (id === "claude-code" && opts.claudeProfile)) return probeCatalog(id);
       let p = catalogs.get(id);
       if (!p) {
         p = probeCatalog(id);
@@ -242,6 +250,11 @@ export function createRuntime(opts: RuntimeOpts): AgentRuntime {
         if (own) extra.CODEX_PATH = own;
       }
       const childEnv = bridgeEnv(env, { claudeExecutable: claude, node, extra });
+      const profile = start.backend === "claude-code" ? await opts.claudeProfile?.() : undefined;
+      if (profile) {
+        applyClaudeProfile(childEnv, profile);
+        start = { ...start, model: profile.model, claudeProfile: true };
+      }
       const client = await AcpClient.spawn({
         spawner,
         command: node,

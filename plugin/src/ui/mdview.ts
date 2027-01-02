@@ -93,7 +93,12 @@ function fitMath(host: HTMLElement): void {
   if (!cw) return;
   // A fit for this width has already settled. Re-running it would reset the size to 100% and
   // remeasure; Gecko's layout-dependent MathML widths make that re-fit flap instead of converging.
-  if (host.dataset.fitW === String(cw)) return;
+  if (host.dataset.fitW === String(cw)) {
+    // Ctrl+wheel scales an already fitted formula with the surrounding text.
+    // Its container stays the same width, but it may now scroll sideways.
+    edgeFade(host);
+    return;
+  }
   host.dataset.fitW = String(cw);
   host.dataset.fitGen = String(parseInt(host.dataset.fitGen ?? "0", 10) + 1);
   // The same formula already settled at this width (a re-render while its block streams): take that size, no re-fit.
@@ -113,7 +118,10 @@ function settleFit(host: HTMLElement, cw: number, gen: string, fit: MathFit | un
   let prev = -1, same = 0, ticks = 0;
   const tick = (): void => {
     if (!host.isConnected || host.dataset.fitGen !== gen) return; // gone, or a re-fit took over
-    const sw = host.scrollWidth;
+    // Fit at the normal reading size. Otherwise a new formula would shrink
+    // to cancel the reader's zoom, unlike the equations already on screen.
+    const zoom = Number(host.closest<HTMLElement>(".chat")?.style.getPropertyValue("--chat-zoom")) || 1;
+    const sw = Math.round(host.scrollWidth / Math.max(1, zoom));
     same = sw === prev ? same + 1 : 0;
     prev = sw;
     if ((sw > cw + 1 ? same >= 2 : same >= 10) || ++ticks > 90) {

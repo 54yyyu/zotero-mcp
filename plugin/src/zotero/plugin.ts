@@ -101,7 +101,7 @@ class ChatPlugin {
    */
   private onSelectionPopup = (event: any): void => {
     const s = prefs.json<{ translate?: boolean; uiLanguage?: string; backend?: string }>("settings", {});
-    if (!event.params?.annotation?.text?.trim() || s.translate === false || s.backend === "custom" || s.backend === "antigravity") return;
+    if (!event.params?.annotation?.text?.trim() || s.translate === false || s.backend === "custom") return;
     const box = event.doc.createElement("div");
     const b = event.doc.createElement("button");
     b.className = "toolbar-button wide-button";
@@ -110,7 +110,9 @@ class ChatPlugin {
     b.textContent = startupWord("translate", s.uiLanguage, Zotero.locale);
     const used = prefs.get("translateUsed") === true;
     // Reading panel.js the first time takes ~35 ms: never inside the popup's own render.
-    const preload = () => Zotero.getMainWindow()?.requestIdleCallback(() => this.translator().translator.preload(), { timeout: 300 });
+    const preload = () => {
+      if (s.backend !== "antigravity") Zotero.getMainWindow()?.requestIdleCallback(() => this.translator().translator.preload(), { timeout: 300 });
+    };
     b.addEventListener("click", () => {
       if (!used) prefs.set("translateUsed", true);
       this.translator().toggle(event, box, b);

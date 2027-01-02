@@ -165,7 +165,7 @@ try {
   assert.equal(await draft.inputValue(), "see ");
   await tabs.last().locator(".tabs__close").click();
   await saved.click();
-  const row = q.locator(".hrow").filter({ hasText: "permission" });
+  const row = q.locator(".hist__all .hrow").filter({ hasText: "permission" });
   await row.locator(".hrow__main").click();
   await q.waitForSelector('.tabs__item[data-active="true"][data-activity="waiting"]');
   assert.equal(await q.evaluate(() => window.__zmc.sim.prompts.length), 1, "closing a running tab neither stops nor resends it");

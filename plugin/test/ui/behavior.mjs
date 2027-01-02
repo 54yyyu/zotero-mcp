@@ -355,7 +355,7 @@ await test("saving merges text deltas: far fewer writes than events", async (p) 
 await test("history: two active prompts survive switching, approval stays in the original chat", async (p) => {
   const plus = () => p.getByRole("button", { name: "New chat", exact: true }).click();
   const history = () => p.getByRole("button", { name: "History", exact: true }).click();
-  const row = (text) => p.locator(".hrow").filter({ hasText: text });
+  const row = (text) => p.locator(".hist__all .hrow").filter({ hasText: text });
   await send(p, "permission A");
   await p.waitForSelector(".perm__opts");
   await p.locator(".cin").fill("draft A");
@@ -402,6 +402,7 @@ await test("history: resume, continue, delete; new chat clears", async (p) => {
 const ended = (p, n) => p.waitForFunction((k) => window.__zmc.shadow.querySelectorAll(`.msg--assistant[data-state="end_turn"]`).length >= k, n, { timeout: 8000 });
 
 await test("chat title: the paper names the chat; the header edit saves on Enter, cancels on Esc, blank does nothing", async (p) => {
+  await sim(p, () => window.__zmc.sim.setSettingsElsewhere({ titleSource: "paper" }));
   await send(p, "what is the callback gap?"); // the default context is the open reader: the paper's title names the chat
   await ended(p, 1);
   await p.waitForFunction(() => window.__zmc.shadow.querySelector(".hd__title")?.textContent.includes("Are Emily and Greg"));
@@ -479,7 +480,7 @@ await test("history: renaming another chat's row leaves the open chat's header a
   await send(p, "the second chat");
   await ended(p, 1);
   await p.locator('button[aria-label="History"]').click();
-  const row = p.locator(".hrow", { hasText: "the first chat" });
+  const row = p.locator(".hist__all .hrow", { hasText: "the first chat" });
   await row.locator(".hrow__ren").click();
   await p.locator(".hrow__edit").fill("Renamed first");
   await p.locator(".hrow__edit").press("Enter");
@@ -1314,7 +1315,7 @@ await test("history: each chat shows its folder; Copy terminal command copies th
   await p.locator('button[aria-label="History"]').click();
   await p.waitForSelector(".hrow__main");
   assert.match(await p.locator(".hist__note").innerText(), /Don't run it in both places at once/);
-  const row = p.locator(".hrow", { hasText: "Which papers cite Pager" });
+  const row = p.locator(".hist__all .hrow", { hasText: "Which papers cite Pager" });
   assert.equal(await row.locator(".hrow__f").getAttribute("title"), "/Users/you/Documents/Projects/hiring-audits/paper-notes");
   assert.match(await row.locator(".hrow__f").innerText(), /…\/paper-notes|paper-notes/);
   await row.hover();
@@ -1902,6 +1903,98 @@ await test("display math: Copy TeX copies the source; a wide formula shrinks to 
   await p.setViewportSize({ width: 700, height: 760 });
   await p.waitForFunction(() => { const m = window.__zmc.shadow.querySelectorAll(".math--display")[1]; return m.style.fontSize !== "72%" || m.scrollWidth <= m.clientWidth + 1; });
 }, { width: 320 });
+
+await test("chat zoom: Ctrl+wheel scales messages and math, preserving the reading block and controls", async (p) => {
+  const lines = Array.from({ length: 40 }, (_, i) => "Paragraph " + i + " on the same topic, with some extra words that wrap.");
+  await sim(p, (s) => { window.__zmc.sim.nextAnswer = s; }, lines.join("\n\n") + "\n\n" + WIDE_MATH);
+  await send(p, "Question");
+  await done(p);
+  await p.waitForFunction(() => window.__zmc.shadow.querySelectorAll(".math--display math").length === 3);
+  const metrics = () => p.evaluate(() => {
+    const root = window.__zmc.shadow, q = s => root.querySelector(s), feed = q(".feed");
+    const size = s => parseFloat(getComputedStyle(q(s)).fontSize);
+    return {
+      body: size(".md p"), question: size(".ubub__text"), math: size(".math--display math"),
+      ui: [size(".cin"), size(".tabs__label"), q(".hd").offsetHeight, q(".send").offsetWidth],
+      zoom: window.__zmc.host.getSettings().appearance.chatZoom,
+      anchor: root.querySelectorAll(".md p")[15].getBoundingClientRect().top - feed.getBoundingClientRect().top,
+      bottom: feed.scrollHeight - feed.scrollTop - feed.clientHeight,
+    };
+  });
+  const wheel = (sel, deltaY, ctrlKey = true, count = 1) => p.locator(sel).first().evaluate((el, args) => {
+    let prevented = false;
+    for (let i = 0; i < args.count; i++) {
+      const event = new WheelEvent("wheel", { ...args, deltaMode: 1, bubbles: true, cancelable: true });
+      el.dispatchEvent(event);
+      prevented = event.defaultPrevented;
+    }
+    return prevented;
+  }, { deltaY, ctrlKey, count });
+  const initial = await metrics();
+  assert.equal(await wheel(".cin", -3), false);
+  assert.equal(await wheel(".md p", 3, false), false);
+  assert.equal(await wheel(".math--display math", -3), true);
+  await p.waitForTimeout(100);
+  const larger = await metrics();
+  assert.equal(larger.zoom, 110);
+  assert.deepEqual(larger.ui, initial.ui);
+  assert.ok(larger.body > initial.body && larger.math > initial.math && larger.question > initial.question);
+  assert.ok(larger.bottom <= 2);
+  await p.locator(".md p").nth(15).evaluate(el => el.scrollIntoView({ block: "start" }));
+  await p.waitForTimeout(130);
+  const before = await metrics();
+  assert.equal(await wheel(".md p", -3, true, 12), true);
+  await p.waitForTimeout(130);
+  const zoomed = await metrics();
+  assert.equal(zoomed.zoom, 200);
+  assert.ok(Math.abs(zoomed.anchor - before.anchor) < 2, JSON.stringify({ before, zoomed }));
+  assert.deepEqual(zoomed.ui, initial.ui);
+  await p.locator(".feed-zoom").click();
+  assert.equal((await metrics()).zoom, 100);
+  assert.equal(await wheel(".feed", 3, true, 6), true);
+  assert.equal((await metrics()).zoom, 70);
+  await p.locator(".cin").press("Control+0");
+  assert.equal((await metrics()).body, initial.body);
+}, { width: 350, height: 610 });
+
+await test("chat zoom: on a wide panel the conversation expands up to the available space", async (p) => {
+  await sim(p, text => { window.__zmc.sim.nextAnswer = text; }, "Matrix rank and null space.\n\n" + WIDE_MATH);
+  await send(p, "Explain the relationship between the column space and the null space. ".repeat(4));
+  await done(p);
+  await p.waitForSelector(".math--display math");
+  const measure = async (steps = 0) => {
+    await p.locator(".feed").evaluate((el, steps) => {
+      for (let i = 0; i < steps; i++) {
+        el.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaMode: 1, deltaY: -3, bubbles: true, cancelable: true }));
+      }
+    }, steps);
+    await p.waitForTimeout(300);
+    return p.evaluate(() => {
+      const q = s => window.__zmc.shadow.querySelector(s), feed = q(".feed");
+      const width = s => q(s).getBoundingClientRect().width;
+      return {
+        column: width(".feed__inner"), text: width(".md p"), formula: width(".math--display"),
+        bubble: width(".ubub"), composer: width(".composer"), toolbar: width(".hd"),
+        alignment: q(".composer").getBoundingClientRect().left - q(".md p").getBoundingClientRect().left,
+        inputFont: getComputedStyle(q(".cin")).fontSize, button: width(".send"),
+        available: feed.clientWidth, overflow: feed.scrollWidth - feed.clientWidth,
+      };
+    });
+  };
+  const normal = await measure(), larger = await measure(5), full = await measure(5);
+  assert.ok(Math.abs(larger.column - 1.5 * normal.column) < 1);
+  assert.ok(larger.bubble > normal.bubble && larger.text > normal.text && larger.formula > normal.formula);
+  assert.ok(Math.abs(full.column - full.available) < 1);
+  for (const m of [normal, larger, full]) {
+    assert.equal(m.overflow, 0);
+    assert.ok(Math.abs(m.composer - m.text) < 1 && Math.abs(m.alignment) < 1);
+    assert.equal(m.inputFont, normal.inputFont);
+    assert.equal(m.button, normal.button);
+    assert.equal(m.toolbar, normal.toolbar);
+  }
+  await p.locator(".cin").press("Control+0");
+  assert.deepEqual(await measure(), normal);
+}, { width: 1350, height: 850 });
 
 await test("streaming: never a half-written formula, math fence or table header as raw text; finished blocks are never rebuilt", async (p) => {
   const fence = "```";

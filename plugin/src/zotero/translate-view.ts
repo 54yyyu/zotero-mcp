@@ -127,6 +127,12 @@ export function createPopupTranslate(translator: Translator, o: { settings(): Pa
       doc.defaultView!.setTimeout(() => copy.replaceChildren(icon(doc, ICON.copy), t("common.copy")), 1400);
     });
     const gone = () => s.closed || !s.el.isConnected;
+    // agy returns one final result, so there may be no text callbacks while the reader removes the popup.
+    // A synchronous revive() reconnects the same element before this observer runs.
+    const watcher = o.settings().backend === "antigravity" ? new doc.defaultView!.MutationObserver(() => {
+      if (shown === s && gone()) close(s);
+    }) : null;
+    watcher?.observe(doc, { childList: true, subtree: true });
     translator.translate({
       text: request, to,
       onText(delta) {
@@ -156,7 +162,7 @@ export function createPopupTranslate(translator: Translator, o: { settings(): Pa
         retry.addEventListener("click", () => run(s, source, select.value));
         copy.replaceWith(retry);
       },
-    );
+    ).finally(() => watcher?.disconnect());
   }
 
   return { toggle, revive };

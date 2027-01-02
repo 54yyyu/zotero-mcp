@@ -113,6 +113,8 @@ export interface BackendStatus {
   reason?: string;
   /** How the user is signed in, when the bridge says ("Claude Max"); empty for API-key mode. */
   account?: string;
+  /** The model pinned by the locally selected Claude Code API profile. */
+  profileModel?: string;
 }
 
 export interface StartOpts {
@@ -148,6 +150,8 @@ export interface StartOpts {
    * files, no session kept. Every permission request is still the caller's to refuse.
    */
   locked?: boolean;
+  /** A Claude API profile pins its model as well as its credentials. */
+  claudeProfile?: boolean;
 }
 
 export interface PromptInput {
@@ -320,6 +324,8 @@ export interface PanelSettings {
   codexFast?: boolean;
   /** Per backend: run on the user's subscription (bridge login) or on an API key kept in the OS keychain. */
   auth: BackendValues<"subscription" | "api-key">;
+  /** Use endpoint, credential and model together from the user's Claude Code settings. */
+  claudeProfile?: boolean;
   prompts: PromptEntry[];
   /** Per skill name: its pin slot (shared with the prompts' slots) and whether it is turned off. */
   skills?: Record<string, { slot?: number; off?: boolean }>;
@@ -378,6 +384,8 @@ export interface Appearance {
   /** 0-20 px. */
   imageBlur: number;
   textSize: "small" | "default" | "large";
+  /** Percent of the chosen text size for chat messages and formulas only. */
+  chatZoom: number;
   density: "compact" | "comfortable";
 }
 
@@ -415,7 +423,19 @@ export interface Dictation {
   readonly done: Promise<void>;
 }
 
+export interface SideQuestion {
+  backend: BackendId;
+  model?: string;
+  keyLogin?: boolean;
+  context: string;
+  history: { question: string; answer: string }[];
+  question: string;
+}
+
 export interface PanelHost {
+  /** Temporary follow-ups do not use the main thread or its history store. */
+  askSide?(request: SideQuestion, signal: AbortSignal): Promise<string>;
+  openSideWindow?(): Window;
   dictate?(ready: () => void, text: (phrase: string) => void): Dictation;
   runtime: AgentRuntime;
   skills: SkillHost;

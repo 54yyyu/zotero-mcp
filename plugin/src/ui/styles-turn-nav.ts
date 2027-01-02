@@ -1,5 +1,6 @@
 export const TURN_NAV_STYLES = `
-.zmc .feedwrap { --turn-width: 21px; }
+.zmc .chat { --turn-width: 21px; }
+.zmc .chat:has(.feed--turns) .dock { padding-left: max(var(--s4), calc(var(--turn-width) + 4px)); }
 .zmc .feed--turns .feed__inner { padding-left: max(var(--s4), calc(var(--turn-width) + 4px)); }
 .zmc .turn-nav {
   position: absolute; left: 0; top: 50%; transform: translateY(-50%); z-index: 3;
@@ -31,7 +32,7 @@ export const TURN_NAV_STYLES = `
 .zmc .turn-preview__question { font-weight: 600; }
 .zmc .turn-preview__answer { margin-top: var(--s1); color: var(--ink-muted); -webkit-line-clamp: 3; }
 @container zmc (max-width: 360px) {
-  .zmc .feedwrap { --turn-width: 15px; }
+  .zmc .chat { --turn-width: 15px; }
   .zmc .turn-nav__item { padding-left: 3px; }
 }
 @media (prefers-reduced-motion: reduce) {

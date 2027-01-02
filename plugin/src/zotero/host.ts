@@ -11,6 +11,9 @@ import * as keychain from "./keychain.ts";
 import { currentPaperNote, saveNote } from "./note.ts";
 import { PREFIX } from "./settings.ts";
 import { polishNote } from "./note-polish.ts";
+import { askSide } from "./side-question.ts";
+import { prepareAgyText } from "./agy-text.ts";
+import { readClaudeProfile, usesClaudeProfile } from "./claude-profile.ts";
 import { pageChip, pageHit } from "./page.ts";
 import { createPapers } from "./paper.ts";
 import { openTarget, parseZoteroURI } from "./open.ts";
@@ -41,7 +44,8 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
   const dictation = spawner.windows ? createDictation(spawner) : undefined;
   const context = new ContextTracker(opts.id);
   context.start(win);
-  const base = createRuntime({ spawner, bridgeDir: PathUtils.join(dataDir, "bridges"), customAgent: () => settings().customAgent });
+  const base = createRuntime({ spawner, bridgeDir: PathUtils.join(dataDir, "bridges"), customAgent: () => settings().customAgent,
+    claudeProfile: () => readClaudeProfile(settings()) });
   const known = new Map<BackendId, Catalog>();
   // What each backend offers (models, modes, efforts), as its sessions said, kept across runs: the pickers show it when
   // the panel opens without an agent being started to ask. A bridge of another version is asked again (by the first chat).
@@ -93,6 +97,23 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
   const notebookObserver = { observe: () => context.refresh() };
   Services.prefs.addObserver(notebookPrefs, notebookObserver);
 
+  async function lockedOptions(
+    b: BackendId, auth: "subscription" | "api-key", keyLogin: boolean | undefined, folder: "side-question" | "note-polish",
+  ) {
+    if (auth === "subscription" && keyLogin) return null;
+    const env: Record<string, string> = {};
+    const name = keychain.API_KEY_ENV[b];
+    if (auth === "api-key" && name && !(b === "claude-code" && usesClaudeProfile(settings()))) {
+      const key = await keychain.getApiKey(b);
+      if (!key) return null;
+      env[name] = key;
+    }
+    const cwd = PathUtils.join(dataDir, folder);
+    await IOUtils.makeDirectory(cwd, { createAncestors: true, ignoreExisting: true });
+    if (b === "antigravity") await prepareAgyText(cwd);
+    return { runtime: base, spawner, cwd, auth, env };
+  }
+
   const host: PanelHost = {
     ...sh.host,
     ...(dictation ? { dictate: dictation.dictate } : {}),
@@ -136,6 +157,9 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
     chatImage: (cwd, target, full) => chatImage(cwd, target, full, win),
     copyChatImage,
     openImageWindow: () => win.openDialog("about:blank", "_blank", "chrome,dialog=no,resizable,centerscreen,width=820,height=700"),
+    openSideWindow: () => win.openDialog("about:blank", "_blank", "chrome,dialog=no,resizable,centerscreen,width=480,height=610"),
+    askSide: (request, signal) => askSide(request, signal, !!spawner.windows, () =>
+      lockedOptions(request.backend, settings().auth[request.backend] ?? "subscription", request.keyLogin, "side-question")),
     dropChips: (data) => dropChips(context, data),
     paperContext: (chips, ready) => papers.context(chips, ready),
     describeContext: (chips: ContextChip[]) => describeContext(chips),
@@ -179,18 +203,8 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
       const s = settings();
       return saveNote(win, context, note, async (choice, markdown) => {
         const b = choice.backend;
-        const auth = s.auth[b] ?? "subscription";
-        if (auth === "subscription" && choice.keyLogin) return null;
-        const env: Record<string, string> = {};
-        const name = keychain.API_KEY_ENV[b];
-        if (auth === "api-key" && name) {
-          const key = await keychain.getApiKey(b);
-          if (!key) return null;
-          env[name] = key;
-        }
-        const cwd = PathUtils.join(dataDir, "note-polish");
-        await IOUtils.makeDirectory(cwd, { createAncestors: true, ignoreExisting: true });
-        return polishNote({ runtime: base, spawner, cwd, auth, env }, choice, markdown);
+        const options = await lockedOptions(b, s.auth[b] ?? "subscription", choice.keyLogin, "note-polish");
+        return options ? polishNote(options, choice, markdown) : null;
       });
     },
     resumeCommand: (s) => resumeCommand(s.backend, s.cwd, s.agentSessionId),
@@ -213,7 +227,7 @@ export function createHost(opts: SettingsHostOptions & { id: string }): HostBund
       const b = backend ?? s.backend;
       // The skills that are on go into the agent's folder (Claude and Codex also find them there by themselves).
       await skills.sync(cwd, (await skills.host.list()).filter((k) => !s.skills?.[k.name]?.off).map((k) => k.name)).catch((e) => Zotero.logError(e));
-      const key = s.auth[b] === "api-key" ? await keychain.getApiKey(b) : null;
+      const key = s.auth[b] === "api-key" && !(b === "claude-code" && usesClaudeProfile(s)) ? await keychain.getApiKey(b) : null;
       const varName = keychain.API_KEY_ENV[b];
       return { cwd, brief: `${buildBrief()}\n\n${TOOL_SHEET}\n\n${DRAWING_GUIDE}\n\n${CALLOUT_GUIDE}\n\n${FORMAT_GUIDE}`, env: key && varName ? { [varName]: key } : {} };
     },

@@ -3,10 +3,19 @@ export const CHAT_STYLES = `
 .zmc .feedwrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .zmc .feed { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .zmc .feed:focus-visible { outline-offset: -2px; }
-.zmc .feed__inner { max-width: 46rem; margin: 0 auto; padding: var(--s4) var(--s4) var(--s5); display: flex; flex-direction: column; gap: var(--s5); min-height: 100%; }
+.zmc .feed__inner { margin: 0 auto; padding: var(--s4) var(--s4) var(--s5); display: flex; flex-direction: column; gap: var(--s5); min-height: 100%; }
 .zmc .feed__inner--empty { justify-content: center; }
 .zmc .jump { position: absolute; left: 50%; bottom: var(--s3); transform: translateX(-50%); z-index: 5; display: grid; place-items: center; width: var(--h-md); height: var(--h-md); padding: 0; border: 1px solid var(--rule); border-radius: 50%; background: var(--paper-raised); color: var(--ink); box-shadow: var(--shadow); animation: zmc-fade 120ms ease; transition: border-color var(--ease); }
 .zmc .jump:hover { border-color: var(--rule-strong); }
+.zmc .feed-zoom {
+  position: absolute; top: var(--s2); left: 50%; transform: translateX(-50%); z-index: 5;
+  display: inline-flex; align-items: center; gap: var(--s2); height: var(--h-md); padding: 0 var(--s3);
+  border: 1px solid var(--rule-strong); border-radius: var(--pill); background: var(--paper-raised); box-shadow: var(--shadow);
+  font-size: var(--fs-2); font-variant-numeric: tabular-nums; font-weight: 500;
+}
+.zmc .feed-zoom svg { width: 14px; height: 14px; color: var(--ink-muted); }
+.zmc .feed-zoom:hover { color: var(--link); border-color: currentColor; }
+.zmc .steer-note__text { font-size: calc(var(--fs-3) * var(--chat-zoom, 1)); }
 
 
 /* ---------- messages ---------- */
@@ -28,9 +37,9 @@ export const CHAT_STYLES = `
 .zmc .rewind__detail { display: grid; gap: var(--s2); color: var(--ink-muted); }
 .zmc .rewind__note { color: var(--ink); }
 .zmc .rewind__actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s4); }
-.zmc .ubub { max-width: min(88%, 34rem); padding: var(--s2) var(--s3); background: var(--paper-raised); border: 1px solid var(--rule); border-radius: var(--r3) var(--r3) var(--r0) var(--r3); }
+.zmc .ubub { max-width: min(88%, calc(34rem * var(--chat-width-scale, 1))); padding: var(--s2) var(--s3); background: var(--paper-raised); border: 1px solid var(--rule); border-radius: var(--r3) var(--r3) var(--r0) var(--r3); }
 .zmc[data-theme="dark"] .ubub { background: var(--paper-sunk); }
-.zmc .ubub__text { margin: 0; font-size: var(--fs-4); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.zmc .ubub__text { margin: 0; font-size: calc(var(--fs-4) * var(--chat-zoom, 1)); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .zmc .ubub__chips { display: flex; flex-wrap: wrap; gap: var(--s1); margin-bottom: var(--s2); }
 .zmc .chip--sm { gap: var(--s1); padding: 0 var(--s2); background: var(--paper); transition: color var(--ease), border-color var(--ease); }
 .zmc .chip--sm:hover { color: var(--ink); border-color: var(--rule-strong); }
@@ -39,6 +48,12 @@ export const CHAT_STYLES = `
 .zmc .foot__row { display: flex; align-items: center; gap: var(--s2); min-height: var(--h-sm); }
 .zmc .foot__fill { flex: 1; }
 .zmc .foot__acts { display: inline-flex; margin-right: calc(-1 * var(--s1)); }
+.zmc .foot__acts .foot__aside { color: var(--link); }
+.zmc .foot__aside svg { width: 16px; height: 16px; }
+@container zmc (max-width: 420px) {
+  .zmc .foot__acts .foot__aside { width: var(--h-sm); padding: 0; justify-content: center; }
+  .zmc .foot__aside span { display: none; }
+}
 .zmc .foot__usage { font-size: var(--fs-1); color: var(--ink-muted); font-variant-numeric: tabular-nums; opacity: 0; transition: opacity var(--ease); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .zmc :is(.msg:hover, .msg:focus-within) .foot__usage { opacity: 1; }
 @media (hover: none) { .zmc .foot__usage { opacity: 1; } }
@@ -117,14 +132,14 @@ export const CHAT_STYLES = `
 .zmc .perm__res { flex: none; font-size: var(--fs-2); color: var(--ink); }
 
 /* ---------- markdown ---------- */
-.zmc .md { font-size: var(--fs-4); line-height: 1.6; overflow-wrap: anywhere; min-width: 0; }
+.zmc .md { font-size: calc(var(--fs-4) * var(--chat-zoom, 1)); line-height: 1.6; overflow-wrap: anywhere; min-width: 0; }
 .zmc .md > * { margin: 0 0 var(--s3); } .zmc .md > :last-child { margin-bottom: 0; }
 .zmc .md strong { font-weight: 600; }
 .zmc .md a { color: var(--link); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--link) 35%, transparent); text-underline-offset: 3px; text-decoration-thickness: 1px; }
 .zmc .md a:hover { text-decoration-color: var(--link); }
-.zmc .md :is(h1, h2, h3, h4, h5, h6) { line-height: 1.35; margin: var(--s4) 0 var(--s2); font-size: var(--fs-4); }
+.zmc .md :is(h1, h2, h3, h4, h5, h6) { line-height: 1.35; margin: var(--s4) 0 var(--s2); font-size: calc(var(--fs-4) * var(--chat-zoom, 1)); }
 .zmc .md > :is(h1, h2, h3, h4):first-child { margin-top: 0; }
-.zmc .md h1 { font-size: var(--fs-5); } .zmc .md :is(h4, h5, h6) { font-size: var(--fs-3); color: var(--ink-muted); }
+.zmc .md h1 { font-size: calc(var(--fs-5) * var(--chat-zoom, 1)); } .zmc .md :is(h4, h5, h6) { font-size: calc(var(--fs-3) * var(--chat-zoom, 1)); color: var(--ink-muted); }
 .zmc .md :is(ul, ol) { padding-left: var(--s5); }
 .zmc .md li { margin: var(--s1) 0; } .zmc .md li > :is(ul, ol, p) { margin: var(--s1) 0; } .zmc .md li::marker { color: var(--ink-faint); }
 .zmc .md-task { margin-right: var(--s2); color: var(--ink-muted); } .zmc .md li:has(> .md-task) { list-style: none; margin-left: calc(-1 * var(--s4)); }
@@ -137,16 +152,16 @@ export const CHAT_STYLES = `
 .zmc :is(.md-raw, .md-tail) { white-space: pre-wrap; font: var(--fs-2)/1.5 var(--mono); color: var(--ink-muted); }
 .zmc .md--streaming > p:last-child::after, .zmc .md--streaming > :is(ul, ol):last-child > li:last-child::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 2px; margin-right: -4px; vertical-align: -0.15em; background: var(--agent); animation: zmc-caret 1.1s steps(1, end) infinite; }
 .zmc .md-table { overflow-x: auto; border: 1px solid var(--rule); border-radius: var(--r1); }
-.zmc .md-table table { border-collapse: collapse; width: 100%; min-width: max-content; font-size: var(--fs-3); }
+.zmc .md-table table { border-collapse: collapse; width: 100%; min-width: max-content; font-size: calc(var(--fs-3) * var(--chat-zoom, 1)); }
 .zmc .md-table :is(th, td) { padding: var(--s2) var(--s3); border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; max-width: 22rem; overflow-wrap: normal; }
-.zmc .md-table th { font-weight: 600; font-size: var(--fs-2); color: var(--ink-muted); background: var(--paper-sunk); white-space: nowrap; }
+.zmc .md-table th { font-weight: 600; font-size: calc(var(--fs-2) * var(--chat-zoom, 1)); color: var(--ink-muted); background: var(--paper-sunk); white-space: nowrap; }
 .zmc .md-table tr:last-child td { border-bottom: 0; }
 .zmc .md-table [align="center"] { text-align: center; } .zmc .md-table [align="right"] { text-align: right; }
 .zmc .code { border: 1px solid var(--rule); border-radius: var(--r1); background: var(--paper-raised); overflow: hidden; }
 .zmc[data-theme="dark"] .code { background: var(--paper-sunk); }
 .zmc .code__head { display: flex; align-items: center; justify-content: space-between; height: var(--h-sm); padding: 0 var(--s1) 0 var(--s3); border-bottom: 1px solid var(--rule); background: color-mix(in srgb, var(--ink) 3%, transparent); }
 .zmc .code__lang { font: var(--fs-1) var(--mono); color: var(--ink-muted); }
-.zmc .code pre { margin: 0; padding: var(--s2) var(--s3); overflow: auto; max-height: 360px; font: var(--fs-2)/1.5 var(--mono); white-space: pre; tab-size: 2; }
+.zmc .code pre { margin: 0; padding: var(--s2) var(--s3); overflow: auto; max-height: 360px; font: calc(var(--fs-2) * var(--chat-zoom, 1))/1.5 var(--mono); white-space: pre; tab-size: 2; }
 .zmc .math--raw { font: 0.9em var(--mono); color: var(--ink-muted); white-space: pre-wrap; animation: zmc-late 0s 0.3s backwards; } /* the TeX shows only if katex has not typeset it within 0.3 s */
 @keyframes zmc-late { from { opacity: 0; } }
 .zmc .math--display { display: block; margin: var(--s2) 0; padding: var(--s1) 0; overflow-x: auto; overflow-y: hidden; text-align: center; }

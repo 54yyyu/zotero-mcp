@@ -3,6 +3,7 @@
 import type { AgentRuntime, AgentSession, NoteRequest, Spawner } from "../types.ts";
 import { mdToTree, walk } from "../ui/markdown.ts";
 import { codexNote } from "../agent/codex-note.ts";
+import { agyText } from "../agent/agy-text.ts";
 import { pickLowEffort } from "../agent/index.ts";
 
 type Choice = NonNullable<NoteRequest["polish"]>;
@@ -35,7 +36,7 @@ export function readEdit(text: string, original: string): Edited | null {
   return { heading, markdown };
 }
 
-interface EditorOptions {
+export interface LockedOptions {
   runtime: Pick<AgentRuntime, "start">;
   spawner: Spawner;
   cwd: string;
@@ -44,29 +45,41 @@ interface EditorOptions {
   timeoutMs?: number;
 }
 
-export async function polishNote(o: EditorOptions, choice: Choice, markdown: string): Promise<Edited | null> {
-  const { backend, model, question } = choice;
+export async function polishNote(o: LockedOptions, choice: Choice, markdown: string): Promise<Edited | null> {
+  const data = JSON.stringify({ question: choice.question, answer: markdown });
+  const result = await lockedText(o, choice, BRIEF, data);
+  return result ? readEdit(result, markdown) : null;
+}
+
+/** Run a single tool-free turn without accessing the panel's live agent or transcript. */
+export async function lockedText(
+  o: LockedOptions, choice: Pick<Choice, "backend" | "model">, brief: string, data: string, signal?: AbortSignal,
+): Promise<string | null> {
+  if (signal?.aborted) return null;
+  const { backend, model } = choice;
   const { auth, env, cwd, timeoutMs = 60_000 } = o;
-  const data = JSON.stringify({ question, answer: markdown });
-  // These bridges have no locked mode. Do not start a general-purpose agent just to reformat text.
-  if (backend === "custom" || backend === "antigravity" || (backend === "pi" && o.spawner.windows)) return null;
+  // These bridges have no locked mode. Never fall back to the general-purpose agent.
+  if (backend === "custom" || (backend === "pi" && o.spawner.windows)) return null;
+  if (backend === "antigravity") {
+    return auth === "subscription" ? agyText(o.spawner, { cwd, env, model, timeoutMs, prompt: brief + "\n\n" + data, signal }) : null;
+  }
   if (backend === "codex") {
-    const result = await codexNote(o.spawner, { cwd, auth, env, model, timeoutMs, prompt: BRIEF + "\n\n" + data });
-    return result ? readEdit(result, markdown) : null;
+    return codexNote(o.spawner, { cwd, auth, env, model, timeoutMs, prompt: brief + "\n\n" + data, signal });
   }
   let session: AgentSession | undefined;
   let finished = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let off: (() => void) | undefined;
   const run = async () => {
-    const s = await o.runtime.start({ backend, cwd, auth, env, model, brief: BRIEF, ephemeral: true, locked: true });
-    if (finished) { await s.close(); return null; }
+    const s = await o.runtime.start({ backend, cwd, auth, env, model, brief, ephemeral: true, locked: true });
+    if (finished || signal?.aborted) { await s.close(); return null; }
     session = s;
     if (model && s.currentModel() !== model) return null;
     const effort = pickLowEffort(s.efforts());
     if (effort && effort !== s.currentEffort()) await s.setEffort(effort).catch(() => {});
-    if (finished) return null;
+    if (finished || signal?.aborted) return null;
     let text = "", complete = false, failed = false;
-    const off = s.on((ev) => {
+    off = s.on((ev) => {
       if (ev.t === "permission" && !ev.resolved) {
         failed = true;
         s.respondPermission(ev.id, ev.options.find((x) => x.kind.startsWith("reject"))?.id ?? null);
@@ -74,16 +87,24 @@ export async function polishNote(o: EditorOptions, choice: Choice, markdown: str
       else if (ev.t === "text") text += ev.delta;
       else if (ev.t === "turn_end") complete = ev.stop === "end_turn";
     });
-    try { await s.prompt({ text: data }); } finally { off(); }
-    return !failed && complete ? readEdit(text, markdown) : null;
+    await s.prompt({ text: data });
+    return !failed && complete ? text : null;
   };
+  let stop!: () => void;
+  const stopped = new Promise<null>((resolve) => {
+    stop = () => resolve(null);
+    signal?.addEventListener("abort", stop, { once: true });
+    timer = setTimeout(stop, timeoutMs);
+  });
   try {
-    return await Promise.race([run(), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); })]);
+    return await Promise.race([run(), stopped]);
   } catch {
     return null;
   } finally {
     finished = true;
     clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+    off?.();
     void session?.close().catch(() => {});
   }
 }

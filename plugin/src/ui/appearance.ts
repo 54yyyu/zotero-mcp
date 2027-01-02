@@ -5,8 +5,13 @@ import type { Appearance, SettingsHost } from "../types.ts";
 import type { Key } from "../i18n.ts";
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  glass: true, accent: "", background: "none", image: "", imageVisibility: 50, imageBlur: 0, textSize: "default", density: "comfortable",
+  glass: true, accent: "", background: "none", image: "", imageVisibility: 50, imageBlur: 0, textSize: "default", chatZoom: 100, density: "comfortable",
 };
+
+export function chatZoomPercent(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(200, Math.max(70, Math.round(value / 10) * 10)) : DEFAULT_APPEARANCE.chatZoom;
+}
 
 /** The swatches, each a light and a dark colour (`name` is its message key). The first, Mono (our ink), is the default and is saved as "". */
 export const ACCENTS: { id: string; name: Key; light: string; dark: string }[] = [
@@ -48,6 +53,7 @@ export function readAppearance(raw: unknown): Appearance {
     imageVisibility: num(s.imageVisibility, 0, 100, d.imageVisibility),
     imageBlur: num(s.imageBlur, 0, 20, d.imageBlur),
     textSize: oneOf(s.textSize, ["small", "default", "large"] as const, d.textSize),
+    chatZoom: chatZoomPercent(s.chatZoom),
     density: oneOf(s.density, ["compact", "comfortable"] as const, d.density),
   };
 }

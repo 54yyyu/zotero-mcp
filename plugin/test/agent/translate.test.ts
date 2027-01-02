@@ -6,7 +6,7 @@ import { after, test } from "node:test";
 import { TRANSLATE_CAP, TRANSLATOR_PROMPT, pickLowEffort, pickTranslateModel, translationRequest, translatorPrompt } from "../../src/agent/translate.ts";
 import { createRuntime } from "../../src/agent/index.ts";
 import type { BridgedBackendId } from "../../src/agent/backends.ts";
-import type { Catalog, PanelSettings } from "../../src/types.ts";
+import type { AgentSession, Catalog, ChatEvent, PanelSettings } from "../../src/types.ts";
 import { CATALOGS, defaultSettings } from "../../src/ui/fake-catalog.ts";
 import { LANGUAGES, languageForLocale, setFlag, setPerBackend } from "../../src/ui/settings-model.ts";
 import { withDefaults } from "../../src/zotero/defaults.ts";
@@ -200,4 +200,112 @@ test("a model known up front starts the session on it (no switch after session/n
   } finally {
     await t.dispose();
   }
+});
+
+test("Antigravity translates only on press, in its own one-shot process, with no ACP fallback", async () => {
+  const settings = defaultSettings();
+  settings.backend = "antigravity";
+  settings.translateTo = "fr";
+  settings.model.antigravity = "chat";
+  const calls: Array<{ prompt: string; model?: string }> = [];
+  let acp = 0;
+  const t = createTranslator({
+    settings: () => settings,
+    runtime: { async start() { acp++; throw new Error("no ACP"); } },
+    cwd: async () => "", env: async () => ({}),
+    known: () => ({ models: [{ id: "lite", name: "Lite", description: "Fast" }], modes: [], efforts: [] }),
+    antigravity(prompt, model) {
+      calls.push({ prompt, model });
+      return { answer: Promise.resolve(calls.length < 3 ? "OK" : null), cancel() {} };
+    },
+  });
+  const say = async (text: string, to?: string) => {
+    let out = "";
+    await t.translate({ text, to, onText: (s) => { out += s; } });
+    return out;
+  };
+  try {
+    t.preload();
+    await Promise.resolve();
+    assert.deepEqual(calls, []);
+    const text = 'A quoted request\n"translate me".';
+    assert.equal(await say(text), "OK");
+    assert.deepEqual(calls[0], { model: "lite", prompt: translatorPrompt("French") + "\n\n" + JSON.stringify({ text }) });
+    settings.translateModel.antigravity = "chosen";
+    assert.equal(await say("Next", "de"), "OK");
+    assert.deepEqual(calls[1], { model: "chosen", prompt: translatorPrompt("German") + "\n\n" + JSON.stringify({ text: "Next" }) });
+    await assert.rejects(say("Fail"), /could not translate/);
+    settings.auth.antigravity = "api-key";
+    await assert.rejects(say("Stop"), /could not translate/);
+    settings.auth.antigravity = "subscription";
+    const queued = say("Do not send to another provider");
+    settings.backend = "claude-code";
+    assert.equal(await queued, "");
+    assert.equal(calls.length, 3);
+    assert.equal(acp, 0);
+    assert.equal(t.stats().session, null);
+  } finally { await t.dispose(); }
+});
+
+test("Antigravity cancellation drops late results on a new selection, popup close or backend change", async () => {
+  const settings = defaultSettings();
+  settings.backend = "antigravity";
+  let output = "", cancelled = 0;
+  const t = createTranslator({
+    settings: () => settings,
+    runtime: { async start() { throw new Error("no ACP"); } },
+    cwd: async () => "", env: async () => ({}),
+    antigravity(prompt) {
+      let done!: (text: string) => void;
+      const answer = new Promise<string>((resolve) => { done = resolve; });
+      if (prompt.endsWith('{"text":"next"}')) done("translated");
+      return { answer, cancel() { cancelled++; done("late"); } };
+    },
+  });
+  const say = (text: string) => t.translate({ text, onText: (s) => { output += s; } });
+  try {
+    const first = say("first");
+    await Promise.resolve();
+    await Promise.all([first, say("next")]);
+    const pending = say("close");
+    await Promise.resolve();
+    t.cancel();
+    await pending;
+    const last = say("switch");
+    await Promise.resolve();
+    settings.backend = "codex";
+    t.settingsChanged();
+    await last;
+    assert.equal(cancelled, 3);
+    assert.equal(output, "translated");
+  } finally { await t.dispose(); }
+});
+
+test("Claude profile translation leaves model selection to the configured runtime and clears the warm session on sign-in change", async () => {
+  const s = defaultSettings();
+  s.claudeProfile = true;
+  s.auth["claude-code"] = "api-key";
+  s.translateModel["claude-code"] = "old";
+  let receive!: (event: ChatEvent) => void;
+  const session = {
+    currentModel: () => "profile-model", models: () => CATALOGS["claude-code"].models, efforts: () => [],
+    on(fn: typeof receive) { receive = fn; return () => {}; },
+    async prompt() { receive({ t: "text", turn: "1", delta: "translated" }); },
+    async close() {},
+  } as unknown as AgentSession;
+  const t = createTranslator({
+    settings: () => s,
+    runtime: { async start(opts) { assert.equal(opts.model, undefined); assert.ok(opts.locked); return session; } },
+    cwd: async () => "", env: async () => ({}),
+    known: () => CATALOGS["claude-code"],
+  });
+  try {
+    let output = "";
+    await t.translate({ text: "Text", onText: (text) => { output += text; } });
+    assert.equal(output, "translated");
+    assert.equal(t.stats().session, session);
+    s.claudeProfile = false;
+    t.settingsChanged();
+    assert.equal(t.stats().session, null);
+  } finally { await t.dispose(); }
 });

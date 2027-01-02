@@ -175,9 +175,56 @@ try {
   await p.locator(".chat-image__copy").filter({ hasText: "That did not work" }).waitFor();
   assert.equal((await copied()).length, 3);
   assert.equal(await p.locator(".tabs__label").count(), 2, "reopening the same conversation keeps a single tab");
+
+  await p.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+    configurable: true, value: { writeText: async text => { window.__zmc.sim.command = text; } },
+  }));
+  await history.click();
+  await titles(paperTitle, [comparison, singles[1]]);
+  const related = title => p.locator(".hist__paper .hrow").filter({ hasText: title });
+  const edit = p.locator(".hist__paper .hrow__edit");
+  await p.setViewportSize({ width: 300, height: 735 });
+  const fits = () => p.locator(".hist__related").evaluate(el => el.scrollWidth <= el.clientWidth + 1);
+  assert.ok(await fits(), "the compact row fits with all three actions");
+  await related(comparison).locator(".hrow__cmd").click();
+  await p.locator(".hist__paper .hrow__copied").waitFor();
+  assert.match(await p.evaluate(() => window.__zmc.sim.command), /agent-comparison/);
+  await related(comparison).locator(".hrow__ren").click();
+  await edit.waitFor();
+  assert.ok(await fits(), "save and cancel stay visible");
+  assert.equal(await p.locator(".hrow__edit").count(), 1);
+  await edit.fill("discard this change");
+  await edit.press("Escape");
+  await titles(paperTitle, [comparison, singles[1]]);
+  const renamed = "A, B and C — combined results";
+  await related(comparison).locator(".hrow__ren").click();
+  await edit.fill(renamed);
+  await edit.press("Enter");
+  await titles(paperTitle, [renamed, singles[1]]);
+  await titles(allTitle, [renamed, ...singles, other]);
+  await p.locator(".tabs__label").filter({ hasText: renamed }).waitFor();
+  await related(renamed).locator(".hrow__del").click();
+  assert.ok(await fits(), "delete confirmation fits a narrow panel");
+  assert.equal(await p.locator(".hrow--confirm").count(), 1, "only the selected section confirms deletion");
+  await focus("C");
+  await titles(paperTitle, [renamed, singles[2]]);
+  assert.equal(await p.locator(".hrow--confirm").count(), 0, "switching papers cancels confirmation");
+  await related(renamed).locator(".hrow__del").click();
+  await p.locator(".hist__paper .hrow--confirm button").last().click();
+  await titles(allTitle, [renamed, ...singles, other]);
+  await related(renamed).locator(".hrow__del").click();
+  await p.locator(".hist__paper .hrow--confirm .btn--danger").click();
+  await p.waitForFunction(() => !window.__zmc.host.store.has("comparison"));
+  await p.locator(".cin").waitFor();
+  await history.click();
+  await titles(allTitle, [...singles, other]);
+  for (const [i, letter] of [..."ABC"].entries()) {
+    await focus(letter);
+    await titles(paperTitle, [singles[i]]);
+  }
   assert.equal(await p.evaluate(() => window.__zmc.sim.prompts.length), 0);
   assert.deepEqual(p.errors, []);
-  console.log("PASS paper history, linked notes, non-modal image windows, full-size copy, keyboard and clipboard failure");
+  console.log("PASS paper history actions across papers and tabs, linked notes, non-modal image windows, full-size copy, keyboard and clipboard failure");
 } finally {
   await browser.close();
 }

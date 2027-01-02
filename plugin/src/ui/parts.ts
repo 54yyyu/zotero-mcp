@@ -23,6 +23,7 @@ export interface MsgActions {
   saveNote(note: NoteRequest): Promise<SavedNote>;
   /** Append an answer to the paper or chat notebook, with each diagram as an image. */
   saveAnswer(assistantId: string): Promise<SavedNote>;
+  askAside(assistantId: string, selection: string): void;
   /** Ask the last answer again, intuition first. */
   explain(): void;
 }

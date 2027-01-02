@@ -13,6 +13,7 @@ import type { AgentSession, BackendId, ChatEvent, ModeOption, ModelOption, Permi
 import type { AcpClient, InitializeResult } from "./acp.ts";
 import type { BackendSpec } from "./backends.ts";
 import { isPromptEchoTitle, withBrief } from "./brief.ts";
+import { atLeast } from "./bridges.ts";
 import { JsonRpcError, MethodNotFound, ResumeError } from "./jsonrpc.ts";
 import { t } from "../i18n.ts";
 
@@ -291,10 +292,12 @@ export class AcpAgentSession implements AgentSession {
   /** pi-acp's startup banner (from session/new `_meta.piAcp.startupInfo`): it may be echoed as a message chunk. */
   #banner: string | undefined;
   #defaultModel: string | undefined;
+  #profileModel?: string;
   #closed = false;
   #cancelled = false;
   #supportsSteer: boolean;
   #steering?: Promise<boolean>;
+  #agyPrompts: Promise<Obj | Error | undefined>[] = [];
   #earlyReply?: ChatEvent[];
   #continuation?: Promise<void>;
   #complete?: (failed?: boolean) => void;
@@ -309,9 +312,13 @@ export class AcpAgentSession implements AgentSession {
     this.backend = spec.id;
     this.sessionId = sessionId;
     this.supportsImages = init.agentCapabilities?.promptCapabilities?.image === true;
-    this.#supportsSteer = spec.id === "codex" && !opts.locked && init._meta?.steering?.supported === true;
-    if (this.#supportsSteer) void client.exited.then(() => this.#complete?.(true));
+    const version = init.agentInfo?.version ?? "";
+    this.#supportsSteer = !opts.locked && (spec.id === "antigravity"
+      ? /^v?\d+\.\d+\.\d+$/.test(version) && atLeast(version, "1.5.0")
+      : (spec.id === "codex" || spec.id === "claude-code") && init._meta?.steering?.supported === true);
+    if (spec.id === "codex" && this.#supportsSteer) void client.exited.then(() => this.#complete?.(true));
     this.#catalog = catalog;
+    if (opts.claudeProfile && spec.id === "claude-code") this.#profileModel = opts.model;
     this.#firstPromptBrief = spec.briefVia === "first-prompt" && !opts.resumeSessionId ? opts.brief : undefined;
     this.#codexSubscription = spec.id === "codex" && opts.auth === "subscription";
     client.onUpdate((update, sid) => {
@@ -329,9 +336,15 @@ export class AcpAgentSession implements AgentSession {
       const init = await client.initialize();
       // A probe (catalog) must not litter the user's own session list: Claude's SDK takes persistSession: false. A locked
       // session's brief is a string, which replaces Claude Code's own prompt instead of appending to it.
-      const meta = spec.briefVia !== "system-prompt" ? {}
-        : opts.locked ? { _meta: { systemPrompt: opts.brief, claudeCode: { options: { persistSession: false, tools: [], settingSources: [], strictMcpConfig: true } } } }
-        : { _meta: { systemPrompt: { append: opts.brief }, ...(opts.ephemeral ? { claudeCode: { options: { persistSession: false } } } : {}) } };
+      const options = {
+        ...(opts.claudeProfile ? { model: opts.model, settingSources: [] } : {}),
+        ...(opts.ephemeral || opts.locked ? { persistSession: false } : {}),
+        ...(opts.locked ? { tools: [], settingSources: [], strictMcpConfig: true } : {}),
+      };
+      const meta = spec.briefVia !== "system-prompt" ? {} : { _meta: {
+        systemPrompt: opts.locked ? opts.brief : { append: opts.brief },
+        ...(Object.keys(options).length ? { claudeCode: { options } } : {}),
+      } };
       let sessionId: string;
       let res: Obj;
       if (opts.resumeSessionId) {
@@ -394,10 +407,11 @@ export class AcpAgentSession implements AgentSession {
   }
 
   models(): ModelOption[] {
+    if (this.#profileModel) return [{ id: this.#profileModel, name: this.#profileModel }];
     return this.#catalog.models;
   }
   currentModel(): string | undefined {
-    return this.#catalog.currentModel;
+    return this.#profileModel ?? this.#catalog.currentModel;
   }
   defaultModel(): string | undefined {
     return this.#defaultModel;
@@ -410,10 +424,10 @@ export class AcpAgentSession implements AgentSession {
   }
 
   efforts(): ModeOption[] {
-    return this.#catalog.efforts;
+    return this.#profileModel ? [] : this.#catalog.efforts;
   }
   currentEffort(): string | undefined {
-    return this.#catalog.currentEffort;
+    return this.#profileModel ? undefined : this.#catalog.currentEffort;
   }
 
   // The bridge can report a stored API key even in subscription mode. Its
@@ -491,6 +505,10 @@ export class AcpAgentSession implements AgentSession {
   }
 
   async setModel(id: string): Promise<void> {
+    if (this.#profileModel) {
+      if (id !== this.#profileModel) throw new Error(t("settings.claudeProfileHint"));
+      return;
+    }
     const prevEffort = this.#catalog.currentEffort;
     const target = this.#wire(id, prevEffort);
     const order: ("config_option" | "set_model")[] = this.#modelVia() === "set_model" ? ["set_model", "config_option"] : ["config_option", "set_model"];
@@ -592,6 +610,13 @@ export class AcpAgentSession implements AgentSession {
 
   async steer(text: string): Promise<boolean> {
     if (!this.canSteer || !this.#turn || this.#steering || !text.trim()) return false;
+    // agy 1.5+ steers via another prompt on this session. Its response can
+    // arrive at turn end, so keep streaming and allow further instructions.
+    if (this.backend === "antigravity") {
+      this.#agyPrompts.push(this.#sendAgySteer(text));
+      this.#emit({ t: "steer", turn: this.#turn.id, text });
+      return true;
+    }
     const pending: ChatEvent[] = this.#earlyReply = [];
     this.#steering = this.#sendSteer(this.#turn.id, text);
     try { return await this.#steering; }
@@ -602,13 +627,39 @@ export class AcpAgentSession implements AgentSession {
     }
   }
 
+  async #sendAgySteer(text: string): Promise<Obj | Error | undefined> {
+    // The composer may already contain another draft. Keep the original
+    // instruction in the transcript and never repeat an uncertain delivery.
+    const warn = (rejected: boolean) => {
+      if (!this.#cancelled && !this.#closed) {
+        this.#emit({ t: "notice", level: "warn", message: t(rejected ? "chat.steerRejected" : "chat.steerUnknown"), hint: text });
+      }
+    };
+    try {
+      const reply = asObj(await this.#client.requestUnbounded("session/prompt", {
+        sessionId: this.sessionId, prompt: [{ type: "text", text }],
+      }));
+      if (typeof reply?.["stopReason"] === "string") return reply;
+      warn(false);
+      return undefined;
+    } catch (e) {
+      warn(e instanceof JsonRpcError);
+      return e instanceof Error && !(e instanceof JsonRpcError) ? e : undefined;
+    }
+  }
+
   async #sendSteer(turn: string, text: string): Promise<boolean> {
     const previous = this.#resumptions;
+    // Claude keeps the original prompt alive for an injected request. If it
+    // already finished, leave the draft with the user: no detached prompt.
+    const claude = this.backend === "claude-code";
     const reply = await this.#client.request<{ outcome: string }>("_session/steering", {
       sessionId: this.sessionId, prompt: [{ type: "text", text }],
+      ...(claude ? { _meta: { steering: { idleBehavior: "promptRequired" } } } : {}),
     });
     if (this.#turn?.id !== turn || this.#closed || reply?.outcome === "failed") return false;
-    if (reply?.outcome !== "injected" && reply?.outcome !== "startedNewTurn") throw new Error("Unknown steering result");
+    if (claude && reply?.outcome === "promptRequired") return false;
+    if (reply?.outcome !== "injected" && !(this.backend === "codex" && reply?.outcome === "startedNewTurn")) throw new Error("Unknown steering result");
     this.#emit({ t: "steer", turn, text });
     // codex-acp may have finished the original turn between the click and
     // delivery. It then starts the follow-up itself on this same session.
@@ -650,11 +701,17 @@ export class AcpAgentSession implements AgentSession {
     for (const img of input.images ?? []) blocks.push({ type: "image", data: img.data, mimeType: img.mime });
 
     let result: Obj | undefined;
+    let agyFailure: Error | undefined;
     try {
       try {
         result = asObj(await this.#client.requestUnbounded("session/prompt", { sessionId: this.sessionId, prompt: blocks }));
       } finally {
         // A rejected original prompt can still have a live follow-up.
+        while (this.#agyPrompts.length) {
+          const next = await this.#agyPrompts.shift()!;
+          if (next instanceof Error) agyFailure = next;
+          else if (next) result = { ...result, ...next };
+        }
         while (this.#steering || this.#continuation) {
           if (this.#steering) await this.#steering.catch(() => false);
           if (this.#continuation) {
@@ -665,10 +722,16 @@ export class AcpAgentSession implements AgentSession {
           }
         }
       }
+      if (agyFailure) throw agyFailure;
+      if (this.backend === "antigravity" && this.#cancelled) result = { ...result, stopReason: "cancelled" };
     } catch (e) {
       this.#cancelPending();
       const rpc = e instanceof JsonRpcError ? e : undefined;
       if (rpc) {
+        if (this.backend === "antigravity" && this.#cancelled) {
+          this.#endTurn(turn.id, "cancelled");
+          return;
+        }
         // The bridge is alive and said no (auth, bad request, internal error): a notice, the turn ends.
         this.#emit({ t: "notice", level: "error", message: rpc.rpc.message || rpc.message, ...hintFor(rpc, this.account) });
         this.#endTurn(turn.id, "error");
@@ -857,7 +920,7 @@ export class AcpAgentSession implements AgentSession {
       return;
     }
     if (kind === "session_info_update") {
-      if (this.#supportsSteer && this.#turn) {
+      if (this.backend === "codex" && this.#supportsSteer && this.#turn) {
         const status = asObj(asObj(asObj(update["_meta"])?.["codex"])?.["threadStatus"])?.["type"];
         // The original turn may still be starting or changing active flags.
         // Only an idle -> active transition identifies the next turn.

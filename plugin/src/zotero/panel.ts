@@ -2,11 +2,14 @@
 // plugin.js, which Zotero loads at startup, only owns the container, the button and the shortcuts.
 import type { BackendId, Catalog, PanelHost } from "../types.ts";
 import { createRuntime } from "../agent/index.ts";
+import { readClaudeProfile, usesClaudeProfile } from "./claude-profile.ts";
 import { withDefaults } from "./defaults.ts";
 import { createHost, type HostBundle } from "./host.ts";
 import * as keychain from "./keychain.ts";
 import { PREFIX, prefs } from "./settings.ts";
 import { createTranslator, type Translator } from "./translate.ts";
+import { agyText } from "../agent/agy-text.ts";
+import { prepareAgyText } from "./agy-text.ts";
 import { createPopupTranslate } from "./translate-view.ts";
 import { createSettingsHost, type SettingsHostOptions } from "./settings-host.ts";
 import { createGeckoSpawner } from "./spawn-gecko.ts";
@@ -62,7 +65,8 @@ export function createPanel(opts: SettingsHostOptions & { id: string; shadow: Sh
  */
 export function createSettingsPane(opts: SettingsHostOptions & { root: HTMLElement; known(b: BackendId): Catalog | undefined }): { dispose(): void } {
   const sh = createSettingsHost(opts);
-  const own = createRuntime({ spawner: createGeckoSpawner(), bridgeDir: PathUtils.join(opts.dataDir, "bridges"), customAgent: () => sh.host.getSettings().customAgent });
+  const own = createRuntime({ spawner: createGeckoSpawner(), bridgeDir: PathUtils.join(opts.dataDir, "bridges"), customAgent: () => sh.host.getSettings().customAgent,
+    claudeProfile: () => readClaudeProfile(sh.host.getSettings()) });
   const runtime = { detect: () => own.detect(), catalog: (b: BackendId) => { const k = opts.known(b); return k ? Promise.resolve(k) : own.catalog(b); } };
   const ui = mountSettings(opts.root.shadowRoot ?? opts.root.attachShadow({ mode: "open" }), { ...sh.host, runtime }, (b) => !!opts.known(b));
   return { dispose() { ui.dispose(); sh.dispose(); } };
@@ -76,17 +80,27 @@ export function createSettingsPane(opts: SettingsHostOptions & { root: HTMLEleme
 export function createTranslate(opts: { dataDir: string; known(b: BackendId): Catalog | undefined }): { toggle(event: any, box: Element, button: HTMLElement): void; revive(event: any, box: Element, button: HTMLElement): void; translator: Translator; dispose(): void } {
   const settings = () => {
     const s = withDefaults(prefs.json("settings", {}), Zotero.locale);
-    return s.backend === "custom" || s.backend === "antigravity" ? { ...s, translate: false } : s;
+    return s.backend === "custom" ? { ...s, translate: false } : s;
   };
   const dir = PathUtils.join(opts.dataDir, "translate");
   const translator = createTranslator({
     known: opts.known,
-    runtime: createRuntime({ spawner: createGeckoSpawner(), bridgeDir: PathUtils.join(opts.dataDir, "bridges") }),
+    antigravity(prompt, model) {
+      const win = Zotero.getMainWindow();
+      const controller = new win.AbortController();
+      const cwd = PathUtils.join(dir, "antigravity");
+      const answer = prepareAgyText(cwd).then(() => agyText(createGeckoSpawner(), {
+        cwd, prompt, model, env: {}, timeoutMs: 60_000, signal: controller.signal,
+      }));
+      return { answer, cancel: () => controller.abort() };
+    },
+    runtime: createRuntime({ spawner: createGeckoSpawner(), bridgeDir: PathUtils.join(opts.dataDir, "bridges"),
+      claudeProfile: () => readClaudeProfile(settings()) }),
     settings,
     async cwd() { await IOUtils.makeDirectory(dir, { createAncestors: true, ignoreExisting: true }); return dir; },
     async env(s) {
       const name = keychain.API_KEY_ENV[s.backend];
-      const key = s.auth[s.backend] === "api-key" && name ? await keychain.getApiKey(s.backend) : null;
+      const key = s.auth[s.backend] === "api-key" && name && !(s.backend === "claude-code" && usesClaudeProfile(s)) ? await keychain.getApiKey(s.backend) : null;
       return key ? { [name!]: key } : {};
     },
   });

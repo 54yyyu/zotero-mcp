@@ -128,22 +128,35 @@ export function historyView(host: PanelHost, o: {
   let loading = true;
   const q = h("input.input", { type: "search", placeholder: t("history.search"), "aria-label": t("history.search") }) as HTMLInputElement;
   let all: SavedSession[] | null = null;
-  let confirming: string | null = null;
-  let renaming: string | null = null;
+  // The same session can appear in both sections. Only the selected row enters edit/confirm mode.
+  type Row = { id: string; section: HTMLElement };
+  let action: (Row & { kind: "rename" | "delete" }) | null = null;
   let renameDraft = "";
-  let copied: string | null = null;
-
-  const copyCmd = async (s: SavedSession, cmd: string) => {
-    if (!(await copyText(cmd))) return;
-    copied = s.id;
+  let copied: Row | null = null;
+  const rowError = h("div.vwerr", { hidden: true, role: "alert" });
+  const showError = (message: string) => {
+    rowError.textContent = message;
+    rowError.hidden = false;
     paint();
-    env.win.setTimeout(() => { if (copied === s.id) { copied = null; paint(); } }, 1800);
+    env.win.setTimeout(() => { rowError.hidden = true; }, 3500);
+  };
+
+  const copyCmd = async (s: SavedSession, section: HTMLElement, cmd: string) => {
+    if (!(await copyText(cmd)) || action) return;
+    const feedback = copied = { id: s.id, section };
+    paint();
+    env.win.setTimeout(() => {
+      if (copied !== feedback) return;
+      copied = null;
+      if (!action) paint();
+    }, 1800);
   };
 
   /** A rename typed in the row's edit: saved (and locked) through the host, both the row and the saved chat follow. */
   const doRename = async (s: SavedSession) => {
+    if (action?.kind !== "rename" || action.id !== s.id) return;
     const v = cleanTitle(renameDraft);
-    renaming = null;
+    action = null;
     if (!v || v === s.title) { paint(); return; }
     let done: SavedSession | null = null;
     try {
@@ -153,8 +166,7 @@ export function historyView(host: PanelHost, o: {
       done = { ...s, title: v, titleLocked: true };
     }
     catch (e) {
-      setKids(list, h("div.vwerr", { role: "alert" }, t("history.renameFailed", { error: errMessage(e) })));
-      env.win.setTimeout(paint, 2500);
+      showError(t("history.renameFailed", { error: errMessage(e) }));
       return;
     }
     all = (all ?? []).map((x) => (x.id === done!.id ? done! : x));
@@ -167,18 +179,55 @@ export function historyView(host: PanelHost, o: {
     const needle = q.value.trim().toLowerCase();
     return (all ?? []).filter(s => !needle || s.title.toLowerCase().includes(needle)).sort((a, b) => b.updatedAt - a.updatedAt);
   };
+  const sessionRow = (s: SavedSession, section: HTMLElement): HTMLElement => {
+    const editing = action?.id === s.id && action.section === section ? action.kind : null;
+    const title = s.title || t("history.untitled");
+    const isCur = o.current() === s.id;
+    const activity = o.live(s.id)?.activity;
+    const status = activity ? t(activity === "waiting" ? "history.waiting" : "history.running") : "";
+    if (editing === "delete") {
+      return h("div.hrow.hrow--confirm", { role: "group", "aria-label": t("history.deleteAsk", { title: s.title }) },
+        h("span.hrow__q", null, t("history.deleteThis")),
+        h("button.btn.btn--sm.btn--danger", { type: "button", onclick: () => void del(s) }, t("common.delete")),
+        h("button.btn.btn--sm", { type: "button", onclick: () => { action = null; paint(); } }, t("common.cancel")));
+    }
+    if (editing === "rename") {
+      const input = h("input.input.hrow__edit", { type: "text", value: renameDraft, maxlength: "120", "aria-label": t("history.renameFor", { title: s.title || t("history.chat") }), oninput: () => { renameDraft = (input as HTMLInputElement).value; } }) as HTMLInputElement;
+      input.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; } // an IME's Enter or Esc, not ours
+        if (e.key === "Enter") { e.preventDefault(); void doRename(s); }
+        else if (e.key === "Escape") { e.preventDefault(); action = null; paint(); }
+        e.stopPropagation();
+      });
+      return h(`div.hrow.hrow--editing${isCur ? ".hrow--on" : ""}`, { role: "group", "aria-label": t("history.renameFor", { title: s.title || t("history.chat") }) },
+        input,
+        h("button.btn.btn--sm.btn--solid", { type: "button", onclick: () => void doRename(s) }, t("common.save")),
+        h("button.btn.btn--sm", { type: "button", onclick: () => { action = null; paint(); } }, t("common.cancel")));
+    }
+    const cmd = !activity && host.resumeCommand(s);
+    const done = copied?.id === s.id && copied.section === section;
+    return h(`div.hrow${isCur ? ".hrow--on" : ""}`, null,
+      section === paperList ? h("button.paper-chat", { type: "button", title, onclick: () => o.resume(s), ...(isCur ? { "aria-current": "true" } : {}) },
+        h("span.paper-chat__title", null, title),
+        h("span.paper-chat__time", null, status || relTime(s.updatedAt))) :
+      h("button.hrow__main", { type: "button", onclick: () => o.resume(s), ...(isCur ? { "aria-current": "true" } : {}) },
+        h("span.hrow__t", { title: s.title }, title),
+        h("span.hrow__m", null, `${BACKEND_LABEL[s.backend] ?? s.backend} · ${status || relTime(s.updatedAt)}`),
+        s.cwd ? h("span.hrow__f", { title: s.cwd }, icon("folder"), h("span", null, shortPath(s.cwd, 30))) : null),
+      cmd ? h(`button.${done ? "lnk.hrow__copied" : "iconbtn.iconbtn--sm.hrow__cmd"}`, { type: "button", title: t("history.copyCmd"), "aria-label": done ? t("common.copied") : t("history.copyCmdFor", { title: s.title || t("history.chat") }), onclick: () => void copyCmd(s, section, cmd) }, icon(done ? "check" : "terminal"), done && section === list ? t("common.copied") : null) : null,
+      h("button.iconbtn.iconbtn--sm.hrow__ren", { type: "button", "aria-label": t("history.renameFor", { title: s.title || t("history.chat") }), title: t("history.rename"), onclick: () => {
+        action = { kind: "rename", section, id: s.id };
+        renameDraft = s.title;
+        paint();
+        env.win.setTimeout(() => section.querySelector<HTMLInputElement>(".hrow__edit")?.select(), 0);
+      } }, icon("pencil")),
+      h("button.iconbtn.iconbtn--sm.hrow__del", { type: "button", disabled: !!activity, "aria-label": t("history.deleteFor", { title: s.title || t("history.chat") }), title: status || t("common.delete"), onclick: () => { action = { kind: "delete", section, id: s.id }; paint(); } }, icon("trash")));
+  };
   const paintPaper = (rows = filtered()) => {
     paper.hidden = !reader.length;
     if (paper.hidden) { setKids(paperList); return; }
     const matches = rows.filter(s => reader.some(key => bySession.get(s.id)?.has(key)));
-    setKids(paperList, matches.length ? matches.map(s => {
-      const activity = o.live(s.id)?.activity;
-      const title = s.title || t("history.untitled");
-      return h("button.paper-chat", { type: "button", title, onclick: () => o.resume(s),
-        ...(o.current() === s.id ? { "aria-current": "true" } : {}) },
-        h("span.paper-chat__title", null, title),
-        h("span.paper-chat__time", null, activity ? t(activity === "waiting" ? "history.waiting" : "history.running") : relTime(s.updatedAt)));
-    }) : h("div.hist__empty", null, loading ? t("common.loading") : q.value.trim() ? t("history.noMatch") : t("history.noArticle")));
+    setKids(paperList, matches.length ? matches.map(s => sessionRow(s, paperList)) : h("div.hist__empty", null, loading ? t("common.loading") : q.value.trim() ? t("history.noMatch") : t("history.noArticle")));
   };
   const paperChanged = () => {
     const ref = host.currentReader ? host.currentReader() : host.currentContext().find(c => c.kind === "reader")?.ref;
@@ -188,6 +237,7 @@ export function historyView(host: PanelHost, o: {
     noteButton.hidden = !note;
     if (reader.join() === next.join()) return note;
     noteError.hidden = true;
+    if (action?.section === paperList) action = null;
     reader = next;
     paintPaper();
   };
@@ -218,48 +268,17 @@ export function historyView(host: PanelHost, o: {
     for (const s of rows) {
       const g = dayGroup(s.updatedAt);
       if (g !== group) { group = g; out.push(h("div.hist__group", null, g)); }
-      const isCur = o.current() === s.id;
-      const activity = o.live(s.id)?.activity;
-      const status = activity ? t(activity === "waiting" ? "history.waiting" : "history.running") : "";
-      if (confirming === s.id) {
-        out.push(h("div.hrow.hrow--confirm", { role: "group", "aria-label": t("history.deleteAsk", { title: s.title }) },
-          h("span.hrow__q", null, t("history.deleteThis")),
-          h("button.btn.btn--sm.btn--danger", { type: "button", onclick: () => void del(s) }, t("common.delete")),
-          h("button.btn.btn--sm", { type: "button", onclick: () => { confirming = null; paint(); } }, t("common.cancel"))));
-        continue;
-      }
-      if (renaming === s.id) {
-        const input = h("input.input.hrow__edit", { type: "text", value: renameDraft, maxlength: "120", "aria-label": t("history.renameFor", { title: s.title || t("history.chat") }), oninput: () => { renameDraft = (input as HTMLInputElement).value; } }) as HTMLInputElement;
-        input.addEventListener("keydown", (e) => {
-          if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; } // an IME's Enter or Esc, not ours
-          if (e.key === "Enter") { e.preventDefault(); void doRename(s); }
-          else if (e.key === "Escape") { e.preventDefault(); renaming = null; paint(); }
-          e.stopPropagation();
-        });
-        out.push(h(`div.hrow.hrow--editing${isCur ? ".hrow--on" : ""}`, { role: "group", "aria-label": t("history.renameFor", { title: s.title || t("history.chat") }) },
-          input,
-          h("button.btn.btn--sm.btn--solid", { type: "button", onclick: () => void doRename(s) }, t("common.save")),
-          h("button.btn.btn--sm", { type: "button", onclick: () => { renaming = null; paint(); } }, t("common.cancel"))));
-        continue;
-      }
-      const cmd = !activity && host.resumeCommand(s);
-      const done = copied === s.id;
-      out.push(h(`div.hrow${isCur ? ".hrow--on" : ""}`, null,
-        h("button.hrow__main", { type: "button", onclick: () => o.resume(s), ...(isCur ? { "aria-current": "true" } : {}) },
-          h("span.hrow__t", { title: s.title }, s.title || t("history.untitled")),
-          h("span.hrow__m", null, `${BACKEND_LABEL[s.backend] ?? s.backend} · ${status || relTime(s.updatedAt)}`),
-          s.cwd ? h("span.hrow__f", { title: s.cwd }, icon("folder"), h("span", null, shortPath(s.cwd, 30))) : null),
-        cmd ? h(`button.${done ? "lnk.hrow__copied" : "iconbtn.iconbtn.iconbtn--sm.hrow__cmd"}`, { type: "button", title: t("history.copyCmd"), "aria-label": done ? t("common.copied") : t("history.copyCmdFor", { title: s.title || t("history.chat") }), onclick: () => void copyCmd(s, cmd) }, icon(done ? "check" : "terminal"), done ? t("common.copied") : null) : null,
-        h("button.iconbtn.iconbtn--sm.hrow__ren", { type: "button", "aria-label": t("history.renameFor", { title: s.title || t("history.chat") }), title: t("history.rename"), onclick: () => { renaming = s.id; renameDraft = s.title; paint(); env.win.setTimeout(() => (list.querySelector(".hrow__edit") as HTMLInputElement | null)?.select(), 0); } }, icon("pencil")),
-        h("button.iconbtn.iconbtn--sm.hrow__del", { type: "button", disabled: !!activity, "aria-label": t("history.deleteFor", { title: s.title || t("history.chat") }), title: status || t("common.delete"), onclick: () => { confirming = s.id; paint(); } }, icon("trash"))));
+      out.push(sessionRow(s, list));
     }
     setKids(list, out);
   };
   const del = async (s: SavedSession) => {
-    if (o.live(s.id)?.busy) { confirming = null; paint(); return; }
-    try { await host.deleteSession(s.id); } catch (e) { confirming = null; all = (all ?? []); setKids(list, h("div.vwerr", { role: "alert" }, t("history.deleteFailed", { error: errMessage(e) }))); env.win.setTimeout(paint, 2500); return; }
+    if (action?.kind !== "delete" || action.id !== s.id) return;
+    action = null;
+    if (o.live(s.id)?.busy) { paint(); return; }
+    try { await host.deleteSession(s.id); }
+    catch (e) { showError(t("history.deleteFailed", { error: errMessage(e) })); return; }
     all = (all ?? []).filter((x) => x.id !== s.id);
-    confirming = null;
     o.deleted(s.id);
     paint();
   };
@@ -276,10 +295,10 @@ export function historyView(host: PanelHost, o: {
       if (info.title !== s.title && all?.includes(s)) {
         all = all.map(entry => entry === s ? { ...s, title: info.title } : entry);
       }
-      if (++changed % 20 === 0 && !renaming && !confirming) paint();
+      if (++changed % 20 === 0 && !action) paint();
     }
     loading = false;
-    if (!renaming && !confirming) paint();
+    if (!action) paint();
   };
   const refresh = () => {
     const ticket = ++generation;
@@ -289,7 +308,7 @@ export function historyView(host: PanelHost, o: {
     host.sessions().then((s) => {
       if (ticket !== generation) return;
       all = s;
-      confirming = null;
+      action = null;
       paint();
       void previews(s, ticket);
     }, (e) => {
@@ -300,13 +319,13 @@ export function historyView(host: PanelHost, o: {
         h("button.btn.btn--sm", { type: "button", onclick: refresh }, t("common.tryAgain"))));
     });
   };
-  q.addEventListener("input", paint);
-  const el = frame(t("history.title"), o.back, h("div.hist__search", null, q), paper,
+  q.addEventListener("input", () => { action = null; paint(); });
+  const el = frame(t("history.title"), o.back, h("div.hist__search", null, q, rowError), paper,
     h("section.hist__all", null, h("h3.hist__heading", null, t("history.all")), list));
   const activityChanged = (s: SavedSession) => {
     if (!all) return;
     all = all.map((entry) => entry.id === s.id ? s : entry);
-    if (!renaming && !confirming) paint();
+    if (!action) paint();
     if (!o.live(s.id)?.busy) void previews([s], generation);
   };
   return { el, refresh, activityChanged, paperChanged };

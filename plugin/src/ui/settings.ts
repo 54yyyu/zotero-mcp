@@ -116,8 +116,12 @@ export function settingsView(host: SettingsHost, o: SettingsDeps): { el: HTMLEle
         const rest = list.filter((x) => x !== def || s[key][b] === x.id);
         return selectField(label, [{ id: "", label: def ? t("settings.defaultNamed", { name: def.name }) : t("common.default") }, ...rest.map((x) => ({ id: x.id, label: x.name }))], s[key][b] ?? "", (id) => void save(setPerBackend(s, key, b, id)));
       };
-      if (c.models.length) parts.push(pick("model", t("settings.model"), c.models));
-      if (c.efforts.length) parts.push(pick("effort", t("settings.effort"), c.efforts));
+      if (b === "claude-code" && s.claudeProfile && s.auth[b] === "api-key") {
+        if (cur?.profileModel) parts.push(hint(cur.profileModel));
+      } else {
+        if (c.models.length) parts.push(pick("model", t("settings.model"), c.models));
+        if (c.efforts.length) parts.push(pick("effort", t("settings.effort"), c.efforts));
+      }
       if (c.modes.length) {
         parts.push(h("div.field", null, h("span.field__l", null, b === "custom" ? t("settings.agentMode") : t("settings.permissions")),
           radios(b === "custom" ? t("settings.agentMode") : t("settings.permissionMode"), c.modes.map((m) => ({ id: m.id, label: m.name, help: b === "custom" ? m.description ?? "" : modeHelp(m) })), effective(s, c, "mode", b), (id) => void save(setPerBackend(s, "mode", b, id)))));
@@ -135,7 +139,7 @@ export function settingsView(host: SettingsHost, o: SettingsDeps): { el: HTMLEle
     const b = s.backend;
     if (b === "antigravity") return sub(t("settings.subscription"), hint(t("agent.agt.account")), hint(t("agent.agt.login")));
     if (ownProviders(b)) return sub(t("settings.signIn"), hint(t(b === "pi" ? "settings.signIn.pi" : "settings.signIn.opencode")));
-    const mode = s.auth[b] ?? "subscription";
+    const mode = b === "claude-code" && s.claudeProfile && s.auth[b] === "api-key" ? "profile" : s.auth[b] ?? "subscription";
     const st = o.statuses()?.find((x) => x.id === b);
     const input = h("input.input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: keys[b] ? t("settings.key.replace") : t("settings.key.paste"), "aria-label": t("settings.key.label", { agent: BACKEND_LABEL[b] }), value: keyDraft, oninput: () => { keyDraft = input.value; } }) as HTMLInputElement;
     const saveKey = async () => {
@@ -147,8 +151,13 @@ export function settingsView(host: SettingsHost, o: SettingsDeps): { el: HTMLEle
     };
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); void saveKey(); } });
     return sub(t("settings.signIn"),
-      seg(t("settings.signInWith"), [{ id: "subscription", label: t("settings.subscription") }, { id: "api-key", label: t("settings.apiKey") }], mode, (id) => void save(setAuth(s, b, id as "subscription" | "api-key"))),
-      mode === "subscription"
+      seg(t("settings.signInWith"), [{ id: "subscription", label: t("settings.subscription") }, { id: "api-key", label: t("settings.apiKey") },
+        ...(b === "claude-code" ? [{ id: "profile", label: t("settings.claudeProfile") }] : [])], mode, (id) => {
+        if (b === "claude-code") cats.delete(b);
+        void save({ ...setAuth(s, b, id === "subscription" ? "subscription" : "api-key"),
+          ...(b === "claude-code" ? { claudeProfile: id === "profile" } : {}) }).then(() => o.refreshStatuses());
+      }),
+      mode === "profile" ? hint(t("settings.claudeProfileHint")) : mode === "subscription"
         ? [hint(st?.account ? t("settings.signedInAs", { account: st.account }) : st?.available === false ? t("settings.notSignedIn", { reason: st.reason ?? t("settings.unknown") }) : t("settings.usesAccount")),
           hint(t("settings.subscriptionHint"))]
         : h("div.keyrow", null,
@@ -163,7 +172,6 @@ export function settingsView(host: SettingsHost, o: SettingsDeps): { el: HTMLEle
   function translate(s: PanelSettings): HTMLElement {
     const b = s.backend;
     if (b === "custom") return section(t("settings.translate"), t("agent.custom.noTranslate"));
-    if (b === "antigravity") return section(t("settings.translate"), t("agent.agt.translate"));
     const cat = cats.get(b);
     const models = cat?.state === "ok" ? cat.catalog.models : [];
     const chosen = s.translateModel[b] ?? "";
@@ -172,7 +180,8 @@ export function settingsView(host: SettingsHost, o: SettingsDeps): { el: HTMLEle
       flag("translate", t("settings.translate.show"), t("settings.translate.showHint")),
       h("div.fields", null,
         selectField(t("settings.translate.into"), LANGUAGES.map((l) => ({ id: l.id, label: l.label })), s.translateTo, (id) => void save({ translateTo: id })),
-        selectField(t("settings.model"), [{ id: "", label: t("settings.translate.fastest") }, ...list.map((m) => ({ id: m.id, label: m.name }))], chosen, (id) => void save(setPerBackend(s, "translateModel", b, id)))),
+        b === "claude-code" && s.claudeProfile && s.auth[b] === "api-key" ? null
+          : selectField(t("settings.model"), [{ id: "", label: t("settings.translate.fastest") }, ...list.map((m) => ({ id: m.id, label: m.name }))], chosen, (id) => void save(setPerBackend(s, "translateModel", b, id)))),
       hint(t("settings.translate.runsOn", { agent: BACKEND_LABEL[b] })));
   }
 

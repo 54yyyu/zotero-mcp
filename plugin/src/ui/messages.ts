@@ -16,6 +16,7 @@ import { Pacer, thinkOf } from "./think.ts";
 import { START, intentUp, isUpKey, pinned, readingPosition, readingTop, scrolled } from "./follow.ts";
 import type { FeedPosition, Follow } from "./follow.ts";
 import { TurnNav, turnAt } from "./turn-nav.ts";
+import { chatZoomPercent, DEFAULT_APPEARANCE } from "./appearance.ts";
 import type { Think } from "./think.ts";
 import { t } from "../i18n.ts";
 import type { Key } from "../i18n.ts";
@@ -99,6 +100,18 @@ class AssistantView {
   /** The Feed's working line goes under this answer, above its foot. */
   host(line: HTMLElement): void { if (line.parentNode !== this.el) this.el.insertBefore(line, this.foot); }
 
+  private selectedText(): string {
+    const root = this.parts.getRootNode() as ShadowRoot & { getSelection?(): Selection | null };
+    const s = root.getSelection?.() ?? this.parts.ownerDocument.getSelection();
+    if (!s || s.isCollapsed || !s.rangeCount) return "";
+    // Never take text from another answer, tools, or Zotero's surrounding document.
+    const range = s.getRangeAt(0);
+    for (const md of this.parts.querySelectorAll(":scope > .md")) {
+      if (md.contains(range.commonAncestorContainer)) return (s.toString() || range.toString()).trim();
+    }
+    return "";
+  }
+
   private paintFoot(msg: AssistantMessage, f: PatchFlags): void {
     if (!msg.done) { this.foot.hidden = true; return; }
     this.foot.hidden = false;
@@ -107,6 +120,12 @@ class AssistantView {
       this.sources = collectSources(textsOf(msg));
     }
     const text = answerText(msg);
+    const aside = text ? h("button.lnk.foot__aside", {
+      type: "button", title: t("side.tip"), "aria-label": t("side.ask"),
+      // Keep the selection while the button is being clicked.
+      onmousedown: (e: MouseEvent) => { if (e.button === 0) e.preventDefault(); },
+      onclick: () => this.actions.askAside(msg.id, this.selectedText()),
+    }, icon("aside"), h("span", null, t("side.ask"))) : null;
     const copyBtn = h("button.iconbtn.iconbtn--sm", { type: "button", "aria-label": t("answer.copy"), title: t("common.copy"), disabled: text ? null : true }, icon("copy"));
     copyBtn.addEventListener("click", () => { this.actions.copy(text); flashCheck(copyBtn); });
     const noteBtn = h("button.iconbtn.iconbtn--sm", { type: "button", "aria-label": t("answer.saveNoteLabel"), title: t("answer.saveNote"), disabled: text && !this.saving ? null : true, onclick: () => void this.saveNote() }, icon("note"));
@@ -138,7 +157,7 @@ class AssistantView {
     this.foot.className = `foot${this.sourcesOpen ? " foot--open" : ""}`;
     setKids(this.foot,
       note ? h(`div.stopnote.stopnote--${msg.stop}`, null, icon(msg.stop === "cancelled" ? "stop" : "warn"), note) : null,
-      h("div.foot__row", null, srcBtn, h("span.foot__fill"), usage ? h("span.foot__usage", null, usage) : null, h("span.foot__acts", null, copyBtn, noteBtn, explainBtn, retryBtn)),
+      h("div.foot__row", null, srcBtn, h("span.foot__fill"), usage ? h("span.foot__usage", null, usage) : null, h("span.foot__acts", null, aside, copyBtn, noteBtn, explainBtn, retryBtn)),
       this.saving ? h("div.noteline.noteline--saving", { role: "status" }, t("note.organizing")) :
         this.note ? noteLine(this.note, (uri) => this.actions.open(uri)) : null,
       list);
@@ -193,6 +212,10 @@ export class Feed {
   private pace = new Pacer((t) => this.line.show(t), CLOCK);
   private pending: string | null = null;
   private jump: HTMLElement;
+  private zoom = DEFAULT_APPEARANCE.chatZoom;
+  private zoomBadge: HTMLElement;
+  private zoomTimer?: number;
+  private saveZoom: (percent: number) => void;
   private turns: TurnNav;
   private live: HTMLElement;
   private views = new Map<string, { msg: Message; el: HTMLElement; asst?: AssistantView }>();
@@ -209,8 +232,9 @@ export class Feed {
 
   private actions: MsgActions;
 
-  constructor(actions: MsgActions) {
+  constructor(actions: MsgActions, saveZoom: (percent: number) => void) {
     this.actions = actions;
+    this.saveZoom = saveZoom;
     this.inner = h("div.feed__inner");
     this.scroller = h("div.feed", { tabindex: "0", role: "log", "aria-label": t("feed.label"), "aria-live": "off" }, this.inner);
     this.jump = h("button.jump", { type: "button", hidden: true, "aria-label": t("feed.jump"), title: t("feed.jumpTip"), onclick: () => this.toBottom(true) }, icon("down"));
@@ -219,7 +243,26 @@ export class Feed {
       this.releasePosition();
       this.take({ ...pinned(this.scroller), on: bottom });
     });
-    this.el = h("div.feedwrap", null, this.scroller, this.turns.el, this.turns.preview, this.jump, this.live);
+    const reset = `${t("common.default")} (100%) · Ctrl+0`;
+    this.zoomBadge = h("button.feed-zoom", { type: "button", hidden: true, title: reset, "aria-label": reset, onclick: () => this.resetZoom() });
+    this.el = h("div.feedwrap", null, this.scroller, this.turns.el, this.turns.preview, this.jump, this.live, this.zoomBadge);
+    // Intercept before the reading-position and follow handlers see a scroll.
+    let fineAt = -Infinity, fineDirection = 0;
+    this.el.addEventListener("wheel", (e) => {
+      if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !e.deltaY || !this.views.size) return;
+      const path = e.composedPath();
+      if (!path.includes(this.scroller) && !path.includes(this.zoomBadge)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const direction = -Math.sign(e.deltaY);
+      // High-resolution trackpads can send dozens of tiny deltas per notch.
+      if (e.deltaMode === 0 && Math.abs(e.deltaY) < 40) {
+        if (direction === fineDirection && e.timeStamp - fineAt < 100) return;
+        fineAt = e.timeStamp;
+        fineDirection = direction;
+      }
+      this.changeZoom(this.zoom + 10 * direction);
+    }, { capture: true, passive: false });
     this.scroller.addEventListener("scroll", () => {
       const s = this.scroller;
       if (!s.clientHeight) return;
@@ -249,8 +292,15 @@ export class Feed {
     }, { passive: true });
     const RO = env.win.ResizeObserver;
     if (RO) {
+      let gutter = 0;
       const ro = new RO(() => {
         if (!this.scroller.clientHeight) return;
+        // The composer sits outside the transcript's native scrollbar.
+        const width = this.scroller.offsetWidth - this.scroller.clientWidth;
+        if (width !== gutter) {
+          gutter = width;
+          this.el.closest<HTMLElement>(".chat")?.style.setProperty("--chat-gutter", width + "px");
+        }
         if (this.restoring) this.alignPosition();
         else if (this.follow.on) this.toBottom(false);
         this.turns.schedule();
@@ -258,6 +308,28 @@ export class Feed {
       ro.observe(this.inner);
       ro.observe(this.scroller); // the feed itself shrinking (the composer grew)
     }
+  }
+
+  setZoom(percent: number): void {
+    if (percent === this.zoom) return;
+    const position = this.views.size && this.scroller.clientHeight ? this.capturePosition() : null;
+    this.zoom = percent;
+    this.el.closest<HTMLElement>(".chat")?.style.setProperty("--chat-zoom", String(percent / 100));
+    if (position) this.restorePosition(position);
+  }
+
+  resetZoom(): void { this.changeZoom(DEFAULT_APPEARANCE.chatZoom); }
+
+  private changeZoom(value: number): void {
+    const percent = chatZoomPercent(value);
+    if (percent !== this.zoom) {
+      this.setZoom(percent);
+      this.saveZoom(percent);
+    }
+    setKids(this.zoomBadge, h("span", null, `${percent}%`), icon("undo"));
+    this.zoomBadge.hidden = false;
+    env.win.clearTimeout(this.zoomTimer);
+    this.zoomTimer = env.win.setTimeout(() => { this.zoomBadge.hidden = true; }, 1800);
   }
 
   /** Content shown when the transcript is empty (the empty state); removed as soon as a message exists. */

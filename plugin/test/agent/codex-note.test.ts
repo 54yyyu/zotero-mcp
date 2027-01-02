@@ -93,3 +93,30 @@ test("a timeout stops the child, including a child whose spawn resolves late", a
   await promise;
   assert.deepEqual(late.stats, { input: "", eof: 0, killed: 1 });
 });
+
+test("closing a temporary window cancels Codex, including during spawn", async () => {
+  const early = mock([]);
+  assert.equal(await codexNote(early.spawner, { ...opts, signal: AbortSignal.abort() }), null);
+  assert.equal(early.calls.length, 0);
+
+  const started = mock([], null);
+  const run = new AbortController();
+  const pending = codexNote(started.spawner, { ...opts, signal: run.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(started.stats.eof, 1);
+  run.abort();
+  assert.equal(await pending, null);
+  assert.equal(started.stats.killed, 1);
+
+  const late = mock([]);
+  const cancel = new AbortController();
+  let release!: (proc: Proc) => void;
+  late.spawner.spawn = () => new Promise(resolve => { release = resolve; });
+  const waiting = codexNote(late.spawner, { ...opts, signal: cancel.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  cancel.abort();
+  assert.equal(await waiting, null);
+  release(late.proc);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(late.stats, { input: "", eof: 0, killed: 1 });
+});

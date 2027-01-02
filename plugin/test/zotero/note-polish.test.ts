@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentSession, ChatEvent, Spawner, StartOpts } from "../../src/types.ts";
 import { polishNote, readEdit } from "../../src/zotero/note-polish.ts";
+import { agyInit, agyResult, mockAgy } from "../agent/mock-agy.ts";
 
 const choice = { backend: "claude-code", model: "sonnet", question: "What changed?" } as const;
 const section = (body: string) => `## Results\n${body}\n<!--note-end-->`;
@@ -60,6 +61,36 @@ test("one locked turn uses the chosen model and only the clicked question and an
   assert.deepEqual(m.calls, { closed: 1, unsubscribed: 1 });
 });
 
+test("Antigravity polishes only the clicked Q&A with the selected subscription model", async () => {
+  const m = editor();
+  const agy = mockAgy([agyInit, agyResult(section("Result: $x^2$."))]);
+  const selected = { ...choice, backend: "antigravity", model: "gemini-3.5-flash" } as const;
+  const original = "Hi! Result: $x^2$.";
+  const options = { ...m.options, spawner: agy.spawner };
+  assert.deepEqual(await polishNote(options, selected, original), { heading: "Results", markdown: "Result: $x^2$." });
+  assert.deepEqual(agy.data(), { question: selected.question, answer: original });
+  assert.equal(agy.calls.length, 1);
+  const { cwd, args } = agy.calls[0]!;
+  assert.equal(cwd, options.cwd);
+  assert.equal(args[args.indexOf("--model") + 1], selected.model);
+  assert.deepEqual(m.starts, []);
+});
+
+test("Antigravity leaves the original available on quota errors, invalid edits or API-key auth", async () => {
+  const m = editor();
+  const selected = { ...choice, backend: "antigravity", model: "gemini-3.5-flash" } as const;
+  const original = "Result: $x^2$.";
+  for (const result of [agyResult(section(original), "ERROR"), agyResult(section("Result: $x^3$.")), agyResult("## Partial")]) {
+    const agy = mockAgy([agyInit, result]);
+    assert.equal(await polishNote({ ...m.options, spawner: agy.spawner }, selected, original), null);
+    assert.equal(agy.calls.length, 1);
+  }
+  const blocked = mockAgy([agyInit, agyResult(section(original))]);
+  assert.equal(await polishNote({ ...m.options, spawner: blocked.spawner, auth: "api-key" }, selected, original), null);
+  assert.deepEqual(blocked.calls, []);
+  assert.deepEqual(m.starts, []);
+});
+
 test("quota errors, incomplete turns, tools and permissions invalidate well-formed output", async () => {
   const events: ChatEvent[] = [
     { t: "notice", level: "error", message: "Quota exceeded" },
@@ -79,7 +110,7 @@ test("quota errors, incomplete turns, tools and permissions invalidate well-form
 test("an agent without a locked mode never sees the answer", async () => {
   const m = editor();
   m.options.spawner = { ...m.options.spawner, windows: true };
-  for (const backend of ["pi", "custom", "antigravity"] as const) {
+  for (const backend of ["pi", "custom"] as const) {
     assert.equal(await polishNote(m.options, { ...choice, backend }, "Original"), null);
   }
   assert.deepEqual(m.starts, []);
