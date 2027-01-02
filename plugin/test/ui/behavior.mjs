@@ -1883,7 +1883,7 @@ await test("display math: Copy TeX copies the source; a wide formula shrinks to 
   await send(p, "x");
   await done(p);
   await p.waitForFunction(() => !window.__zmc.shadow.querySelector(".math--raw"));
-  await p.waitForTimeout(150);
+  await p.waitForFunction(() => window.__zmc.shadow.querySelectorAll(".math--display")[1]?.style.fontSize === "72%");
   const g = await p.evaluate(() => [...window.__zmc.shadow.querySelectorAll(".math--display")].map((m) => ({ fs: m.style.fontSize, over: m.scrollWidth > m.clientWidth + 1, fade: m.dataset.fade ?? "", left: Math.round(m.firstElementChild.getBoundingClientRect().left - m.getBoundingClientRect().left) })));
   assert.deepEqual(g.map((x) => [x.over, x.fade, x.left]), [[false, "", 0], [true, "r", 0], [false, "", 0]], JSON.stringify(g));
   assert.equal(g[1].fs, "72%", "shrunk to the floor before scrolling");
@@ -1910,6 +1910,14 @@ await test("streaming: never a half-written formula, math fence or table header 
 $$\hat{\tau} = \frac{1}{n}\sum_{i=1}^{n}\left(\frac{T_i Y_i}{e(X_i)}\right)$$
 
 The gap is $\Delta = \ln(1.5)$ and the cost is $5 or $10 today.
+
+$$
+\begin{pmatrix}1&1\\1&0\end{pmatrix}
+=
+\begin{pmatrix}1&0\\0&0\end{pmatrix}
++
+\begin{pmatrix}0&1\\1&0\end{pmatrix}
+$$
 
 | Study | Ratio |
 |---|---:|
@@ -1942,7 +1950,9 @@ Done.`;
   await done(p);
   const r = await p.evaluate(() => ({ seen: [...window.__seen], kept: !!window.__first && window.__first === window.__zmc.shadow.querySelector(".msg--assistant .md p") }));
   assert.deepEqual(r, { seen: [], kept: true });
-  assert.equal(await p.locator(".msg--assistant .math--display").count(), 3, "$$, \\[ \\] and the math fence");
+  assert.equal(await p.locator(".msg--assistant .math--display").count(), 4, "two $$ blocks, \\[ \\] and the math fence");
+  assert.equal(await p.locator(".msg--assistant .md h1").count(), 0, "a matrix operator is not a Setext heading");
+  assert.equal(await p.locator(".msg--assistant .math--display mtable").count(), 3, "each matrix keeps its rows");
   assert.equal(await p.locator(".msg--assistant table").count(), 1);
   assert.match(await p.locator(".msg--assistant .md").innerText(), /cost is \$5 or \$10 today/, "money stays text");
 });

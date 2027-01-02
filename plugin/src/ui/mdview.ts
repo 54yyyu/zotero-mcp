@@ -295,7 +295,7 @@ export class MdView {
       else from = last.start;
     } else this.refDefs = REF_DEF.test(text);
 
-    const tokens = lexBlocks(text.slice(from));
+    const tokens = lexBlocks(text.slice(from), streaming);
     const fresh: { tok: Token; start: number; key: string }[] = [];
     let off = from;
     for (const t of tokens) {

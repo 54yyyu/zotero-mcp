@@ -38,6 +38,32 @@ test("settledBlock: the streaming block stops before an open formula, a math fen
   assert.equal(shown("H<sub>2</sub>O"), "H<sub>2</sub>O");
 });
 
+test("an unfinished display stays one live block across Markdown heading and list markers", () => {
+  const matrix = "\\begin{pmatrix}1&1\\\\1&0\\end{pmatrix}";
+  for (const [left, right] of [["$$", "$$"], ["\\[", "\\]"]] as const) {
+    const body = [matrix, "=", matrix, "+", matrix, "-", matrix].join("\n");
+    const display = [left, body, right].join("\n");
+    // MdView re-lexes only the final block on each append. No part of the
+    // display can become a finished heading or list before its delimiter.
+    for (let n = left.length; n < display.length; n++) {
+      const partial = display.slice(0, n);
+      const blocks = lexBlocks(partial, true);
+      assert.equal(blocks.length, 1, partial);
+      assert.equal(blocks[0]!.raw, partial);
+      assert.deepEqual(settledBlock(blocks[0]!), [], partial);
+    }
+    for (const separator of ["\n", "\n\n"]) {
+      const text = "Example" + separator + display + "\n\nEnd";
+      assert.deepEqual(lexBlocks(text).filter(t => t.type !== "space").map(t => t.type), ["paragraph", "mathBlock", "paragraph"]);
+      assert.deepEqual(mdToTree(text)[1], {tag: "math", attrs: {display: "1"}, kids: [body]});
+    }
+  }
+  assert.equal(lexBlocks("Actual heading\n===")[0]?.type, "heading");
+  assert.equal(lexBlocks("Heading with $$x$$\n---")[0]?.type, "heading");
+  assert.equal(lexBlocks("~~~\n$$\na\n=\nb\n$$\n~~~", true)[0]?.type, "code");
+  assert.equal(lexBlocks("$$\nunfinished\n\n# Next").at(-1)?.type, "heading");
+});
+
 test("openLinkAt finds the link that has not finished arriving, and nothing else", () => {
   const url = "zotero://open-pdf/library/items/ABCD1234?page=4&quote=addi";
   assert.equal(openLinkAt(`grow large [p.4](${url}`), 11);

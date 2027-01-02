@@ -207,9 +207,21 @@ const RE = {
 
 interface MathToken { type: "mathBlock" | "mathInline"; raw: string; tex: string; display: boolean }
 
-const marked = new Marked({
+const DISPLAY_OPENER = /^ {0,3}(?:\$\$|\\\[)/;
+const DISPLAY_START = new RegExp(DISPLAY_OPENER.source, "m");
+const MAX_PENDING_DISPLAY = 3 + 2 + 4000 + 1; // indent, opener, RE.block body, first half of the closer
+const makeLexer = (streaming: boolean) => new Marked({
   gfm: true,
   breaks: false,
+  tokenizer: {
+    lheading(src) {
+      // Marked tries Setext headings before letting a display interrupt the
+      // preceding paragraph. A line of "=" or "-" inside TeX is an operator.
+      const title = this.rules.block.lheading.exec(src)?.[1];
+      if (title && DISPLAY_START.test(title) && openMathAt(title) >= 0) return undefined;
+      return false;
+    },
+  },
   extensions: [
     {
       // <u>…</u>, <sub>…</sub>, <span style="color: red">…</span>: one element with its closing tag, markdown inside.
@@ -235,11 +247,16 @@ const marked = new Marked({
     {
       name: "mathBlock",
       level: "block",
-      start: (src: string) => src.match(/^ {0,3}(\$\$|\\\[)/m)?.index,
+      start: (src: string) => src.match(DISPLAY_START)?.index,
       tokenizer(src: string) {
         const m = RE.block.exec(src);
         const tex = m && (m[1] ?? m[2]);
         if (m && tex?.trim()) return { type: "mathBlock", raw: m[0], tex, display: true } satisfies MathToken;
+        // Keep a pending display in the live tail. Otherwise Markdown can
+        // commit part of a matrix as a heading or list before the close arrives.
+        if (streaming && src.length <= MAX_PENDING_DISPLAY && DISPLAY_OPENER.test(src) && openMathAt(src) === src.search(/\S/)) {
+          return plainParagraph(src);
+        }
         return undefined;
       },
     },
@@ -296,6 +313,8 @@ const marked = new Marked({
   ],
 });
 
+const marked = makeLexer(false);
+const liveMarked = makeLexer(true);
 const plainParagraph = (src: string): Token => ({ type: "paragraph", raw: src, text: src, tokens: [{ type: "text", raw: src, text: src }] }) as Tokens.Paragraph;
 
 /** Pieces of at most CHUNK characters that concatenate back to `src`, cut at blank lines where possible. */
@@ -325,13 +344,13 @@ function chunks(src: string): string[] {
  * budget; what does not fit is shown as plain paragraphs. Normal replies are one piece. A throw from
  * marked also becomes a plain paragraph. The tokens' raw text always adds up to `src`.
  */
-export function lexBlocks(src: string): Token[] {
+export function lexBlocks(src: string, streaming = false): Token[] {
   const out: Token[] = [];
   const t0 = Date.now();
   for (const piece of chunks(src)) {
     if (Date.now() - t0 > BUDGET_MS) { out.push(plainParagraph(piece)); continue; }
     try {
-      out.push(...marked.lexer(piece));
+      out.push(...(streaming ? liveMarked : marked).lexer(piece));
     } catch {
       out.push(plainParagraph(piece));
     }
