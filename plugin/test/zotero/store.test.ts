@@ -9,10 +9,17 @@ const files = new Map<string, string>();
 /** Index writes that did not go through a temporary file (a crash mid-write would leave half a list). */
 const direct: string[] = [];
 let indexWrites = 0;
+const replacements: string[] = [];
+let failReplace: string | undefined;
 (globalThis as Record<string, unknown>).PathUtils = { join: (...p: string[]) => p.join("/") };
 (globalThis as Record<string, unknown>).IOUtils = {
   async readUTF8(path: string) { const t = files.get(path); if (t === undefined) throw new Error("no such file"); return t; },
   async writeUTF8(path: string, text: string, o: { mode?: string; tmpPath?: string } = {}) {
+    if (o.tmpPath) {
+      assert.equal(o.tmpPath, path + ".tmp");
+      replacements.push(path);
+      if (failReplace === path) { failReplace = undefined; throw new Error("disk full"); }
+    }
     if (path.endsWith("index.json")) { indexWrites++; if (!o.tmpPath) direct.push(path); }
     files.set(path, o.mode === "appendOrCreate" ? (files.get(path) ?? "") + text : text);
   },
@@ -27,6 +34,128 @@ const { createStore } = await import("../../src/zotero/store.ts");
 
 const session = (id: string, title: string): SavedSession => ({ id, title, backend: "claude-code", cwd: "/w", agentSessionId: `agent-${id}`, updatedAt: 1 });
 const firstMessage: ChatEvent = { t: "user", id: "u1", text: "the first question", chips: [] };
+
+describe("rewinding an existing chat", () => {
+  const before: ChatEvent[] = [
+    firstMessage,
+    { t: "turn_start", turn: "t1" },
+    { t: "text", turn: "t1", delta: "the original answer\nwith a second line" },
+    { t: "turn_end", turn: "t1", stop: "end_turn" },
+  ];
+  const question: ChatEvent = { t: "user", id: "u2", text: "the second question", chips: [] };
+  const events: ChatEvent[] = [...before, question, { t: "turn_start", turn: "t2" }, { t: "turn_end", turn: "t2", stop: "end_turn" },
+    { t: "user", id: "u3", text: "another question", chips: [] }];
+  const users = ["u1", "u2", "u3"];
+  const old = session("a", "original");
+  const next = { ...old, title: "edited", revision: 1, agentSessionId: "", historyBefore: "", updatedAt: 10 };
+  async function setup(dir: string) {
+    const store = createStore(dir);
+    for (const ev of events) await store.appendEvent(old, ev);
+    return { store, index: dir + "/index.json", log: dir + "/a.jsonl" };
+  }
+
+  it("retains only events before the selected question, keeps the same id and accepts the next send", async () => {
+    const { store, index, log } = await setup("/chats/middle");
+    await store.appendEvent(session("other", "untouched"), firstMessage);
+    const start = replacements.length;
+    assert.deepEqual(await store.rewindSession(next, "u2", users), before);
+    assert.deepEqual(replacements.slice(start), [index, log], "disconnect before replacing the log");
+    assert.deepEqual(await store.loadEvents("a"), before);
+    assert.deepEqual((await store.sessions()).find((s) => s.id === "a"), next);
+    assert.deepEqual(await store.loadEvents("other"), [firstMessage]);
+    await store.appendEvent(next, question);
+    assert.deepEqual(await store.loadEvents("a"), [...before, question]);
+  });
+
+  it("rewinding the first question creates an empty log and preserves the session", async () => {
+    const { store, log } = await setup("/chats/first");
+    assert.deepEqual(await store.rewindSession(next, "u1", users), []);
+    assert.equal(files.get(log), "");
+    assert.deepEqual(await store.sessions(), [next]);
+    await store.appendEvent(next, firstMessage);
+    assert.deepEqual(await store.loadEvents("a"), [firstMessage]);
+  });
+
+  it("rejects a stale snapshot, missing target or stale revision before writing", async () => {
+    const { store } = await setup("/chats/order");
+    const start = replacements.length;
+    for (const ids of [["u2", "u1", "u3"], ["u1", "u2"], [...users, "u4"]]) {
+      await assert.rejects(store.rewindSession(next, "u2", ids));
+    }
+    await assert.rejects(store.rewindSession(next, "gone", users));
+    await assert.rejects(store.rewindSession({ ...next, revision: 2 }, "u2", users));
+    await assert.rejects(store.rewindSession({ ...next, agentSessionId: old.agentSessionId }, "u2", users));
+    assert.equal(replacements.length, start);
+    assert.deepEqual(await store.loadEvents("a"), events);
+  });
+
+  it("leaves a missing, empty or malformed log or index untouched", async () => {
+    const { store, index, log } = await setup("/chats/damaged");
+    const start = replacements.length;
+    for (const path of [log, index]) {
+      const saved = files.get(path)!;
+      const invalid: string[] = path === index
+        ? ['{"sessions":[]}', JSON.stringify({ sessions: [old, old] })]
+        : [saved + "{}\n", saved + '{"t":"unknown"}\n', saved + JSON.stringify(firstMessage)];
+      for (const broken of [undefined, "", saved + "{", ...invalid]) {
+        if (broken === undefined) files.delete(path); else files.set(path, broken);
+        await assert.rejects(store.rewindSession(next, "u2", users));
+        assert.equal(files.get(path), broken);
+      }
+      files.set(path, saved);
+    }
+    assert.equal(replacements.length, start);
+  });
+
+  it("restores the unmodified index and log when either replacement fails", async () => {
+    const { store, index, log } = await setup("/chats/rollback");
+    const entry = files.get(index)!;
+    const original = files.get(log)!;
+    for (const path of [index, log]) {
+      failReplace = path;
+      await assert.rejects(store.rewindSession(next, "u1", users), /disk full/);
+      assert.equal(files.get(index), entry);
+      assert.equal(files.get(log), original);
+    }
+    await store.appendEvent(old, { t: "turn_start", turn: "t3" });
+    assert.deepEqual(await store.rewindSession(next, "u2", users), before, "the queue recovers");
+  });
+
+  it("serializes two windows and refuses later writes from an old session", async () => {
+    const dir = "/chats/windows";
+    const { store } = await setup(dir);
+    const second = createStore(dir);
+    const late: ChatEvent = { t: "user", id: "u4", text: "newer", chips: [] };
+    const pending = second.appendEvent(old, late);
+    await assert.rejects(store.rewindSession(next, "u2", users));
+    await pending;
+    const rewind = store.rewindSession(next, "u2", [...users, "u4"]);
+    const read = second.loadEvents("a");
+    const stale = second.appendEvent(old, { t: "text", turn: "t2", delta: "late" });
+    await rewind;
+    assert.deepEqual(await read, before, "the other window reads after the rewind finishes");
+    await assert.rejects(stale);
+    await assert.rejects(second.appendEvent(old, question));
+    assert.deepEqual(await second.loadEvents("a"), before);
+    assert.deepEqual(await second.sessions(), [next]);
+  });
+
+  it("the fake host applies the same ordering and revision checks and returns a separate array", async () => {
+    const { FakeHost } = await import("../../src/ui/fake-host.ts");
+    const host = new FakeHost({ speed: 0, noHistory: true });
+    await assert.rejects(host.rewindSession(next, "u1", users));
+    for (const ev of events) await host.appendEvent(old, ev);
+    await assert.rejects(host.rewindSession(next, "u2", ["u1", "u3", "u2"]));
+    await assert.rejects(host.rewindSession(next, "gone", users));
+    const retained = await host.rewindSession(next, "u2", users);
+    assert.deepEqual(retained, before);
+    retained.length = 0;
+    await assert.rejects(host.appendEvent(old, question));
+    assert.deepEqual(await host.loadEvents("a"), before);
+    assert.deepEqual(await host.sessions(), [next]);
+    assert.deepEqual(await host.rewindSession({ ...next, revision: 2 }, "u1", ["u1"]), []);
+  });
+});
 
 describe("renameSession", () => {
   it("rewrites the title and locks it in the index", async () => {
@@ -114,6 +243,27 @@ describe("the index survives", () => {
 });
 
 describe("clear history", () => {
+  it("Zotero's separate Settings pane stops every panel and clears after pending writes", async () => {
+    const { createSettingsHost } = await import("../../src/zotero/settings-host.ts");
+    (globalThis as Record<string, unknown>).Zotero = { Prefs: { registerObserver() {}, unregisterObserver() {} } };
+    const history = { listeners: new Set<() => void>() };
+    const open = () => createSettingsHost({ version: "test", win: { matchMedia: () => ({}) }, dataDir: "/chats/shared", history });
+    const pane = open(), first = open(), second = open();
+    const refreshes: Promise<SavedSession[]>[] = [];
+    for (const panel of [first, second]) history.listeners.add(() => refreshes.push(panel.store.sessions()));
+    const a = first.store.appendEvent(session("a", "first"), firstMessage);
+    const b = second.store.appendEvent(session("b", "second"), firstMessage);
+    const clearing = pane.host.clearHistory();
+    assert.equal(refreshes.length, 2, "both panels are notified synchronously");
+    const c = first.store.appendEvent(session("c", "new chat"), firstMessage);
+    await Promise.all([a, b, clearing, c]);
+    assert.deepEqual(await Promise.all(refreshes), [[], []]);
+    assert.deepEqual(await second.store.loadEvents("a"), []);
+    assert.deepEqual(await first.store.loadEvents("b"), []);
+    assert.deepEqual((await pane.store.sessions()).map((s) => s.id), ["c"]);
+    for (const host of [pane, first, second]) host.dispose();
+  });
+
   it("removes every chat; one saved afterwards starts a new list", async () => {
     const store = createStore("/chats/clear");
     await store.appendEvent(session("a", "one"), firstMessage);

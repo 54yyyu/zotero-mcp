@@ -343,9 +343,20 @@ sent once with the brief, never per turn; the brief's own cap stays about the co
 
 ### Save as note (ui/note-html.ts pure, zotero/note.ts)
 
-`PanelHost.saveNote({title?, markdown, images?})` writes a child note of the item the user is on (the open reader's parent,
-the selected item, or a selected child's parent), else a standalone note in the selected collection; a read-only library is
-an error line, never a half note (an empty note is erased if an image import fails). The answer's question is the title.
+`PanelHost.saveNote` captures the current paper before rendering any PNGs or asking the agent to edit an answer.
+Chat actions append one section per click to a child note per paper. An unfiled PDF gets its own standalone note.
+Without a paper the destination is a standalone note per chat in the current library. A profile preference records the
+Zotero note key for each destination. A move to another parent or deletion starts a fresh notebook. Matching titles
+are ignored. Writes for the same destination are serialized. The writer flushes pending editor input and appends inside
+the existing document, retaining the editor's attributes, hand edits, embedded images and any higher schema version.
+
+Only the new question and answer are submitted for editing. Codex uses an ephemeral CLI turn over stdin. Claude Code,
+OpenCode and supported pi installations use a separate locked session. Missing quota, unavailable isolated execution
+(including Antigravity and custom agents), a timeout or incomplete output keeps the original exchange. The validator
+also checks citations, math, tables, diagrams and code before accepting the edit. A diagram saved on its own skips AI.
+The footer distinguishes edited and original entries from storage failures. Calls without a chat retain the one-off
+note API.
+
 `note-html.ts` walks the same Markdown tree the panel renders and escapes everything: headings, lists, tables, code,
 `zotero://` citation links (clickable in the note), the formatting subset as the editor's marks (`<u>`, `<del>`, `<sub>`,
 `<sup>`, `span style="color/background-color"`), math as the editor's own nodes. Measured on Zotero 10.0.5 (its note-editor

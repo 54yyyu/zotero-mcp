@@ -13,6 +13,7 @@ const ACP_PROTOCOL_VERSION = 1;
 
 export interface InitializeResult {
   protocolVersion: number;
+  _meta?: { steering?: { supported?: boolean } };
   agentCapabilities?: {
     loadSession?: boolean;
     promptCapabilities?: { image?: boolean; audio?: boolean; embeddedContext?: boolean };
@@ -129,6 +130,8 @@ export class AcpClient {
   notify(method: string, params?: unknown): void {
     this.#peer.notify(method, params);
   }
+
+  get exited(): Promise<number | null> { return this.#proc.exited; }
 
   /** Stop the bridge and wait until it has actually stopped. Safe to call twice. */
   close(): Promise<void> {

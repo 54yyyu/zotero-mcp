@@ -83,6 +83,10 @@ class GeckoProc implements Proc {
     this.chain = this.chain.then(() => this.p.stdin.write(data)).catch(() => {});
   }
 
+  endInput(): void {
+    this.chain = this.chain.then(() => this.p.stdin.close()).catch(() => {});
+  }
+
   onStdoutLine(cb: (line: string) => void): void {
     this.lineCb = cb;
     for (const l of this.lines.splice(0)) cb(l);

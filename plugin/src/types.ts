@@ -27,7 +27,8 @@ export interface ContextChip {
   id: string;
   /** `paper`: for the agent only, never shown (zotero/paper.ts): a paper's metadata, or where its full text's file is. */
   /** `image`: a picture the user pasted or dropped (ui/images.ts), not from Zotero. */
-  kind: "item" | "reader" | "selection" | "area" | "annotation" | "collection" | "note" | "paper" | "image";
+  /** `file`: the contents of an explicitly chosen document. Its name, never its path, is the label. */
+  kind: "item" | "reader" | "selection" | "area" | "annotation" | "collection" | "note" | "paper" | "image" | "file";
   /** What the chip says: "Bell 2017", "Text Selection", "Selected Area · p.19". */
   label: string;
   /** Added by the panel because the user's focus moved there; false = the user added it. */
@@ -76,6 +77,7 @@ export interface Usage {
 export type ChatEvent =
   | { t: "user"; id: string; text: string; chips: ChipSummary[] }
   | { t: "turn_start"; turn: string }
+  | { t: "steer"; turn: string; text: string }
   | { t: "thought"; turn: string; delta: string }
   | { t: "text"; turn: string; delta: string }
   | { t: "tool"; turn: string; id: string; title: string; kind: ToolKind; status: ToolStatus; input?: unknown; output?: string; /** The tool's own name when the bridge reports one (Claude: "Bash", "Read"); fall back to title/kind. */ name?: string }
@@ -88,7 +90,7 @@ export type ChatEvent =
 
 // ───────────────────────────── agent/ ─────────────────────────────
 
-export type BuiltinBackendId = "claude-code" | "codex" | "pi" | "opencode";
+export type BuiltinBackendId = "claude-code" | "codex" | "pi" | "opencode" | "antigravity";
 export type BackendId = BuiltinBackendId | "custom";
 export type BackendValues<T> = Record<BuiltinBackendId, T> & Partial<Record<"custom", T>>;
 
@@ -112,6 +114,8 @@ export interface BackendStatus {
   reason?: string;
   /** How the user is signed in, when the bridge says ("Claude Max"); empty for API-key mode. */
   account?: string;
+  /** The model pinned by the locally selected Claude Code API profile. */
+  profileModel?: string;
 }
 
 export interface StartOpts {
@@ -132,6 +136,8 @@ export interface StartOpts {
    * exported for other tools cannot silently turn a subscription chat into API billing. "api-key" leaves env alone.
    */
   auth?: "subscription" | "api-key";
+  /** Codex subscription speed, independent of reasoning effort. Omitted follows the bridge. */
+  fast?: boolean;
   /** Folders put first on the agent's PATH: where zotero-cli lives when the login PATH lacks it (`~/.local/bin` right after the plugin installed it). */
   path?: string[];
   /** A throwaway session (reading a catalog): the backend is asked not to keep it. Claude honours that; Codex and pi cannot, so their probe leaves one small session file. */
@@ -145,6 +151,8 @@ export interface StartOpts {
    * files, no session kept. Every permission request is still the caller's to refuse.
    */
   locked?: boolean;
+  /** A Claude API profile pins its model as well as its credentials. */
+  claudeProfile?: boolean;
 }
 
 export interface PromptInput {
@@ -167,6 +175,8 @@ export interface AgentSession {
   /** Reasoning effort levels the backend offers (Claude's effort, pi's thinking level, Codex's low..max); empty when it has none. */
   efforts(): ModeOption[];
   currentEffort(): string | undefined;
+  currentFast?(): boolean | undefined;
+  setFast?(on: boolean): Promise<void>;
   setModel(id: string): Promise<void>;
   setMode(id: string): Promise<void>;
   setEffort(id: string): Promise<void>;
@@ -174,6 +184,9 @@ export interface AgentSession {
   on(listener: (ev: ChatEvent) => void): () => void;
   /** Runs one turn; resolves when it ends (its `turn_end` has been emitted). Rejects only if the bridge died. */
   prompt(input: PromptInput): Promise<void>;
+  /** Append a user instruction to the live prompt. Never retry an unconfirmed delivery. */
+  readonly canSteer?: boolean;
+  steer?(text: string): Promise<boolean>;
   cancel(): Promise<void>;
   /** The bridge offers `/compact` (claude-agent-acp does) and the conversation has begun: `compact()` can run. */
   readonly canCompact: boolean;
@@ -207,8 +220,11 @@ export interface AgentRuntime {
 // ─────────────────── process spawning (injected into agent/) ───────────────────
 
 export interface Proc {
+  readonly drained?: Promise<unknown>;
   readonly pid: number;
   write(data: string): void;
+  /** Signal EOF after all queued writes, for a single request passed on stdin. */
+  endInput?(): void;
   /** Called with each complete stdout line (no newline). */
   onStdoutLine(cb: (line: string) => void): void;
   onStderr(cb: (chunk: string) => void): void;
@@ -237,11 +253,19 @@ export interface Spawner {
 export interface ItemHit { ref: ZoteroRef; title: string; subtitle: string; kind: "item" | "collection" | "annotation" | "page" }
 
 /** What "Save as note" hands the host. The i-th closed ```svg block of `markdown` becomes `images[i]` (a PNG); without one it stays code. */
-export interface NoteRequest { title?: string; markdown: string; images?: (NoteImage | null)[] }
+export interface NoteRequest {
+  title?: string;
+  markdown: string;
+  /** Capture the destination before PNG rendering or editing the text takes time. */
+  images?: (NoteImage | null)[] | (() => Promise<(NoteImage | null)[]>);
+  /** Only chats append. An individual diagram joins the same notebook without a model call. */
+  chat?: Pick<SavedSession, "id" | "title">;
+  polish?: { question: string; backend: BackendId; model?: string; keyLogin?: boolean };
+}
 /** A PNG and the size to show it at in the note (CSS px). */
 export interface NoteImage { data: Uint8Array; width: number; height: number }
 /** `uri` selects the note in Zotero (`zotero://select/...`); `itemKey` is the parent item, absent for a standalone note. */
-export interface SavedNote { noteKey: string; itemKey?: string; uri: string }
+export interface SavedNote { noteKey: string; itemKey?: string; uri: string; polished?: boolean }
 
 export interface PromptEntry {
   id: string;
@@ -298,8 +322,11 @@ export interface PanelSettings {
   model: BackendValues<string>;
   mode: BackendValues<string>;
   effort: BackendValues<string>;
+  codexFast?: boolean;
   /** Per backend: run on the user's subscription (bridge login) or on an API key kept in the OS keychain. */
   auth: BackendValues<"subscription" | "api-key">;
+  /** Use endpoint, credential and model together from the user's Claude Code settings. */
+  claudeProfile?: boolean;
   prompts: PromptEntry[];
   /** Per skill name: its pin slot (shared with the prompts' slots) and whether it is turned off. */
   skills?: Record<string, { slot?: number; off?: boolean }>;
@@ -358,6 +385,8 @@ export interface Appearance {
   /** 0-20 px. */
   imageBlur: number;
   textSize: "small" | "default" | "large";
+  /** Percent of the chosen text size for chat messages and formulas only. */
+  chatZoom: number;
   density: "compact" | "comfortable";
 }
 
@@ -373,6 +402,10 @@ export interface SavedSession {
   cwd: string;
   /** The bridge's session id, for session/load. */
   agentSessionId: string;
+  /** Incremented on rewind. Older windows must not append to the rewritten conversation. */
+  revision?: number;
+  /** A new agent needs the history preceding this user message. Empty until the next send. */
+  historyBefore?: string;
   updatedAt: number;
 }
 
@@ -386,12 +419,42 @@ export interface DoctorCheck {
 }
 
 /** What `ui/` needs from the outside world. Implemented by zotero/host.ts; ui/ ships a fake for preview and tests. */
+export interface Dictation {
+  stop(): void;
+  readonly done: Promise<void>;
+}
+
+export interface SideQuestion {
+  backend: BackendId;
+  model?: string;
+  keyLogin?: boolean;
+  context: string;
+  attachments?: ContextChip[];
+  history: { question: string; answer: string }[];
+  question: string;
+}
+
 export interface PanelHost {
+  /** Temporary follow-ups do not use the main thread or its history store. */
+  askSide?(request: SideQuestion, signal: AbortSignal): Promise<string>;
+  openSideWindow?(): Window;
+  /** User-chosen files only. The picker belongs to the window that opened it. */
+  pickFiles?(doc: Document): Promise<File[]>;
+  extractPDF?(file: File): Promise<string>;
+  /** Resolve explicitly dropped library sources for a tool-free follow-up. */
+  sideSources?(chips: ContextChip[]): Promise<ContextChip[]>;
+  dictate?(ready: () => void, text: (phrase: string) => void): Dictation;
   runtime: AgentRuntime;
   skills: SkillHost;
 
   /** The chips for wherever the user's focus is now (open reader, library selection, text selection). */
   currentContext(): ContextChip[];
+  /** The frontmost reader only. Never fall back to a selected library item. */
+  currentReader?(): ZoteroRef | null;
+  /** The notebook linked to the frontmost paper. A lookup never creates a note. */
+  currentPaperNote?(): { open(): Promise<void> } | null;
+  /** Resolve a citation to its library and parent paper without opening it. */
+  citationRef?(uri: string): ZoteroRef | null;
   onContextChange(cb: () => void): () => void;
   /** `@` mentions: items, collections and annotations matching `query`. */
   search(query: string): Promise<ItemHit[]>;
@@ -400,6 +463,10 @@ export interface PanelHost {
   dropChips(data: DataTransfer): Promise<ContextChip[]>;
   /** Jump to a Zotero URI (`zotero://open-pdf/...`, `zotero://select/...`), or to a ref. */
   open(target: string | ZoteroRef): Promise<void>;
+  /** Read a confined raster image from this chat's workspace. Never open arbitrary file URLs. */
+  chatImage?(cwd: string, target: string, full: boolean): Promise<string>;
+  copyChatImage?(src: string): void;
+  openImageWindow?(): Window;
   /**
    * What the agent gets beside the user's chips, never shown: the focused paper's metadata at once, and its full text's
    * file (extracted in the background) if that is ready within 1.5 s of `ready` (the session being up). Never rejects.
@@ -417,6 +484,8 @@ export interface PanelHost {
   sessions(): Promise<SavedSession[]>;
   loadEvents(sessionId: string): Promise<ChatEvent[]>;
   appendEvent(session: SavedSession, ev: ChatEvent): Promise<void>;
+  /** Remove this question and everything after it only if the saved questions still match the displayed chat. */
+  rewindSession(session: SavedSession, userId: string, expectedUsers: readonly string[]): Promise<ChatEvent[]>;
   deleteSession(sessionId: string): Promise<void>;
   /** A user rename: sets the title and locks it against every automatic source. */
   renameSession(sessionId: string, title: string): Promise<void>;
@@ -425,6 +494,8 @@ export interface PanelHost {
 
   /** Delete every saved chat. */
   clearHistory(): Promise<void>;
+  /** Hosts with multiple windows notify all panels, including the one that requested the clear. */
+  onHistoryClear?(cb: () => void): () => void;
   /** Show the chat folder in the file manager. */
   revealWorkspace(): Promise<void>;
   /** Back to the defaults (keeps API keys and history). */
@@ -462,4 +533,4 @@ export type SettingsHost = Pick<PanelHost, "getSettings" | "setSettings" | "rese
   | "about" | "chooseFolder" | "chooseImage" | "loadImage" | "removeImage" | "locale" | "theme" | "onThemeChange" | "onSettingsChange" | "skills"> & { runtime: Pick<AgentRuntime, "detect" | "catalog" | "cached"> };
 
 /** The only function the UI layer exports to the bootstrap: render into a shadow root, return a disposer. `runPrompt` runs the prompt or skill pinned to that slot. */
-export type MountPanel = (root: ShadowRoot, host: PanelHost) => { dispose(): void; focusComposer(): void; runPrompt(slot: number): void };
+export type MountPanel = (root: ShadowRoot, host: PanelHost) => { dispose(): void; focusComposer(): void; stopDictation(): void; runPrompt(slot: number): void };

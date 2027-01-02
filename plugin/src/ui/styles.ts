@@ -4,6 +4,8 @@
 // control heights (24 28 32 36), icons (14 16). px, not rem: the host window's root font size must not
 // scale it. Container queries, not media queries: the panel's width is not the window's.
 import { CHAT_STYLES } from "./styles-chat.ts";
+import { CHAT_IMAGE_STYLES } from "./styles-chat-image.ts";
+import { TURN_NAV_STYLES } from "./styles-turn-nav.ts";
 import { CONTEXT_STYLES } from "./styles-context.ts";
 import { WELCOME_STYLES } from "./styles-welcome.ts";
 import { LOOK_STYLES } from "./styles-look.ts";
@@ -122,8 +124,33 @@ const BASE = `
 .zmc .hd .iconbtn svg { width: 20px; height: 20px; stroke-width: 1; } /* 1.25px lines at 20px, like Zotero's 20px icons (our grid is 16) */
 .zmc .hd__fill { flex: 1; min-width: var(--s1); display: flex; align-items: center; }
 /* The chat's name, clickable to rename it (chat.ts: a user rename locks out every automatic source). */
-.zmc .hd__title { flex: 1; min-width: 0; padding: 2px var(--s2); border: 0; border-radius: var(--r1); background: none; color: var(--ink); font-size: var(--fs-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.zmc .hd__title:hover, .zmc .hd__title:focus-visible { background: var(--tint-hover); }
+.zmc .tabs { flex: 1; display: flex; align-items: center; min-width: 0; }
+.zmc .tabs__list { display: flex; align-items: center; gap: 3px; flex: 1; min-width: 0; height: 32px; scrollbar-width: none; overflow-x: auto; overscroll-behavior-x: contain; }
+.zmc .tabs__item { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 2px; height: 29px; padding: 0 2px 0 7px; border-radius: 7px; color: var(--ink-muted); border: 1px solid transparent; }
+.zmc .tabs--many .tabs__item { min-width: 88px; }
+.zmc .tabs__item:hover { background: var(--tint-hover); }
+.zmc .tabs__item[data-active="true"] { color: var(--ink); }
+.zmc .tabs--many .tabs__item[data-active="true"] { background: var(--paper-raised); border-color: var(--rule); box-shadow: 0 1px 2px rgb(0 0 0 / .06); }
+.zmc .tabs__item:is([data-activity="running"], [data-activity="waiting"])::before { content: ""; flex: none; width: 6px; height: 6px; margin-right: 2px; border-radius: 50%; background: var(--info); }
+.zmc .tabs__item[data-activity="waiting"]::before { background: var(--warn); }
+.zmc .tabs__label, .zmc .tabs__close { padding: 0; border: 0; background: none; color: inherit; font-size: var(--fs-2); border-radius: var(--r0); }
+.zmc .tabs__label { flex: 1; min-width: 0; height: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zmc .tabs--many .tabs__label { text-align: start; }
+.zmc .tabs__close { display: grid; place-items: center; width: 21px; height: 21px; flex: none; color: var(--ink-muted); }
+.zmc .tabs__close:hover { background: var(--tint-on); color: var(--ink); }
+.zmc .tabs__close svg { width: 14px; height: 14px; stroke-width: 1.45; }
+.zmc .tabs .tabs__arrow { width: 22px; height: 26px; }
+.zmc .hd .tabs__arrow svg { width: 14px; height: 14px; stroke-width: 1.5; }
+.zmc .tabs__arrow:first-child svg { transform: rotate(180deg); }
+.zmc .tabs :focus-visible { outline-offset: -2px; }
+@container zmc (max-width: 575px) {
+  .zmc .hd:has(.tabs--many) { height: auto; flex-wrap: wrap; row-gap: 0; padding-block: 5px; }
+  .zmc .hd:has(.tabs--many) .hd__fill { order: 1; flex-basis: 100%; padding-top: 4px; }
+  .zmc .hd:has(.tabs--many) .stat { margin-left: auto; max-width: calc(100% - 140px); }
+}
+@container zmc (max-width: 345px) {
+  .zmc .hd:not(:has(.tabs--many)) .stat { max-width: 29%; padding-inline: 7px; gap: 4px; }
+}
 .zmc .hd__title-input { flex: 1; min-width: 0; height: 28px; }
 .zmc .stat { display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; max-width: 62%; height: var(--h-sm); padding: 0 var(--s3) 0 10px; border: 1px solid var(--rule); border-radius: var(--pill); background: var(--paper-raised); color: var(--ink-muted); font-size: var(--fs-2); transition: color var(--ease), border-color var(--ease); }
 .zmc .stat:hover, .zmc .stat[aria-pressed="true"] { color: var(--ink); border-color: var(--rule-strong); }
@@ -135,7 +162,14 @@ const BASE = `
 .zmc .stat[data-state="checking"] .stat__dot { animation: zmc-pulse 900ms ease-in-out infinite; }
 .zmc .body, .zmc .chat, .zmc .viewhost { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .zmc .body { position: relative; }
-.zmc .dock { flex: none; width: 100%; max-width: 46rem; margin: 0 auto; padding: 0 var(--s4) var(--s3); }
+/* The centered conversation and composer share a column. Only message text uses the font scale. */
+.zmc .chat { --chat-width-scale: max(1, var(--chat-zoom, 1)); --chat-column: calc(46rem * var(--chat-width-scale)); --chat-gutter: 0px; }
+.zmc .chat:has(.feed__inner--empty) { --chat-width-scale: 1; }
+.zmc :is(.feed__inner, .dock) { max-width: var(--chat-column); }
+.zmc .dock {
+  flex: none; width: calc(100% - var(--chat-gutter)); padding: 0 var(--s4) var(--s3);
+  margin-inline-start: max(0px, calc((100% - var(--chat-gutter) - var(--chat-column)) / 2));
+}
 
 /* ---------- setup card and fix log ---------- */
 .zmc .setup { padding: var(--s3) var(--s4); border: 1px solid var(--rule-strong); border-radius: var(--r2); background: var(--paper-raised); box-shadow: inset 2px 0 0 var(--warn); }
@@ -204,18 +238,37 @@ const BASE = `
 .zmc .pick__t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .zmc .pick .pick__chev { width: 12px; height: 12px; color: var(--ink-faint); }
-.zmc .pick__e { flex: none; color: var(--ink-faint); }
+.zmc .pick__e { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; color: var(--ink-faint); }
 .zmc .pick--model { gap: 6px; }
-.zmc .pick--mode { flex: none; border-color: var(--rule); }
+.zmc .pick--mode { flex: none; max-width: 32%; border-color: var(--rule); }
 .zmc .pick--m-plan, .zmc .pick--m-acceptEdits { color: var(--info); border-color: color-mix(in srgb, var(--info) 40%, transparent); }
 .zmc .pick--m-bypassPermissions { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
-@container zmc (max-width: 400px) { .zmc .pick--mode .pick__t { display: none; } }
-@container zmc (max-width: 340px) { .zmc .pick--model .pick__chev { display: none; } }
+@container zmc (max-width: 440px) { .zmc .pick--mode .pick__t { display: none; } }
+@container zmc (max-width: 360px) {
+  .zmc .chat:has(.feed__inner--empty) .dock { padding-inline: var(--s2); }
+  .zmc .ctools { gap: 2px; }
+  .zmc .pick { padding-inline: var(--s1); gap: var(--s1); }
+  .zmc .ctools:has(.send--steer:not([hidden])) .pick__e,
+  .zmc .pick--model .pick__chev { display: none; }
+}
+@container zmc (max-width: 279px) {
+  .zmc .ctools { flex-wrap: wrap; }
+  .zmc .pick--model { flex: 1 1 calc(100% - 36px); }
+}
+.zmc .iconbtn.mic[aria-pressed="true"] { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); border-radius: 50%; }
 .zmc .send { flex: none; width: var(--h-md); height: var(--h-md); display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: var(--ink); color: var(--paper); transition: background var(--ease), color var(--ease); }
 
 .zmc .send:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 82%, var(--paper)); }
 .zmc .send:disabled { background: var(--paper-sunk); color: var(--ink-faint); }
 .zmc .send--stop, .zmc .send--stop:hover:not(:disabled) { background: var(--danger); color: var(--paper-raised); }
+.zmc .send--steer { flex: none; padding-inline: var(--s2); }
+.zmc .steer-note {
+  align-self: flex-end; display: flex; align-items: baseline; gap: var(--s2); max-width: min(88%, 34rem);
+  padding: 6px var(--s3); background: var(--paper-sunk); border: 1px solid var(--rule);
+  border-radius: var(--r3) var(--r3) var(--r0) var(--r3);
+}
+.zmc .steer-note__label { flex: none; color: var(--ink-muted); font-size: var(--fs-2); }
+.zmc .steer-note__text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
 
 .zmc .dropveil { position: absolute; inset: 0; z-index: 20; display: none; align-items: center; justify-content: center; gap: var(--s2); border-radius: inherit; background: color-mix(in srgb, var(--paper-raised) 88%, transparent); color: var(--ink); font-weight: 500; pointer-events: none; }
 
@@ -225,6 +278,8 @@ const BASE = `
 /* the @ / + search popup and the pickers' menus sit above the composer */
 .zmc :is(.pop, .menu) { position: absolute; left: 0; right: 0; bottom: calc(100% + var(--s2)); z-index: 30; background: var(--paper-raised); border: 1px solid var(--rule); border-radius: var(--r2); box-shadow: var(--shadow); animation: zmc-fade 120ms ease; }
 .zmc .pop { display: flex; flex-direction: column; max-height: min(320px, 60cqh); overflow: hidden; }
+.zmc .pop:has(> .pop__files) { animation: none; }
+.zmc .pop .pop__files { justify-content: flex-start; flex: none; color: var(--ink); margin: var(--s1); }
 .zmc .pop__search { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s3); height: var(--h-row); border-bottom: 1px solid var(--rule); color: var(--ink-faint); }
 .zmc .pop__q { flex: 1; min-width: 0; border: 0; background: none; outline: none; font-size: var(--fs-3); color: var(--ink); }
 .zmc .pop__list { list-style: none; margin: 0; padding: var(--s1); overflow-y: auto; min-height: 0; } .zmc .pop__list:empty { display: none; }
@@ -297,6 +352,8 @@ const BASE = `
 .zmc .menu__item { display: flex; align-items: flex-start; gap: var(--s2); width: 100%; min-height: var(--h-row); padding: var(--s2); border: 0; border-radius: var(--r1); background: none; text-align: left; color: var(--ink); transition: background var(--ease); }
 .zmc :is(.menu__item, .mdd__cur):is(:hover, :focus-visible) { background: var(--tint-hover); outline: none; }
 .zmc .menu__check { flex: none; width: 14px; margin-top: 2px; color: var(--ink-muted); }
+.zmc .menu__item[role="switch"] > svg { width: 14px; height: 14px; margin-top: 2px; }
+.zmc .menu__item[role="switch"] > .menu__tx { flex: 1; overflow-wrap: anywhere; }
 .zmc .menu__tx { display: flex; flex-direction: column; min-width: 0; }
 .zmc .menu__t { overflow-wrap: anywhere; }
 .zmc .menu__d { font-size: var(--fs-2); color: var(--ink-muted); line-height: 1.4; }
@@ -309,6 +366,24 @@ const BASE = `
 .zmc .vw__t { font-size: var(--fs-5); }
 .zmc .vw__body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s1) var(--s4) var(--s5); overscroll-behavior: contain; }
 .zmc .hist__search { position: sticky; top: 0; z-index: 2; padding: var(--s2) 0; background: var(--paper); }
+.zmc .hist__heading { font-size: inherit; font-weight: 650; margin: var(--s3) var(--s1) var(--s1); }
+.zmc .hist__paper { padding-bottom: var(--s3); border-bottom: 1px solid var(--rule); }
+.zmc .hist__paper-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s1); margin: var(--s2) 0 var(--s1); }
+.zmc .hist__paper-head .hist__heading { margin: 0 var(--s1); }
+.zmc .hist__open-note { margin-inline-start: auto; color: var(--link); white-space: nowrap; }
+.zmc .hist__related { max-height: 15em; overflow-y: auto; }
+.zmc .paper-chat { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); padding: var(--s2); border: 0; border-radius: var(--r1); background: none; text-align: start; }
+.zmc .paper-chat__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zmc .paper-chat__time, .zmc .hist__empty { font-size: var(--fs-2); color: var(--ink-muted); }
+.zmc .hist__related :is(.hrow__ren, .hrow__cmd, .hrow__del) { opacity: .75; }
+.zmc .hist__related .hrow__del:disabled { opacity: .35; }
+.zmc .hist__related .hrow__copied { width: var(--h-sm); justify-content: center; padding: 0; }
+@container zmc (max-width: 410px) {
+  .zmc .paper-chat { flex-direction: column; align-items: stretch; gap: 0; }
+  .zmc .paper-chat__title { flex: none; }
+  .zmc .paper-chat__time { font-size: var(--fs-1); }
+}
+.zmc .hist__empty { padding: var(--s2); }
 .zmc .hist__group { padding: var(--s4) var(--s1) var(--s1); }
 .zmc .hrow { display: flex; align-items: center; gap: 2px; padding-right: var(--s2); border-radius: var(--r1); }
 .zmc .hrow:hover, .zmc .hrow:focus-within { background: var(--tint-hover); }
@@ -395,4 +470,4 @@ const BASE = `
 .zmc .set__saved span:empty { display: none; }
 `;
 
-export const STYLES = BASE + CHAT_STYLES + THINK_STYLES + WELCOME_STYLES + CONTEXT_STYLES + SKILL_STYLES + LOOK_STYLES;
+export const STYLES = BASE + CHAT_STYLES + CHAT_IMAGE_STYLES + THINK_STYLES + WELCOME_STYLES + CONTEXT_STYLES + SKILL_STYLES + LOOK_STYLES + TURN_NAV_STYLES;

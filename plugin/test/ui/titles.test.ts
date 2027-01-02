@@ -19,8 +19,43 @@ const chat = (host: FakeHost) => new Chat(deps(host));
 const say = (host: FakeHost, c: Chat, text: string, used: ContextChip[] = []) => { host.sim.nextAnswer = "ok"; return c.send(text, used); };
 
 describe("the first name", () => {
-  it("agent source: the focused paper's title, snapshotted as an agent-named chat", async () => {
+  it("a streamed section heading distinguishes generic close reading requests before reopening", async () => {
     const host = new FakeHost({ speed: 0, noHistory: true });
+    await host.setSettings({ backend: "codex" });
+    const c = chat(host);
+    host.sim.nextAnswer = "已核对。# 一、摘要逐句精读与拆解";
+    await c.send("对上述学术论文文本进行逐句精读，按要求完成翻译", [READER]);
+    assert.equal(c.saved!.title, "摘要逐句精读");
+    assert.equal((await host.sessions())[0]!.title, c.saved!.title);
+  });
+
+  for (const backend of ["codex", "antigravity", "claude-code"] as const) it(backend + " keeps different questions on the same paper distinct until a summary arrives", async () => {
+    const host = new FakeHost({ speed: 0, noHistory: true });
+    await host.setSettings({ backend });
+    const a = chat(host), b = chat(host);
+    await say(host, a, "这篇文章如何划分样本？", [READER]);
+    await say(host, b, "表格中的误差怎么算？", [READER]);
+    assert.deepEqual((await host.sessions()).map((s) => s.title).sort(), ["这篇文章如何划分样本？", "表格中的误差怎么算？"].sort());
+    await say(host, a, "retitle", [READER]);
+    assert.equal(a.saved!.title, "The audit-study question, summarised by the agent");
+    await b.rename("我的标题");
+    await say(host, b, "retitle", [READER]);
+    assert.equal(b.saved!.title, "我的标题");
+  });
+
+  it("Codex respects explicit paper and question naming even if a summary arrives", async () => {
+    const host = new FakeHost({ speed: 0, noHistory: true });
+    for (const titleSource of ["paper", "question"] as const) {
+      await host.setSettings({ backend: "codex", titleSource });
+      const c = chat(host);
+      await say(host, c, "retitle: explain table 4", [READER]);
+      assert.equal(c.saved!.title, titleSource === "paper" ? host.paperTitle([READER]) : "retitle: explain table 4");
+    }
+  });
+
+  it("pi agent source: the focused paper's title, snapshotted as an agent-named chat", async () => {
+    const host = new FakeHost({ speed: 0, noHistory: true });
+    await host.setSettings({ backend: "pi" });
     const c = chat(host);
     await say(host, c, "what is the callback gap?", [READER]);
     assert.equal(c.saved!.title, "Are Emily and Greg More Employable than Lakisha and Jamal?");
@@ -38,6 +73,7 @@ describe("the first name", () => {
 
   it("an item chip (the library selection, no reader open) names the chat too", async () => {
     const host = new FakeHost({ speed: 0, noHistory: true });
+    await host.setSettings({ titleSource: "paper" });
     const c = chat(host);
     await say(host, c, "what did they find?", [{ id: "item:BM2004AB", kind: "item", label: "Bertrand and Mullainathan 2004", auto: true, pinned: false, ref: { libraryID: 1, itemKey: "BM2004AB" } }]);
     assert.equal(c.saved!.title, "Are Emily and Greg More Employable than Lakisha and Jamal?");
@@ -62,6 +98,7 @@ describe("the first name", () => {
 
   it("a long paper title clips at 80 characters, a long question at 60", async () => {
     const host = new FakeHost({ speed: 0, noHistory: true });
+    await host.setSettings({ titleSource: "paper" });
     const c = chat(host);
     await say(host, c, "read this", [LONG_PAPER]);
     assert.equal(c.saved!.title.length, 80);

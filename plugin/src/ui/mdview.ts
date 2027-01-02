@@ -5,6 +5,8 @@ import type { Token } from "marked";
 import type { NoteRequest, SavedNote } from "../types.ts";
 import { ALLOWED_ATTRS, ALLOWED_CLASSES, ALLOWED_TAGS, HEX_COLOR, MAX_MD, blockNodes, citeTitle, lexBlocks, safeHref, safeImageSrc, settledBlock } from "./markdown.ts";
 import type { MdNode } from "./markdown.ts";
+import { isLocalImageTarget } from "./markdown.ts";
+import { chatImageCard, type ImageActions } from "./chat-image.ts";
 import { copyText, edgeFade, env, flashCheck, h, icon } from "./dom.ts";
 import { calloutEl, jumpToCallout, refEl } from "./callout.ts";
 import { t } from "../i18n.ts";
@@ -12,6 +14,7 @@ import { t } from "../i18n.ts";
 /** `open` gets a link or citation chip that was clicked (http(s) or zotero: only ever reaches it); `saveFile` is the host's file picker
  *  (diagram export), `saveNote` the host's note writer (a diagram's "Add to a note"). */
 interface MdHooks {
+  image?: ImageActions;
   open(href: string): void;
   saveFile?(name: string, data: Uint8Array | string, mime: string): Promise<string | null>;
   saveNote?(note: NoteRequest): Promise<SavedNote>;
@@ -90,7 +93,12 @@ function fitMath(host: HTMLElement): void {
   if (!cw) return;
   // A fit for this width has already settled. Re-running it would reset the size to 100% and
   // remeasure; Gecko's layout-dependent MathML widths make that re-fit flap instead of converging.
-  if (host.dataset.fitW === String(cw)) return;
+  if (host.dataset.fitW === String(cw)) {
+    // Ctrl+wheel scales an already fitted formula with the surrounding text.
+    // Its container stays the same width, but it may now scroll sideways.
+    edgeFade(host);
+    return;
+  }
   host.dataset.fitW = String(cw);
   host.dataset.fitGen = String(parseInt(host.dataset.fitGen ?? "0", 10) + 1);
   // The same formula already settled at this width (a re-render while its block streams): take that size, no re-fit.
@@ -110,7 +118,10 @@ function settleFit(host: HTMLElement, cw: number, gen: string, fit: MathFit | un
   let prev = -1, same = 0, ticks = 0;
   const tick = (): void => {
     if (!host.isConnected || host.dataset.fitGen !== gen) return; // gone, or a re-fit took over
-    const sw = host.scrollWidth;
+    // Fit at the normal reading size. Otherwise a new formula would shrink
+    // to cancel the reader's zoom, unlike the equations already on screen.
+    const zoom = Number(host.closest<HTMLElement>(".chat")?.style.getPropertyValue("--chat-zoom")) || 1;
+    const sw = Math.round(host.scrollWidth / Math.max(1, zoom));
     same = sw === prev ? same + 1 : 0;
     prev = sw;
     if ((sw > cw + 1 ? same >= 2 : same >= 10) || ++ticks > 90) {
@@ -193,14 +204,25 @@ function toDom(node: MdNode, rc: RenderCtx): Node {
     }
     case "calloutTitle": return h("span", null, ...kids.map(sub));
     case "ref": return refEl(textOf(node));
+    case "localImage": {
+      const label = textOf(node);
+      if (rc.live || !rc.hooks.image?.load || !attrs.target || !isLocalImageTarget(attrs.target)) {
+        return env.doc.createTextNode(label);
+      }
+      const image = rc.hooks.image;
+      return chatImageCard(label, full => image.load!(attrs.target!, full), image);
+    }
     case "img": {
       const src = safeImageSrc(attrs.src);
+      if (src && !rc.live && rc.hooks.image) return chatImageCard(attrs.alt ?? "", async () => src, rc.hooks.image);
       return src ? h("img", { src, alt: attrs.alt ?? "" }) : env.doc.createTextNode(attrs.alt ?? "");
     }
     case "a": {
       const href = safeHref(attrs.href);
       if (!href) return h("span", null, ...kids.map(sub));
-      return h("a", { href, ...(attrs.title ? { title: attrs.title } : {}), rel: "noopener noreferrer" }, ...kids.map(sub));
+      // Leave inline images inside an external link inert. A copy button must not navigate.
+      const linked = { ...rc, hooks: { ...rc.hooks, image: undefined } };
+      return h("a", { href, ...(attrs.title ? { title: attrs.title } : {}), rel: "noopener noreferrer" }, ...kids.map(k => toDom(k, linked)));
     }
   }
   if (!ALLOWED_TAGS.has(tag)) return h("span", null, ...kids.map(sub));
@@ -214,6 +236,11 @@ function toDom(node: MdNode, rc: RenderCtx): Node {
     else if (k === "align") { if (v === "left" || v === "center" || v === "right") out.setAttribute("align", v); }
     else if (k === "color" || k === "bg") { if (tag === "span" && HEX_COLOR.test(v)) out.style.setProperty(k === "bg" ? "background-color" : "color", v); }
     else out.setAttribute(k, v);
+  }
+  if (tag === "ol") {
+    // Reserve space for the widest marker, even when a list starts at 99 or is nested.
+    const last = Number(out.getAttribute("start") ?? 1) + Math.max(0, kids.length - 1);
+    out.style.setProperty("--marker-digits", `${String(last).length}ch`);
   }
   for (const kid of kids) out.appendChild(sub(kid));
   return out;
@@ -266,7 +293,8 @@ export class MdView {
   set(text: string, streaming: boolean): void {
     if (text.includes("\r")) text = text.replace(/\r\n?/g, "\n");
     this.el.classList.toggle("md--streaming", streaming);
-    if (text === this.text) return;
+    // Streaming may end without a final text delta. Resolve the last block's image links now.
+    if (text === this.text && (streaming || !this.blocks.at(-1)?.live)) return;
     const prev = this.text;
     this.text = text;
 
@@ -280,7 +308,7 @@ export class MdView {
       else from = last.start;
     } else this.refDefs = REF_DEF.test(text);
 
-    const tokens = lexBlocks(text.slice(from));
+    const tokens = lexBlocks(text.slice(from), streaming);
     const fresh: { tok: Token; start: number; key: string }[] = [];
     let off = from;
     for (const t of tokens) {

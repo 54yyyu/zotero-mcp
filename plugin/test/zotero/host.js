@@ -29,6 +29,7 @@ async function main(ctx) {
   Zotero.Prefs.set("extensions.zotero-chat.settings", JSON.stringify({ model: { codex: "gpt-6-luna" } }), true);
   const s2 = host.getSettings();
   check(s2.model.codex === "" || s2.model.codex === "gpt-6-luna", "reads");
+  check(s2.auth.antigravity === "subscription" && s2.model.antigravity === "" && s2.translateModel.antigravity === "", "older preferences gain Antigravity defaults");
   await host.resetSettings();
   const s3 = host.getSettings();
   check(s3.backend === "claude-code" && s3.model.codex === "" && s3.mode["claude-code"] === "" && s3.prompts.length === 4, "reset returns the defaults");

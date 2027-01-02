@@ -6,6 +6,7 @@ const level = (id: string, name: string, description?: string) => ({ id, name, .
 
 export const CATALOGS: Record<BackendId, Catalog> = {
   custom: { models: [], modes: [], efforts: [] },
+  antigravity: { models: [], modes: [], efforts: [] },
   "claude-code": {
     models: [
       level("opus", "Claude Opus", "Most capable, slower"),
@@ -82,10 +83,10 @@ export function bigPiCatalog(): Catalog {
 export function defaultSettings(): PanelSettings {
   return {
     backend: "claude-code",
-    model: { "claude-code": "", codex: "", pi: "", opencode: "" },
-    mode: { "claude-code": "", codex: "", pi: "", opencode: "" },
-    effort: { "claude-code": "", codex: "", pi: "", opencode: "" },
-    auth: { "claude-code": "subscription", codex: "subscription", pi: "subscription", opencode: "subscription" },
+    model: { "claude-code": "", codex: "", pi: "", opencode: "", antigravity: "" },
+    mode: { "claude-code": "", codex: "", pi: "", opencode: "", antigravity: "" },
+    effort: { "claude-code": "", codex: "", pi: "", opencode: "", antigravity: "" },
+    auth: { "claude-code": "subscription", codex: "subscription", pi: "subscription", opencode: "subscription", antigravity: "subscription" },
     prompts: [
       { id: "p1", title: "Detailed summary", text: "Write a detailed summary of this paper.", slot: 1 },
       { id: "p2", title: "Short summary", text: "Summarize this paper in five sentences.", slot: 2 },
@@ -94,7 +95,7 @@ export function defaultSettings(): PanelSettings {
     ],
     followFocus: true, attachSelection: true, attachAreas: true,
     enterToSend: true, showThinking: true, expandTools: false, showUsage: false, openAtStart: false, welcomed: true, scrollOnSend: true, titleSource: "agent", chatFolder: "",
-    translate: true, translateTo: "en", translateModel: { "claude-code": "", codex: "", pi: "", opencode: "" }, uiLanguage: "",
+    translate: true, translateTo: "en", translateModel: { "claude-code": "", codex: "", pi: "", opencode: "", antigravity: "" }, uiLanguage: "",
     appearance: { ...DEFAULT_APPEARANCE },
   };
 }

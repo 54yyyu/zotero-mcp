@@ -156,7 +156,7 @@ export function fill(card: HTMLElement, src: string, opts: DiagramOpts, lang: Di
   let noteEl: HTMLElement | null = null;
   const noteBtn = (save: NonNullable<DiagramOpts["saveNote"]>) => btn(t("diagram.note"), "note", async (b) => {
     b.setAttribute("disabled", "");
-    const st = await trySave(async () => save({ ...(title ? { title } : {}), markdown: fence(src, lang), images: [await pngOf(src, accent(), lang)] }));
+    const st = await trySave(() => save({ ...(title ? { title } : {}), markdown: fence(src, lang), images: async () => [await pngOf(src, accent(), lang)] }));
     b.removeAttribute("disabled");
     if ("ok" in st) done(b, true);
     noteEl?.remove();

@@ -39,11 +39,11 @@ async function main(ctx) {
   const rich = await say(`SCENARIO:rich ATT=${att.key}`);
   rich.querySelector('button[aria-label="Save as a Zotero note"]').click();
   const note1 = await ctx.waitFor(() => notesOf(parent)[0], "a child note of the reader's parent");
-  await ctx.waitFor(() => rich.querySelector(".noteline"), "the footer confirms");
+  await ctx.waitFor(() => rich.querySelector(".noteline .lnk"), "the footer confirms");
   const html1 = note1.getNote();
   out.answerNote = { key: note1.key, title: note1.getNoteTitle(), bytes: html1.length };
   check(note1.parentID === parent.id, "the note is a child of the paper");
-  check(note1.getNoteTitle() === `SCENARIO:rich ATT=${att.key}`, "the question is the title: " + note1.getNoteTitle());
+  check(note1.getNoteTitle().includes("Test paper for notes") && html1.includes(`<h2>SCENARIO:rich ATT=${att.key}</h2>`), "paper title and unedited question");
   check(/^<div data-schema-version="9">/.test(html1), "math schema: " + html1.slice(0, 60));
   check(html1.includes('<span class="math">$1.50$</span>'), "inline math as the editor's math node");
   check(html1.includes('<span class="math">$\\displaystyle \\text{callback}'), "display math inside a sentence stays inline");
@@ -69,23 +69,23 @@ async function main(ctx) {
   await ctx.waitFor(() => dg.querySelectorAll(".dg .dg__fig svg").length === 3, "three diagrams");
   dg.querySelectorAll('.dg button[aria-label="Add to a note"]')[0].click();
   // images are imported first (they belong to the saved note), the HTML that points at them is written last
-  const note2 = await ctx.waitFor(() => notesOf(parent).find((n) => n.id !== note1.id && n.getNote().includes("data-attachment-key")), "the diagram note with its image", 20000);
+  const note2 = await ctx.waitFor(() => notesOf(parent).find((n) => n.id === note1.id && n.getNote().includes("data-attachment-key")), "the diagram appended to the notebook", 20000);
   await ctx.waitFor(() => dg.querySelector(".dg .noteline"), "the card confirms");
   const html2 = note2.getNote();
   const img = embedded(note2)[0];
   const imgPath = await img.getFilePathAsync();
   const bytes = await IOUtils.read(imgPath);
   out.diagramNote = { title: note2.getNoteTitle(), image: { key: img.key, linkMode: img.attachmentLinkMode, type: img.attachmentContentType, bytes: bytes.length } };
-  check(note2.getNoteTitle() === "From question to cited answer", "the drawing's title is the note's: " + note2.getNoteTitle());
+  check(html2.includes("<h2>From question to cited answer</h2>") && html2.includes("<table>"), "drawing has a heading; original text preserved");
   check(img.attachmentLinkMode === Zotero.Attachments.LINK_MODE_EMBEDDED_IMAGE && img.parentID === note2.id, "an embedded-image attachment of the note");
   check(img.attachmentContentType === "image/png" && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes.length > 20000, "a real PNG file: " + bytes.length);
   check(new RegExp(`<img data-attachment-key="${img.key}" width="360" height="132">`).test(html2), "the note points at it: " + html2.slice(0, 200));
 
   // the whole answer: three drawings, three images, in order
   dg.querySelector('.foot button[aria-label="Save as a Zotero note"]').click();
-  const note3 = await ctx.waitFor(() => notesOf(parent).find((n) => n.getNote().split("data-attachment-key").length === 4), "the answer note with three images", 20000);
+  const note3 = await ctx.waitFor(() => notesOf(parent).find((n) => n.id === note1.id && n.getNote().split("data-attachment-key").length === 5), "three more images appended", 20000);
   const keys = [...note3.getNote().matchAll(/data-attachment-key="([A-Z0-9]{8})"/g)].map((m) => m[1]);
-  check(keys.length === 3 && keys.every((k) => embedded(note3).some((a) => a.key === k)), "three images, each referenced: " + keys);
+  check(notesOf(parent).length === 1 && keys.length === 4 && keys.every((k) => embedded(note3).some((a) => a.key === k)), "four images in one note, each referenced: " + keys);
 
   // the editor shows the embedded image (it resolves data-attachment-key itself)
   (await ctx.waitFor(() => dg.querySelector(".foot .noteline .lnk"), "the footer confirms")).click(); // the HTML is stored a moment before the line paints

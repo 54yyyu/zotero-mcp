@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ChatEvent } from "../../src/types.ts";
-import { answerText, applyEvent, emptyTranscript, promptFor, replay } from "../../src/ui/transcript.ts";
+import { answerText, applyEvent, emptyTranscript, promptFor, replay, textsOf } from "../../src/ui/transcript.ts";
+import { toSegs } from "../../src/ui/parts.ts";
 import type { AssistantMessage, TranscriptState } from "../../src/ui/transcript.ts";
 
 const asst = (s: TranscriptState, id: string) => s.messages.find((m) => m.role === "assistant" && m.id === id) as AssistantMessage;
@@ -40,6 +41,36 @@ test("a turn folds into one assistant message with ordered blocks", () => {
   assert.equal(a.stop, "end_turn");
   assert.equal(a.usage?.inputTokens, 10);
   assert.equal(s.running, null);
+});
+
+test("steers stay in order inside one turn without becoming answer text, a tool or a retry prompt", () => {
+  const events: ChatEvent[] = [
+    { t: "user", id: "q", text: "Read this", chips: [] },
+    { t: "turn_start", turn: "a" },
+    { t: "text", turn: "a", delta: "Before" },
+    { t: "tool", turn: "a", id: "x", kind: "read", status: "done", title: "Read" },
+    { t: "steer", turn: "a", text: "<b>first</b>" },
+    { t: "steer", turn: "a", text: "**second**" },
+    { t: "thought", turn: "a", delta: "hidden" },
+    { t: "tool", turn: "a", id: "y", kind: "read", status: "done", title: "Read more" },
+    { t: "text", turn: "a", delta: "After" },
+    { t: "turn_end", turn: "a", stop: "end_turn" },
+  ];
+  const before = replay(events.slice(0, 4));
+  const live = applyEvent(before, events[4]!);
+  assert.equal(asst(before, "a").blocks.length, 2);
+  assert.equal(live.running, "a");
+  const state = replay(events.slice(5), live);
+  assert.deepEqual(state, replay(events));
+  assert.equal(state.running, null);
+  assert.equal(state.messages.length, 2);
+  assert.equal(promptFor(state, "a")?.text, "Read this");
+  const reply = asst(state, "a");
+  const segs = toSegs(reply.blocks, false);
+  assert.deepEqual(segs.map(s => s.kind), ["text", "steps", "steer", "steer", "steps", "text"]);
+  assert.deepEqual(segs.flatMap(s => s.kind === "steer" ? [s.block.text] : []), ["<b>first</b>", "**second**"]);
+  assert.deepEqual(textsOf(reply), ["Before", "After"]);
+  assert.equal(answerText(reply), "Before\n\nAfter");
 });
 
 test("tool, plan and permission events upsert by id without moving", () => {

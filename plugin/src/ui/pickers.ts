@@ -9,6 +9,8 @@ import { t } from "../i18n.ts";
 
 export interface AgentChoice { id: BackendId; label: string; available?: boolean | undefined; reason?: string | undefined }
 export interface Choices {
+  /** null means Codex on subscription, but this model has not advertised Fast. */
+  fast?: boolean | null;
   backend: BackendId;
   agents: AgentChoice[];
   models: ModelOption[]; model?: string | undefined;
@@ -19,7 +21,7 @@ export interface Choices {
   defaultEffort?: string | undefined;
   modes: ModeOption[]; mode?: string | undefined;
 }
-export type PickKind = "model" | "effort" | "mode";
+export type PickKind = "model" | "effort" | "mode" | "fast";
 
 interface PickerOpts {
   /** The backend's choices; may start the agent or wait for its catalog. */
@@ -74,11 +76,13 @@ export class Pickers {
     const model = cur ? shortName(cur) : c.model || t("pick.defaultModel");
     const effort = c.efforts.length && c.effort ? nameOf(c.efforts, c.effort, "") : "";
     const mode = nameOf(c.modes, c.mode, t("pick.mode"));
-    setKids(this.buttons.model, h("span.pick__t", null, model), effort ? h("span.pick__e", null, effort) : null, icon("chevDown", "pick__chev"));
+    setKids(this.buttons.model, h("span.pick__t", null, model), effort ? h("span.pick__e", null, effort) : null, c.fast ? icon("bolt") : null, icon("chevDown", "pick__chev"));
     setKids(this.buttons.mode, icon("shield"), h("span.pick__t", null, mode));
     this.buttons.mode.hidden = c.modes.length === 0;
     this.buttons.mode.className = `pick pick--mode pick--m-${c.mode ?? "default"}`;
     this.buttons.model.setAttribute("aria-label", effort ? t("pick.modelLabelEffort", { model, effort }) : t("pick.modelLabel", { model }));
+    if (c.fast) this.buttons.model.setAttribute("aria-label", this.buttons.model.getAttribute("aria-label") + ", Fast");
+    this.buttons.model.title = t("pick.modelTitle") + (c.fast ? " · Fast" : "");
     this.buttons.mode.setAttribute("aria-label", t("pick.modeLabel", { mode }));
     if (this.agentsEl) this.paintAgents();
   }
@@ -268,10 +272,18 @@ export class Pickers {
     }
     if (gen !== this.gen) return;
     this.set(c);
-    setKids(body, this.models(c), c.efforts.length ? this.effort(c) : null,
+    setKids(body, c.fast === undefined ? null : this.speed(c.fast), this.models(c), c.efforts.length ? this.effort(c) : null,
       !c.models.length && !c.efforts.length ? h("div.menu__note", null, t("pick.noChoice")) : null);
     this.place();
     if (focusCurrent) (body.querySelector('[aria-checked="true"]') as HTMLElement | null)?.focus();
+  }
+
+  private speed(fast: boolean | null): HTMLElement {
+    return h("button.menu__item", { type: "button", role: "switch", "aria-checked": String(fast === true), disabled: fast === null, dataset: { stop: "" },
+      onclick: () => { this.close(); this.buttons.model.focus(); this.opts.pick("fast", fast ? "off" : "on"); } },
+      icon("bolt"), h("span.menu__tx", null, h("span.menu__t", null, "Fast"),
+        h("span.menu__d", null, t(fast === null ? "pick.fastMissing" : "pick.fastHint"))),
+      fast ? icon("check") : null);
   }
 
   /** The models. Choosing the agent's default saves no choice (""), so the panel keeps following the agent. */

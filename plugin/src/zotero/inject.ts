@@ -47,39 +47,68 @@ export function injectPanel(win: any, load: (shadow: ShadowRoot) => Panel, prefs
   // The panel: a vbox sibling of the deck, with a drag handle on its left edge.
   const panel = doc.createXULElement("vbox");
   panel.id = "zmc-panel";
-  panel.style.cssText = `flex: 0 0 auto; width: ${width}px; min-width: ${MIN_W}px; max-width: ${MAX_W}px; position: relative; overflow: hidden; border-inline-start: 1px solid var(--fill-quinary, rgba(128,128,128,.25));`;
+  // The reader and the notes pane have their own minimum widths. Let flexbox borrow space from
+  // our preferred width and give it back when notes close. Below all three minima, keep the
+  // composer reachable at the window edge without changing Zotero's own splitters or preferences.
+  panel.style.cssText = `box-sizing: border-box; flex: 0 1 auto; width: ${width}px; min-width: min(${MIN_W}px, 100%); max-width: min(${MAX_W}px, 100%); position: relative; overflow: hidden; border-inline-start: 1px solid var(--fill-quinary, rgba(128,128,128,.25));`;
   const surface = doc.createElementNS(XHTML, "div");
   surface.id = "zmc-root";
   surface.style.cssText = "flex: 1 1 auto; min-height: 0; width: 100%; display: flex; flex-direction: column;";
   const shadow = surface.attachShadow({ mode: "open" });
   const handle = doc.createElementNS(XHTML, "div");
   handle.id = "zmc-resize";
-  handle.style.cssText = "position: absolute; inset-block: 0; inset-inline-start: -3px; width: 7px; cursor: col-resize; z-index: 10;";
+  handle.style.cssText = "position: absolute; inset-block: 0; inset-inline-start: -3px; width: 7px; cursor: col-resize; touch-action: none; z-index: 10;";
   panel.append(surface, handle);
   row.appendChild(panel);
 
   handle.addEventListener("pointerdown", (e: PointerEvent) => {
+    if (e.button !== 0 || !e.isPrimary) return;
     handle.setPointerCapture(e.pointerId);
     const startX = e.screenX, startW = panel.getBoundingClientRect().width;
+    const before = panel.style.width;
+    const dir = win.getComputedStyle(panel).direction === "rtl" ? -1 : 1;
     const move = (m: PointerEvent) => {
-      const w = Math.min(MAX_W, Math.max(MIN_W, startW + (startX - m.screenX)));
-      panel.style.width = `${w}px`;
+      if (m.pointerId !== e.pointerId) return;
+      const dx = (startX - m.screenX) * dir;
+      const w = Math.min(MAX_W, Math.max(MIN_W, Math.round(startW + dx)));
+      panel.style.width = dx ? `${w}px` : before;
     };
-    const up = () => {
+    const up = (end: PointerEvent) => {
+      if (end.pointerId !== e.pointerId) return;
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", up);
-      prefs.set("width", Math.round(panel.getBoundingClientRect().width));
+      handle.removeEventListener("lostpointercapture", up);
+      if (end.type !== "pointerup") panel.style.width = before;
+      else if (panel.style.width !== before) prefs.set("width", parseInt(panel.style.width, 10));
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
+    handle.addEventListener("lostpointercapture", up);
   });
 
   // Whenever the panel's width changes (opening, dragging), once pdf.js has laid out at the new size, refit a fixed zoom;
   // and when a tab is shown, since a reader in the background was not laid out while the panel moved.
   let refit = 0;
   const later = () => { win.clearTimeout(refit); refit = win.setTimeout(refitReaders, 150); };
-  const resizes = new win.ResizeObserver(later);
+  // A XUL row can overflow its viewport even with sticky positioning. At the
+  // minimum width align the visible edge explicitly without resizing the reader.
+  let inset = 0;
+  const align = () => {
+    if (panel.hidden) return;
+    const bounds = row.getBoundingClientRect(), rect = panel.getBoundingClientRect();
+    const rtl = win.getComputedStyle(panel).direction === "rtl";
+    const excess = rtl ? Math.max(0, bounds.left) - rect.left : rect.right - Math.min(win.innerWidth, bounds.right);
+    const next = Math.max(0, Math.round(inset + excess));
+    if (next === inset) return;
+    inset = next;
+    panel.style.insetInlineEnd = inset ? `${inset}px` : "";
+    panel.style.zIndex = inset ? "2" : "";
+  };
+  const resizes = new win.ResizeObserver(() => { align(); later(); });
   resizes.observe(panel);
+  resizes.observe(row);
+  for (const sibling of row.children) if (sibling !== panel) resizes.observe(sibling);
+  win.addEventListener("resize", align);
   const tabs = Zotero.Notifier.registerObserver({ notify: (event: string) => { if (event === "select" && open) later(); } }, ["tab"], "zmc-refit");
 
   // The close button inside the panel (ui/ has no other way to reach us).
@@ -138,6 +167,7 @@ export function injectPanel(win: any, load: (shadow: ShadowRoot) => Panel, prefs
       win.removeEventListener("keydown", onKey, true);
       win.clearTimeout(refit);
       resizes.disconnect();
+      win.removeEventListener("resize", align);
       Zotero.Notifier.unregisterObserver(tabs);
       panelApi?.dispose();
       button.remove();

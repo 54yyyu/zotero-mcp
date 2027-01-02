@@ -2,11 +2,13 @@
 // One warm, locked session of the user's current backend (StartOpts.locked: no tools, no settings, the translator prompt
 // as its whole system prompt), in a folder of its own: never the chat's folder, history or brief. It is started on the first
 // request, reused, and closed after IDLE_MS, after MAX_TURNS (its history only grows), or when the backend, model, sign-in
-// or language changes. Every permission request is refused.
+// or language changes. Every permission request is refused. Antigravity uses an isolated, single-request text process
+// instead: its ACP session cannot be locked down.
 import type { AgentRuntime, AgentSession, BackendId, Catalog, ChatEvent, PanelSettings } from "../types.ts";
 import { pickLowEffort, pickTranslateModel, translatorPrompt } from "../agent/index.ts";
 import { language } from "../ui/settings-model.ts";
 import { t } from "../i18n.ts";
+import { usesClaudeProfile } from "./claude-profile.ts";
 
 const IDLE_MS = 5 * 60_000;
 const MAX_TURNS = 20;
@@ -44,19 +46,24 @@ export function createTranslator(o: {
   env(s: PanelSettings): Promise<Record<string, string>>;
   /** A catalog already read (the open panel's): lets the first start name its model up front. Never read just for this. */
   known?(b: BackendId): Catalog | undefined;
+  /** No ACP fallback for Antigravity, even if the text-only agent fails to start. */
+  antigravity?(prompt: string, model?: string): { answer: Promise<string | null>; cancel(): void };
 }): Translator {
   /** `to`: the language it translates into; `setting`: the language setting when it started (a change closes it). */
   type Warm = { key: string; to: string; setting: string; session: AgentSession; turns: number };
   let warm: Warm | null = null;
   let opening: { key: string; p: Promise<Warm> } | null = null;
   let running: AgentSession | null = null;
+  let agy: { key: string; cancel(): void } | null = null;
+  let generation = 0;
   let chain: Promise<unknown> = Promise.resolve();
   let idle: ReturnType<typeof setTimeout> | undefined;
   let started = 0, refused = 0, failedAt = 0, disposed = false;
   /** The model picked last time, per backend: a later start names it up front instead of switching after session/new. */
   const picked = new Map<BackendId, string>();
 
-  const keyOf = (s: PanelSettings, to: string) => [s.backend, s.translateModel[s.backend] ?? "", s.model[s.backend] ?? "", s.auth[s.backend], to].join("|");
+  const useProfile = (s: PanelSettings) => s.backend === "claude-code" && usesClaudeProfile(s);
+  const keyOf = (s: PanelSettings, to: string) => [s.backend, s.translateModel[s.backend] ?? "", s.model[s.backend] ?? "", s.auth[s.backend], useProfile(s), to].join("|");
   const arm = () => { clearTimeout(idle); idle = setTimeout(() => void close(), IDLE_MS); };
 
   const close = async (): Promise<void> => {
@@ -69,7 +76,7 @@ export function createTranslator(o: {
   async function open(s: PanelSettings, to: string): Promise<AgentSession> {
     const b = s.backend;
     const known = o.known?.(b);
-    const model = s.translateModel[b] || picked.get(b) || (known ? pickTranslateModel(known.models, s.model[b]) : undefined);
+    const model = useProfile(s) ? undefined : s.translateModel[b] || picked.get(b) || (known ? pickTranslateModel(known.models, s.model[b]) : undefined);
     const session = await o.runtime.start({
       backend: b, cwd: await o.cwd(), brief: translatorPrompt(language(to).name), locked: true, ephemeral: true,
       auth: s.auth[b], env: await o.env(s), ...(model ? { model } : {}),
@@ -77,7 +84,7 @@ export function createTranslator(o: {
     started++;
     // Only what could not be named up front: the model (first start, no catalog known), then the lightest reasoning.
     // No permission mode: a locked session has no tools (Claude, pi) or a read-only sandbox (Codex).
-    const pick = model ?? pickTranslateModel(session.models(), s.model[b]);
+    const pick = useProfile(s) ? undefined : model ?? pickTranslateModel(session.models(), s.model[b]);
     if (pick && pick !== session.currentModel()) await session.setModel(pick).catch(() => undefined);
     if (pick && !s.translateModel[b]) picked.set(b, pick);
     const effort = pickLowEffort(session.efforts());
@@ -98,7 +105,7 @@ export function createTranslator(o: {
     if (warm) return warm;
     if (!opening) {
       const p = open(s, to).then(async (session) => {
-        if (disposed) { await session.close(); throw new Error("closed"); }
+        if (disposed || key !== keyOf(o.settings(), to)) { await session.close(); throw new Error(t("tr.couldNot")); }
         arm();
         return (warm = { key, to, setting: s.translateTo, session, turns: 0 });
       });
@@ -108,16 +115,39 @@ export function createTranslator(o: {
     return opening.p;
   }
 
-  async function run(req: TranslateRequest): Promise<void> {
+  async function run(req: TranslateRequest, id: number, key: string): Promise<void> {
+    if (disposed || id !== generation) return;
     const s = o.settings();
+    // Never hand a queued selection to a different provider if the user changed sign-in meanwhile.
+    if (!s.translate || key !== keyOf(s, s.translateTo)) return;
     const to = req.to ?? s.translateTo;
     clearTimeout(idle);
+    if (s.backend === "antigravity") {
+      if (warm) void close();
+      if (s.auth.antigravity !== "subscription" || !o.antigravity) throw new Error(t("tr.couldNot"));
+      const known = o.known?.(s.backend);
+      const model = s.translateModel.antigravity || (known ? pickTranslateModel(known.models, s.model.antigravity) : s.model.antigravity || undefined);
+      const prompt = translatorPrompt(language(to).name) + "\n\n" + JSON.stringify({ text: req.text });
+      let result: string | null;
+      try {
+        const job = o.antigravity(prompt, model);
+        agy = { key, cancel: job.cancel };
+        started++;
+        result = await job.answer;
+      } catch { result = null; }
+      finally { agy = null; }
+      if (disposed || id !== generation) return;
+      if (!result?.trim()) throw new Error(t("tr.couldNot"));
+      req.onText(result);
+      return;
+    }
     let w: Warm;
     try {
       w = await session(s, to);
     } catch (e) {
       throw new Error(t("tr.startFailed", { error: e instanceof Error ? e.message : String(e) })); // node missing, signed out, no answer
     }
+    if (disposed || id !== generation) { if (warm) arm(); return; }
     const turn = w.session;
     let text = "", notice = "", stop = "";
     const off = turn.on((ev: ChatEvent) => {
@@ -143,27 +173,34 @@ export function createTranslator(o: {
     if (!text.trim()) throw new Error(t("tr.empty"));
   }
 
+  function cancel(): void {
+    generation++;
+    agy?.cancel();
+    if (running) void running.cancel();
+  }
+
   return {
     translate(req) {
       // One at a time: a newer selection's request stops the one running (its popup is gone).
-      if (running) void running.cancel();
-      const p = chain.then(() => run(req));
+      cancel();
+      const id = generation, s = o.settings();
+      const key = keyOf(s, s.translateTo);
+      const p = chain.then(() => run(req, id, key));
       chain = p.catch(() => undefined);
       return p;
     },
     preload() {
       const s = o.settings();
-      if (disposed || !s.translate || warm || opening || running || Date.now() - failedAt < 60_000) return;
+      if (disposed || !s.translate || s.backend === "antigravity" || agy || warm || opening || running || Date.now() - failedAt < 60_000) return;
       session(s, s.translateTo).catch(() => { failedAt = Date.now(); });
     },
-    cancel() {
-      if (running) void running.cancel();
-    },
+    cancel,
     settingsChanged() {
       const s = o.settings();
+      if (agy && (!s.translate || agy.key !== keyOf(s, s.translateTo))) cancel();
       if (warm && (warm.key !== keyOf(s, warm.to) || warm.setting !== s.translateTo)) void close();
     },
     stats: () => ({ started, refused, session: warm?.session ?? null }),
-    dispose() { disposed = true; return close(); },
+    dispose() { disposed = true; cancel(); return close(); },
   };
 }

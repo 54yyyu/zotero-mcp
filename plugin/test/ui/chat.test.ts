@@ -1,5 +1,5 @@
 // The conversation (ui/chat.ts) against a real session: AcpAgentSession over the mock agent, through the runtime.
-// What is checked here is what happens around a session's edges: a new chat while an answer streams, a saved chat
+// What is checked here is what happens around a session's edges: an explicit reset while an answer streams, a saved chat
 // reopened when its agent session cannot be, and settings changed while the session is still starting.
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
@@ -71,25 +71,26 @@ const answer = (chat: Chat): string => chat.tr.messages.flatMap((m) => (m.role =
 const errors = (chat: Chat) => chat.tr.messages.filter((m) => m.role === "notice" && m.level !== "info");
 const old = (backend: SavedSession["backend"], agentSessionId: string): SavedSession => ({ id: `saved-${agentSessionId}`, title: "an earlier chat", backend, cwd: "", agentSessionId, updatedAt: 1 });
 
-describe("a new chat while an answer streams", () => {
-  it("leaves the chat behind saved as stopped, with no error, and the new chat empty", async () => {
+// Switching conversations goes through Conversations (conversations.test.ts) and preserves active prompts.
+describe("explicitly resetting a Chat instance", () => {
+  it("records a cancellation without an error and empties the transcript", async () => {
     const { chat, saved } = rig();
     const sending = chat.send("SCENARIO:slow", []);
     await waitFor(() => answer(chat).includes("tick1"), 5000, "the answer to start streaming");
     const id = chat.saved!.id;
     await chat.reset();
-    assert.equal(chat.tr.messages.length, 0, "the new chat is empty at once");
+    assert.equal(chat.tr.messages.length, 0, "the transcript is empty at once");
     assert.equal(chat.busy, false);
     await sending;
     await chat.closeSession(); // the old agent is gone by now
     const events = saved.get(id)!;
     assert.deepEqual(notices(events, "error"), [], "closing the session is not an error of the chat left behind");
     assert.deepEqual(events.at(-1), { t: "turn_end", turn: (events.at(-1) as { turn: string }).turn, stop: "cancelled" });
-    assert.equal(chat.tr.messages.length, 0, "nothing of the old answer reached the new chat");
+    assert.equal(chat.tr.messages.length, 0, "nothing of the old answer arrived after reset");
     assert.equal(chat.busy, false);
   });
 
-  it("does not cancel a message sent in the new chat right away", async () => {
+  it("does not cancel a message sent immediately after reset", async () => {
     const { chat } = rig();
     const first = chat.send("SCENARIO:slow", []);
     await waitFor(() => answer(chat).includes("tick1"), 5000, "the answer to start streaming");
@@ -101,7 +102,7 @@ describe("a new chat while an answer streams", () => {
     assert.equal(chat.busy, false);
   });
 
-  it("a new chat while the session is still starting sends nothing and shows nothing", async () => {
+  it("a reset during startup sends nothing and shows nothing", async () => {
     const r = rig();
     const release = r.hold();
     const sending = r.chat.send("hi", []);

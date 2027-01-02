@@ -12,7 +12,8 @@
 import type { AgentSession, BackendId, ChatEvent, ModeOption, ModelOption, PermissionOption, PromptInput, StartOpts, ToolKind, ToolStatus, Usage } from "../types.ts";
 import type { AcpClient, InitializeResult } from "./acp.ts";
 import type { BackendSpec } from "./backends.ts";
-import { withBrief } from "./brief.ts";
+import { isPromptEchoTitle, withBrief } from "./brief.ts";
+import { atLeast } from "./bridges.ts";
 import { JsonRpcError, MethodNotFound, ResumeError } from "./jsonrpc.ts";
 import { t } from "../i18n.ts";
 
@@ -36,6 +37,8 @@ interface Offers {
   effortConfigId?: string;
   /** Suffix-style backends (codex): the levels each base model comes in, in the bridge's order. */
   levels?: Map<string, string[]>;
+  /** codex-acp only advertises this option on models with the fast speed tier. */
+  fast?: { on: boolean; booleanValue: boolean };
 }
 
 const TOOL_KINDS: ToolKind[] = ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"];
@@ -155,6 +158,12 @@ function splitLevel(id: string): [string, string] | null {
 
 function readCatalog(res: Obj, backend: BackendSpec): Offers {
   const cat: Offers = { models: [], modes: [], efforts: [] };
+  if (backend.id === "codex") {
+    const fast = objs(res["configOptions"]).find((o) => o["id"] === "fast-mode");
+    const value = fast?.["currentValue"];
+    if (typeof value === "boolean") cat.fast = { on: value, booleanValue: true };
+    else if (value === "on" || value === "off") cat.fast = { on: value === "on", booleanValue: false };
+  }
   const modelOpt = configOption(res, "model");
   const modelsBlock = asObj(res["models"]);
   const fromConfig = () => {
@@ -179,7 +188,7 @@ function readCatalog(res: Obj, backend: BackendSpec): Offers {
     if (!cat.models.length) fromModels();
   }
   if (backend.effortVia === "model-suffix") {
-    // Codex has no effort option: its model ids carry the level ("gpt-6-luna[high]"). Models are the
+    // Codex's legacy model ids carry the level ("gpt-6-luna[high]"). Models are the
     // unique bases, efforts the levels found, and set_model gets them recombined.
     const levels = new Map<string, string[]>();
     const bases: ModelOption[] = [];
@@ -264,6 +273,9 @@ export class AcpAgentSession implements AgentSession {
   /** The brief to put ahead of the first prompt (bridges with no system-prompt hook), until it is sent. */
   #firstPromptBrief: string | undefined;
   #catalog: Offers;
+  readonly #codexSubscription: boolean;
+  /** Keep an explicit choice while a model without Fast is selected. */
+  #fastPreference?: boolean;
   #listeners = new Set<(ev: ChatEvent) => void>();
   /** `silent`: a `/compact` the user asked for. Nothing of it is shown; it ends in one notice (compact()). */
   #turn: { id: string; tools: Map<string, ToolState>; costBase: number; produced: boolean; silent?: { compacted: boolean; said: string } } | undefined;
@@ -280,17 +292,35 @@ export class AcpAgentSession implements AgentSession {
   /** pi-acp's startup banner (from session/new `_meta.piAcp.startupInfo`): it may be echoed as a message chunk. */
   #banner: string | undefined;
   #defaultModel: string | undefined;
+  #profileModel?: string;
   #closed = false;
   #cancelled = false;
+  #supportsSteer: boolean;
+  #steering?: Promise<boolean>;
+  #agyPrompts: Promise<Obj | Error | undefined>[] = [];
+  #earlyReply?: ChatEvent[];
+  #continuation?: Promise<void>;
+  #complete?: (failed?: boolean) => void;
+  #resumptions = 0;
+  #waitAfter = 0;
+  #idle = false;
+  #failed = false;
 
-  private constructor(client: AcpClient, spec: BackendSpec, sessionId: string, init: InitializeResult, catalog: Offers, firstPromptBrief: string | undefined) {
+  private constructor(client: AcpClient, spec: BackendSpec, sessionId: string, init: InitializeResult, catalog: Offers, opts: StartOpts) {
     this.#client = client;
     this.#spec = spec;
     this.backend = spec.id;
     this.sessionId = sessionId;
     this.supportsImages = init.agentCapabilities?.promptCapabilities?.image === true;
+    const version = init.agentInfo?.version ?? "";
+    this.#supportsSteer = !opts.locked && (spec.id === "antigravity"
+      ? /^v?\d+\.\d+\.\d+$/.test(version) && atLeast(version, "1.5.0")
+      : (spec.id === "codex" || spec.id === "claude-code") && init._meta?.steering?.supported === true);
+    if (spec.id === "codex" && this.#supportsSteer) void client.exited.then(() => this.#complete?.(true));
     this.#catalog = catalog;
-    this.#firstPromptBrief = firstPromptBrief;
+    if (opts.claudeProfile && spec.id === "claude-code") this.#profileModel = opts.model;
+    this.#firstPromptBrief = spec.briefVia === "first-prompt" && !opts.resumeSessionId ? opts.brief : undefined;
+    this.#codexSubscription = spec.id === "codex" && opts.auth === "subscription";
     client.onUpdate((update, sid) => {
       if (sid === undefined || sid === this.sessionId) this.#onUpdate(update);
     });
@@ -306,9 +336,15 @@ export class AcpAgentSession implements AgentSession {
       const init = await client.initialize();
       // A probe (catalog) must not litter the user's own session list: Claude's SDK takes persistSession: false. A locked
       // session's brief is a string, which replaces Claude Code's own prompt instead of appending to it.
-      const meta = spec.briefVia !== "system-prompt" ? {}
-        : opts.locked ? { _meta: { systemPrompt: opts.brief, claudeCode: { options: { persistSession: false, tools: [], settingSources: [], strictMcpConfig: true } } } }
-        : { _meta: { systemPrompt: { append: opts.brief }, ...(opts.ephemeral ? { claudeCode: { options: { persistSession: false } } } : {}) } };
+      const options = {
+        ...(opts.claudeProfile ? { model: opts.model, settingSources: [] } : {}),
+        ...(opts.ephemeral || opts.locked ? { persistSession: false } : {}),
+        ...(opts.locked ? { tools: [], settingSources: [], strictMcpConfig: true } : {}),
+      };
+      const meta = spec.briefVia !== "system-prompt" ? {} : { _meta: {
+        systemPrompt: opts.locked ? opts.brief : { append: opts.brief },
+        ...(Object.keys(options).length ? { claudeCode: { options } } : {}),
+      } };
       let sessionId: string;
       let res: Obj;
       if (opts.resumeSessionId) {
@@ -329,7 +365,7 @@ export class AcpAgentSession implements AgentSession {
         if (!id) throw new Error("the agent did not return a sessionId from session/new");
         sessionId = id;
       }
-      const session = new AcpAgentSession(client, spec, sessionId, init, readCatalog(res, spec), spec.briefVia === "first-prompt" && !opts.resumeSessionId ? opts.brief : undefined);
+      const session = new AcpAgentSession(client, spec, sessionId, init, readCatalog(res, spec), opts);
       session.#banner = str(asObj(asObj(res["_meta"])?.["piAcp"])?.["startupInfo"]);
       // A resumed session reports the model it had, not the agent's default.
       if (!opts.resumeSessionId) session.#defaultModel = session.currentModel();
@@ -344,6 +380,10 @@ export class AcpAgentSession implements AgentSession {
         await session.setEffort(opts.effort).catch(() => undefined);
       }
       await session.#settle();
+      if (session.#fastEligible && opts.fast !== undefined) {
+        session.#fastPreference = opts.fast;
+        await session.#restoreFast();
+      }
       if (opts.resumeSessionId) session.#scheduleTitlePull(1200); // a list-only backend already has its title; a pushed one ignores this
       return session;
     } catch (e) {
@@ -367,10 +407,11 @@ export class AcpAgentSession implements AgentSession {
   }
 
   models(): ModelOption[] {
+    if (this.#profileModel) return [{ id: this.#profileModel, name: this.#profileModel }];
     return this.#catalog.models;
   }
   currentModel(): string | undefined {
-    return this.#catalog.currentModel;
+    return this.#profileModel ?? this.#catalog.currentModel;
   }
   defaultModel(): string | undefined {
     return this.#defaultModel;
@@ -383,15 +424,44 @@ export class AcpAgentSession implements AgentSession {
   }
 
   efforts(): ModeOption[] {
-    return this.#catalog.efforts;
+    return this.#profileModel ? [] : this.#catalog.efforts;
   }
   currentEffort(): string | undefined {
-    return this.#catalog.currentEffort;
+    return this.#profileModel ? undefined : this.#catalog.currentEffort;
+  }
+
+  // The bridge can report a stored API key even in subscription mode. Its
+  // account label can change after initialize, so check on every read and write.
+  get #fastEligible(): boolean {
+    return this.#codexSubscription && !/api key/i.test(this.account ?? "");
+  }
+
+  currentFast(): boolean | undefined {
+    return this.#fastEligible ? this.#catalog.fast?.on : undefined;
+  }
+
+  async setFast(on: boolean): Promise<void> {
+    const fast = this.#catalog.fast;
+    if (!this.#fastEligible || !fast) throw new Error("Fast mode is unavailable for this session");
+    const value = fast.booleanValue ? on : on ? "on" : "off";
+    const res = asObj(await this.#client.request("session/set_config_option", { sessionId: this.sessionId, configId: "fast-mode", value }));
+    if (res && Array.isArray(res["configOptions"])) this.#take(readCatalog(res, this.#spec), false);
+    if (this.currentFast() !== on) throw new Error("Codex did not confirm the requested Fast mode");
+    this.#fastPreference = on;
+  }
+
+  async #restoreFast(): Promise<void> {
+    const current = this.currentFast();
+    if (current !== undefined && this.#fastPreference !== undefined && current !== this.#fastPreference) {
+      // A refused preference must not prevent loading the conversation. Keep the bridge's actual value.
+      await this.setFast(this.#fastPreference).catch(() => undefined);
+    }
   }
 
   /** What a bridge's fresh `configOptions` / `modes` change in our view. `models`: take the model list and current model too. */
   #take(fresh: Offers, models: boolean): void {
     const c = this.#catalog;
+    c.fast = fresh.fast;
     if (models && fresh.models.length) {
       c.models = fresh.models;
       if (fresh.currentModel) c.currentModel = fresh.currentModel;
@@ -427,12 +497,18 @@ export class AcpAgentSession implements AgentSession {
    * does not serve with -32603 "Unknown ACP ext method", not -32601, so a wrong first call ends the switch.
    */
   #modelVia(): "config_option" | "set_model" {
+    // codex-acp 2.1.1 returns the new model's Fast capability only on the config path.
+    if (this.#fastEligible && this.#catalog.modelConfigId) return "config_option";
     if (this.#catalog.modelSource === "models") return "set_model";
     if (this.#catalog.modelSource === "config") return "config_option";
     return this.#spec.modelVia;
   }
 
   async setModel(id: string): Promise<void> {
+    if (this.#profileModel) {
+      if (id !== this.#profileModel) throw new Error(t("settings.claudeProfileHint"));
+      return;
+    }
     const prevEffort = this.#catalog.currentEffort;
     const target = this.#wire(id, prevEffort);
     const order: ("config_option" | "set_model")[] = this.#modelVia() === "set_model" ? ["set_model", "config_option"] : ["config_option", "set_model"];
@@ -446,6 +522,17 @@ export class AcpAgentSession implements AgentSession {
             : await this.#client.request("session/set_config_option", { sessionId: this.sessionId, configId: this.#catalog.modelConfigId ?? "model", value: target.base });
         const o = asObj(res);
         const fresh = o && Array.isArray(o["configOptions"]) ? readCatalog(o, this.#spec) : undefined;
+        if (this.#fastEligible) {
+          // The config response lists base models only. Keep the suffixes from session/new for the effort picker.
+          if (fresh) this.#take(fresh, false);
+          else this.#catalog.fast = undefined;
+          this.#catalog.currentModel = fresh?.currentModel ?? target.base;
+          const actual = via === "config_option" && o ? str(configOption(o, "thought_level")?.["currentValue"]) : target.level;
+          this.#catalog.currentEffort = actual;
+          if (target.level && actual !== target.level) await this.setEffort(target.level);
+          await this.#restoreFast();
+          return;
+        }
         if (via === "config_option" && fresh) {
           // The bridge says which option the id landed on (claude: "claude-sonnet-5-5" -> "sonnet"), and
           // which efforts that model has.
@@ -495,6 +582,11 @@ export class AcpAgentSession implements AgentSession {
   }
 
   #emit(ev: ChatEvent): void {
+    // An immediate follow-up can stream before the steering acknowledgement.
+    if (this.#earlyReply && (ev.t === "text" || ev.t === "thought")) {
+      this.#earlyReply.push(ev);
+      return;
+    }
     const turn = this.#turn;
     if (turn?.silent) {
       if (ev.t === "text") turn.silent.said += ev.delta;
@@ -512,11 +604,94 @@ export class AcpAgentSession implements AgentSession {
     }
   }
 
+  get canSteer(): boolean {
+    return this.#supportsSteer && !!this.#turn && !this.#turn.silent && !this.#closed && !this.#cancelled && !this.#idle;
+  }
+
+  async steer(text: string): Promise<boolean> {
+    if (!this.canSteer || !this.#turn || this.#steering || !text.trim()) return false;
+    // agy 1.5+ steers via another prompt on this session. Its response can
+    // arrive at turn end, so keep streaming and allow further instructions.
+    if (this.backend === "antigravity") {
+      this.#agyPrompts.push(this.#sendAgySteer(text));
+      this.#emit({ t: "steer", turn: this.#turn.id, text });
+      return true;
+    }
+    const pending: ChatEvent[] = this.#earlyReply = [];
+    this.#steering = this.#sendSteer(this.#turn.id, text);
+    try { return await this.#steering; }
+    catch (e) { if (e instanceof JsonRpcError) return false; throw e; }
+    finally {
+      this.#steering = this.#earlyReply = undefined;
+      for (const ev of pending) this.#emit(ev);
+    }
+  }
+
+  async #sendAgySteer(text: string): Promise<Obj | Error | undefined> {
+    // The composer may already contain another draft. Keep the original
+    // instruction in the transcript and never repeat an uncertain delivery.
+    const warn = (rejected: boolean) => {
+      if (!this.#cancelled && !this.#closed) {
+        this.#emit({ t: "notice", level: "warn", message: t(rejected ? "chat.steerRejected" : "chat.steerUnknown"), hint: text });
+      }
+    };
+    try {
+      const reply = asObj(await this.#client.requestUnbounded("session/prompt", {
+        sessionId: this.sessionId, prompt: [{ type: "text", text }],
+      }));
+      if (typeof reply?.["stopReason"] === "string") return reply;
+      warn(false);
+      return undefined;
+    } catch (e) {
+      warn(e instanceof JsonRpcError);
+      return e instanceof Error && !(e instanceof JsonRpcError) ? e : undefined;
+    }
+  }
+
+  async #sendSteer(turn: string, text: string): Promise<boolean> {
+    const previous = this.#resumptions;
+    // Claude keeps the original prompt alive for an injected request. If it
+    // already finished, leave the draft with the user: no detached prompt.
+    const claude = this.backend === "claude-code";
+    const reply = await this.#client.request<{ outcome: string }>("_session/steering", {
+      sessionId: this.sessionId, prompt: [{ type: "text", text }],
+      ...(claude ? { _meta: { steering: { idleBehavior: "promptRequired" } } } : {}),
+    });
+    if (this.#turn?.id !== turn || this.#closed || reply?.outcome === "failed") return false;
+    if (claude && reply?.outcome === "promptRequired") return false;
+    if (reply?.outcome !== "injected" && !(this.backend === "codex" && reply?.outcome === "startedNewTurn")) throw new Error("Unknown steering result");
+    this.#emit({ t: "steer", turn, text });
+    // codex-acp may have finished the original turn between the click and
+    // delivery. It then starts the follow-up itself on this same session.
+    // Its reply confirms start, not completion. Wait for that turn's idle
+    // status without ever sending a second prompt or dropping streamed output.
+    if (reply.outcome === "startedNewTurn" && !(this.#resumptions > previous && this.#idle)) {
+      // A second follow-up may be acknowledged before the preceding idle.
+      // Move the target forward without stranding prompt() on its old promise.
+      this.#waitAfter = previous;
+      if (!this.#complete) {
+        this.#continuation = new Promise<void>(resolve => {
+          const finish = (failed = false) => {
+            if (this.#complete !== finish) return;
+            if (!failed && this.#resumptions <= this.#waitAfter && !this.#closed && !this.#cancelled) return;
+            this.#failed = failed;
+            this.#complete = undefined;
+            resolve();
+          };
+          this.#complete = finish;
+        });
+      }
+      if (this.#cancelled) await this.cancel();
+    }
+    return true;
+  }
+
   async prompt(input: PromptInput): Promise<void> {
     if (this.#closed) throw new Error("session is closed");
     if (this.#turn) throw new Error("a turn is already running");
     const turn = { id: `t${++this.#turnCount}-${Date.now().toString(36)}`, tools: new Map<string, ToolState>(), costBase: this.#cost, produced: false };
     this.#turn = turn;
+    this.#idle = this.#failed = false;
     this.#cancelled = false;
     this.#emit({ t: "turn_start", turn: turn.id });
 
@@ -526,12 +701,37 @@ export class AcpAgentSession implements AgentSession {
     for (const img of input.images ?? []) blocks.push({ type: "image", data: img.data, mimeType: img.mime });
 
     let result: Obj | undefined;
+    let agyFailure: Error | undefined;
     try {
-      result = asObj(await this.#client.requestUnbounded("session/prompt", { sessionId: this.sessionId, prompt: blocks }));
+      try {
+        result = asObj(await this.#client.requestUnbounded("session/prompt", { sessionId: this.sessionId, prompt: blocks }));
+      } finally {
+        // A rejected original prompt can still have a live follow-up.
+        while (this.#agyPrompts.length) {
+          const next = await this.#agyPrompts.shift()!;
+          if (next instanceof Error) agyFailure = next;
+          else if (next) result = { ...result, ...next };
+        }
+        while (this.#steering || this.#continuation) {
+          if (this.#steering) await this.#steering.catch(() => false);
+          if (this.#continuation) {
+            const current = this.#continuation;
+            await current;
+            if (this.#continuation === current) this.#continuation = undefined;
+            result = { stopReason: this.#cancelled ? "cancelled" : "end_turn" };
+          }
+        }
+      }
+      if (agyFailure) throw agyFailure;
+      if (this.backend === "antigravity" && this.#cancelled) result = { ...result, stopReason: "cancelled" };
     } catch (e) {
       this.#cancelPending();
       const rpc = e instanceof JsonRpcError ? e : undefined;
       if (rpc) {
+        if (this.backend === "antigravity" && this.#cancelled) {
+          this.#endTurn(turn.id, "cancelled");
+          return;
+        }
         // The bridge is alive and said no (auth, bad request, internal error): a notice, the turn ends.
         this.#emit({ t: "notice", level: "error", message: rpc.rpc.message || rpc.message, ...hintFor(rpc, this.account) });
         this.#endTurn(turn.id, "error");
@@ -550,7 +750,7 @@ export class AcpAgentSession implements AgentSession {
     }
     this.#cancelPending();
     const usage = usageOf(result, this.#cost - turn.costBase, this.#ctx);
-    const stop = stopOf(result?.["stopReason"]);
+    const stop = this.#failed ? "error" : stopOf(result?.["stopReason"]);
     // pi, for one, reports a rejected request (a 400 for a reasoning level the model refuses) as a clean, empty end_turn.
     if (stop === "end_turn" && !turn.produced) {
       this.#emit({ t: "notice", level: "warn", message: t("agent.noAnswer"), hint: t("agent.noAnswerHint") });
@@ -590,7 +790,7 @@ export class AcpAgentSession implements AgentSession {
       const res = asObj(await this.#client.request("session/list", {}));
       // Newest first, and the live session is the one just touched: the first page carries it.
       const title = str(objs(res?.["sessions"]).find((s) => str(s["sessionId"]) === this.sessionId)?.["title"]);
-      if (title && !(via.placeholder?.test(title) ?? false)) {
+      if (title && !isPromptEchoTitle(title) && !(via.placeholder?.test(title) ?? false)) {
         this.#titlePulled = true;
         this.#emit({ t: "session_title", title });
         return;
@@ -633,6 +833,10 @@ export class AcpAgentSession implements AgentSession {
     // "cancelled", and the turn ends "cancelled".
     this.#client.notify("session/cancel", { sessionId: this.sessionId });
     this.#cancelPending();
+    // A detached turn has no prompt reply. Allow final updates to drain, but
+    // a missing idle notification must not leave Stop waiting indefinitely.
+    const finish = this.#complete;
+    if (finish) setTimeout(finish, 1000);
   }
 
   respondPermission(id: string, optionId: string | null): void {
@@ -651,6 +855,7 @@ export class AcpAgentSession implements AgentSession {
 
   async close(): Promise<void> {
     this.#closed = true;
+    this.#complete?.();
     this.#cancelPending();
     await this.#client.close();
   }
@@ -715,11 +920,25 @@ export class AcpAgentSession implements AgentSession {
       return;
     }
     if (kind === "session_info_update") {
+      if (this.backend === "codex" && this.#supportsSteer && this.#turn) {
+        const status = asObj(asObj(asObj(update["_meta"])?.["codex"])?.["threadStatus"])?.["type"];
+        // The original turn may still be starting or changing active flags.
+        // Only an idle -> active transition identifies the next turn.
+        if (status === "active") {
+          if (this.#idle) this.#resumptions++;
+          this.#idle = this.#failed = false;
+        }
+        if (status === "idle" || status === "systemError" || status === "notLoaded") {
+          this.#idle = true;
+          this.#failed = status !== "idle";
+          this.#complete?.(this.#failed);
+        }
+      }
       // The agent's own name for the conversation (often a summary it wrote after the first exchange). A session-level
       // fact, not a turn event: it counts whenever it arrives, and an empty/null title (the protocol's "clear") is ignored —
       // the saved chat's fallback title stays rather than being wiped.
       const title = str(update["title"]);
-      if (title) this.#emit({ t: "session_title", title });
+      if (title && !isPromptEchoTitle(title)) this.#emit({ t: "session_title", title });
       return;
     }
 

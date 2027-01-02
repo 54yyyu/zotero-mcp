@@ -313,6 +313,7 @@ export class FakeHost implements PanelHost {
         { id: "codex", label: "Codex", available: false, reason: "codex is not installed" },
         { id: "pi", label: "pi", available: true },
         { id: "opencode", label: "OpenCode", available: true },
+        { id: "antigravity", label: "Antigravity", available: true },
       ],
       setContext: (k) => { this.ctx = k === "none" ? [] : k === "selection" ? [ITEM_CHIP, SELECTION_CHIP] : k === "area" ? [{ ...ITEM_CHIP, id: "reader:LUND2021", label: "Lundberg 2021 - The G…", ref: { libraryID: 1, itemKey: "LUND2021" } }, AREA_CHIP] : [ITEM_CHIP]; for (const cb of [...this.ctxCbs]) cb(); },
       setTheme: (t) => { this._theme = t; for (const cb of [...this.themeCbs]) cb(); },
@@ -419,13 +420,25 @@ export class FakeHost implements PanelHost {
     }
   }
   async sessions() { await sleep(this.sim.speed ? 120 : 0); return [...this.store.values()].map((s) => s.meta); }
-  async loadEvents(id: string) { return this.store.get(id)?.events ?? []; }
+  async loadEvents(id: string) { return this.store.get(id)?.events.slice() ?? []; }
   async appendEvent(session: SavedSession, ev: ChatEvent) {
-    this.sim.writes.push({ session: session.id, ev });
     const cur = this.store.get(session.id) ?? { meta: session, events: [] };
+    if ((cur.meta.revision ?? 0) !== (session.revision ?? 0)) throw new Error("Chat has changed");
+    this.sim.writes.push({ session: session.id, ev });
     cur.meta = session;
     cur.events.push(ev);
     this.store.set(session.id, cur);
+  }
+  async rewindSession(session: SavedSession, userId: string, expectedUsers: readonly string[]): Promise<ChatEvent[]> {
+    const cur = this.store.get(session.id);
+    if (!cur || session.agentSessionId || session.revision !== (cur.meta.revision ?? 0) + 1) throw new Error("Chat has changed");
+    const ids = cur.events.filter((ev) => ev.t === "user").map((ev) => ev.id);
+    const cut = cur.events.findIndex((ev) => ev.t === "user" && ev.id === userId);
+    if (cut < 0 || new Set(ids).size !== ids.length || ids.length !== expectedUsers.length ||
+      ids.some((id, i) => id !== expectedUsers[i])) throw new Error("Chat has changed");
+    cur.events = cur.events.slice(0, cut);
+    cur.meta = { ...session };
+    return cur.events.slice();
   }
   async deleteSession(id: string) { this.store.delete(id); }
   async renameSession(id: string, title: string) {
@@ -468,7 +481,8 @@ export class FakeHost implements PanelHost {
   async saveNote(n: NoteRequest) {
     await sleep(this.sim.speed ? 150 : 0);
     if (this.sim.noteFails) throw new Error(this.sim.noteFails);
-    const images = (n.images ?? []).map((i) => (i ? { width: i.width, height: i.height, size: i.data.length, png: i.data[0] === 0x89 && i.data[1] === 0x50 } : null));
+    const data = typeof n.images === "function" ? await n.images() : n.images;
+    const images = (data ?? []).map((i) => (i ? { width: i.width, height: i.height, size: i.data.length, png: i.data[0] === 0x89 && i.data[1] === 0x50 } : null));
     this.sim.notes.push({ ...(n.title ? { title: n.title } : {}), markdown: n.markdown, images });
     const key = `NOTE${String(this.sim.notes.length).padStart(4, "0")}`;
     return { noteKey: key, itemKey: "BM2004AB", uri: `zotero://select/library/items/${key}` };
@@ -479,7 +493,7 @@ export class FakeHost implements PanelHost {
   /** What each backend's own CLI takes to continue a session; the folder is quoted for the shell. */
   resumeCommand(s: SavedSession) {
     if (s.backend === "custom") return null;
-    const cmd = { "claude-code": `claude --resume ${s.agentSessionId}`, codex: `codex resume ${s.agentSessionId}`, pi: `pi --session ${s.agentSessionId}`, opencode: `opencode --session ${s.agentSessionId}` }[s.backend];
+    const cmd = { "claude-code": `claude --resume ${s.agentSessionId}`, codex: `codex resume ${s.agentSessionId}`, pi: `pi --session ${s.agentSessionId}`, opencode: `opencode --session ${s.agentSessionId}`, antigravity: `agy --conversation ${s.agentSessionId}` }[s.backend];
     return s.agentSessionId ? `cd '${s.cwd.replace(/'/g, "'\\''")}' && ${cmd}` : null;
   }
   async prepareSession(cwd?: string) { this.sim.preparedCwd.push(cwd); return { cwd: cwd ?? this.folder(), brief: "You are in a Zotero side panel.", env: {} }; }

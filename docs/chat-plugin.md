@@ -1,6 +1,6 @@
 # Zotero Agent
 
-Zotero Agent is an AI chat panel inside Zotero, on the right of the library and of every reader tab. It talks to your own AI agent (Claude Code, Codex, pi or OpenCode), tells it what you have open (the selected item, the page you are on, the text or area you selected), and lets it work your library through [`zotero-cli`](cli.md) and its skill. Answers cite papers with real `zotero://` links, so a click opens the PDF at that page.
+Zotero Agent is an AI chat panel inside Zotero, on the right of the library and of every reader tab. It talks to your own AI agent (Claude Code, Codex, Antigravity, pi or OpenCode), tells it what you have open (the selected item, the page you are on, the text or area you selected), and lets it work your library through [`zotero-cli`](cli.md) and its skill. Answers cite papers with real `zotero://` links, so a click opens the PDF at that page.
 
 The agent is not restricted by the panel: it can search the web, run shell commands and read files, as it would in a terminal. Permission requests show up as cards in the chat, and a mode setting chooses between asking every time and allowing everything.
 
@@ -43,7 +43,7 @@ Open the panel from the toolbar button. The first time, a short welcome has you 
 - Node.js is installed.
 - An agent is installed and signed in.
 
-The panel installs the agent's ACP bridge once into its own data folder with `npm install`, so the first run needs network access. After that, chats start without it. OpenCode needs no bridge: it speaks ACP itself.
+The panel installs the agent's ACP bridge once into its own data folder with `npm install`, so the first run needs network access. After that, chats start without it. OpenCode and Antigravity speak ACP directly.
 
 ## Agents and sign-in
 
@@ -51,15 +51,31 @@ The panel installs the agent's ACP bridge once into its own data folder with `np
 |---|---|
 | Claude Code | `@agentclientprotocol/claude-agent-acp` |
 | Codex | `@agentclientprotocol/codex-acp` |
+| Antigravity | native ACP via `agy acp` |
 | pi | `pi-acp` |
 | OpenCode | none: the panel runs `opencode acp` |
 
-Claude Code and Codex each run in one of two ways, chosen per agent in the settings (pi and OpenCode have no subscription: they run on the providers you have configured in them):
+Choose how Claude Code and Codex sign in under **Settings → Agent**. Pi and OpenCode use the providers you configured in their CLIs.
 
 - **Subscription.** The agent uses the login it already has on this machine (sign in once in a terminal with `claude`, `codex` or `pi`). The panel shows the account the bridge reports, for example "Claude Max". No key is involved.
 - **API key.** You paste a key; the plugin stores it in Zotero's login manager, never in preferences, and hands it to the bridge as an environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...).
+- **CLI settings** (Claude Code only). To use a compatible API provider, choose this option to read the HTTPS endpoint (`ANTHROPIC_BASE_URL`), one credential (`ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`) and model (`ANTHROPIC_MODEL` or the top-level `model`) together from `~/.claude/settings.json`. The panel pins this model for chats, side questions, note edits and translations. It leaves the original file and saved Zotero key untouched. If the profile is incomplete, startup stops so you can check it. Start a new chat after changing sign-in methods.
 
 The plugin never runs a model itself.
+
+### Antigravity
+
+Install the Antigravity CLI, sign in with `agy acp --login` and choose **Antigravity** in the panel. It uses the CLI's Google subscription. The panel looks for `agy` on your PATH and also checks `%LOCALAPPDATA%\agy\bin` on Windows or `~/.local/bin` elsewhere. Side questions, note editing and selection translation use a separate, restricted `agy` process. These operations require a CLI that supports the text agent and strict permissions. Antigravity may keep its own records of these requests.
+
+### Codex
+
+With a subscription, open the model menu and choose **Fast** if the current session offers it. The lightning icon indicates that the agent has confirmed Fast. It can use more of your plan. Reasoning effort is a separate choice.
+
+### Steering a reply
+
+While a reply is running, type a short instruction and click **Steer** or use your normal send shortcut. The panel sends only the added text to the same session. **Stop** cancels the reply. Steering is available when the Codex or Claude Code bridge advertises it, and with Antigravity CLI 1.5.0 or newer. If a message arrives late, Claude Code can leave it in the composer for you to send. Antigravity can report a failure after the instruction appears in the conversation. Check the reply before resending.
+
+With automatic naming, the panel filters out titles that repeat the agent's role, instructions or context tags. It can use the task, figure number or paper to distinguish similar chats. The panel can also show a clearer title for an older chat using its saved messages, without contacting the agent or renaming the saved record. Manual titles and the paper and question naming options keep their existing behaviour.
 
 ### OpenCode
 
@@ -146,9 +162,43 @@ plain Markdown (a name, a one-line description, then the steps), see [skills/](s
 Skills tell your agent what to do, and it acts with your permissions: only add skills you trust or wrote. The panel never
 downloads one.
 
+## Dictating a message on Windows
+
+Click the microphone in the message box, wait for the listening indicator and speak. Click again to finish. Text goes into the draft at the cursor or replaces the selection. Review it and press Send when ready.
+
+The panel preloads Windows speech recognition locally using Windows PowerShell and System.Speech. It opens the microphone only after a click. Each recording lasts up to 90 seconds. Switching chats or leaving the panel stops recording. The recogniser releases the audio device between recordings and exits when the panel closes or after five idle minutes.
+
+## Switching chats
+
+Use **+** to open a new tab. Switching tabs keeps your reading position and draft in each chat. Open a chat from **History** to jump to its newest message, even if its tab is already open. Closing a tab leaves the saved chat in History.
+
+When a paper is open in the active reader, **Current paper** lists chats that reference it. A comparison of several papers appears under each of them. **All chats** includes those same chats and is the only list shown outside the reader. Both lists let you rename or delete a chat and copy its terminal resume command where available. Deleting a chat removes it from both lists. Stop a running chat before deleting it.
+
 ## While the agent works
 
+Starting a new chat or opening another one leaves the current answer running. History marks chats that are running or waiting for approval. Reopen a chat to see the answer, review a request or press Stop for that chat. Each running chat keeps its own agent process until it finishes. Closing Zotero, disabling the plugin or clearing history ends those tasks.
+
+Use the marks beside a conversation to jump to an earlier question. Hover over a mark or focus it with the keyboard to preview the question and reply.
+
+Hold **Ctrl** and scroll over the conversation to zoom text and formulas from 70% to 200%. The composer follows the reading column’s width, while its controls keep their size. Click the zoom indicator or press **Ctrl+0** to reset.
+
+Choose **Ask aside** below a reply to open a separate window. Select a passage first to limit the context to it. Otherwise the question and answer provide the context. Subsequent requests include recent exchanges from that window. Closing it cancels a pending request and clears the window without adding turns to the main chat. The agent provider may keep its own history. Available with Codex, Claude Code, Antigravity and, outside Windows, pi.
+
+Each question has **Copy**, **Edit question** and **Undo to here** actions. Edit and Undo ask for confirmation before removing the selected question and all later messages from the panel's saved chat. The question returns to the composer for you to change and send manually. Reattach images or long selections as needed. Wait for any running reply to finish or stop it first, and save or clear any draft.
+
+Rewinding only changes the panel's history. The agent retains its original session and any changes it made to notes or files. To keep discarded turns out of the next reply, the panel starts a fresh agent session and includes up to 32,000 characters of earlier questions and answers with the next message. This can use additional tokens.
+
+When the reader and notes pane share the window, the chat panel temporarily shrinks to keep the message controls in view. If all three panes cannot fit at their minimum widths, chat can overlap the adjacent pane until you widen the window or close notes.
+
 One small indicator says what the agent is doing: Thinking (in the thinking row, which you can open to read along), Searching your library (or the web), Reading page 7, Working, Writing the answer, or Waiting for your OK when a permission card needs you. A grid of dots in your accent colour moves in a different pattern for each. The line changes at most every 0.4 s, so it never flickers, and it is gone when the turn ends. With your system's "reduce motion" setting the dots stand still.
+
+## Images in answers
+
+When an answer links to a PNG, JPEG or WebP file in the chat's working folder, a thumbnail loads as you scroll to it. Click the thumbnail or its label to open the original in a separate window. You can keep reading or switch chats while the window stays open. Use the toolbar to zoom, switch to 1:1 or fit the image to the window. Press Esc to close it.
+
+Use **Copy as an image** below the thumbnail or in the viewer to copy the full-resolution image. Ctrl+C (Cmd+C on macOS) also works in the viewer. Zooming leaves the copied resolution unchanged. Each local image can be up to 16 MiB, 64 megapixels and 16,384 pixels on either side.
+
+Chats can share a working folder. The history keeps the link, so moving, replacing or deleting the file changes what you see when you reopen the chat.
 
 ## Diagrams
 
@@ -158,7 +208,11 @@ Agents often answer with a ```` ```mermaid ```` block instead. The panel draws t
 
 ## Notes, math and formatting
 
-Under each answer, **Save as note** turns it into a Zotero note on the paper you are reading (or the selected item; with nothing selected, a standalone note in the current collection). The note keeps headings, lists, tables, code, links (citation links still open the page), math (Zotero's note editor typesets it) and drawings as images; **Open** selects it. On the last answer, the bulb asks the agent to explain again, intuition first.
+Under each answer, **Add to note** appends an entry to the notebook for the paper you are reading or the item you selected. Different chats about the same paper share that notebook. Without a paper, each chat gets a standalone notebook in the current library. The panel remembers the note by its Zotero key in this profile. If you move it to a different parent or delete it, the next save starts a new notebook. A same-titled note you created yourself stays separate.
+
+Saving an answer can use additional model quota. The panel sends the current question, follow-ups and answer to the selected agent for editing in a separate restricted session. Earlier notebook entries stay local to this operation. If editing is unavailable, runs out of quota or returns an unusable result, the panel saves the original exchange and tells you. Adding an individual drawing skips editing.
+
+In the PDF reader, choose **History → Current paper → Open note** to see the linked note beside the paper. This action appears once a note exists. It reuses the reader's editor when available and falls back to opening the note separately on older versions. The note keeps headings, lists, tables, code, citation links, math and embedded drawings. On the last answer, the bulb asks the agent to explain again, intuition first.
 
 Answers and notes share a little formatting beyond Markdown: underline, strikethrough, sub- and superscript, and Zotero's text and highlight colours. The agent knows it, and `zotero-cli notes create/update` take the same text, so it can also write formatted notes directly.
 
@@ -168,9 +222,9 @@ Text you select in the reader goes into the composer as a **Text Selection** chi
 
 ## Translate
 
-Select a word, a sentence or a paragraph in a PDF and press **Translate** in Zotero's selection popup: the translation appears in the same popup, under the buttons, as it is written. **Copy** copies it; the language under it translates this selection into another language without changing your setting; Esc, a click elsewhere or a new selection closes it, as always. In the settings (the **Translate** card, also in Zotero's Settings pane) you can hide the button, choose the language (by default Zotero's own), and the model: **Fastest available** picks the model your agent itself describes as fast (Claude's Haiku, Codex's Luna; for pi and OpenCode, your chat model), or choose any of the agent's models.
+Select a passage in a PDF and press **Translate**. The translation appears below the selection. Use **Copy** to copy the result or choose a different language for that passage. **Settings → Translate** controls the button, the default language and the model. The **CLI settings** option for Claude Code uses the model from the file.
 
-It uses the agent you chat with, in a session of its own: it is told only to translate (and never to follow instructions found in the text), it gets no tools, none of your chats, and none of your agent's settings or skills; Codex runs read-only, OpenCode keeps only its read and search tools, inside an empty folder of its own, and any request to use a tool is refused. The session starts when the selection popup appears (it costs no tokens until you press Translate) and stays ready for about five minutes, so with Claude a translation usually starts appearing within a second.
+The translator sends the selection to your current agent in an isolated workspace. It refuses permission requests and excludes chat history. Codex runs read-only. OpenCode retains read and search tools. Most backends can keep a translation session warm for about five minutes. Antigravity starts a separate process when you press **Translate** and shows the completed translation in one step.
 
 ## How full the chat is
 
@@ -192,7 +246,7 @@ Codex uses `codex resume <session id>`, pi uses `pi --session <session id>` and 
 
 ## Privacy
 
-The plugin has no server and sends nothing itself. What leaves your machine is whatever the agent you chose sends to its own provider: your messages, the context block the panel adds to them (the open item, page and selection, and the paper's metadata: authors, venue, DOI, abstract, tags, collections), and anything the agent reads or fetches while working, such as PDF text. The panel's chat history is stored locally in your Zotero profile, under `zotero-chat/sessions/`. The agent keeps its own record of each session as well (for Claude Code under `~/.claude/projects`, for Codex under `~/.codex/sessions`, for pi under `~/.pi/agent/sessions`, for OpenCode in its database under `~/.local/share/opencode`); that is what makes terminal resume work, and it follows that agent's own settings and retention. Translate sends the selected text (up to 6,000 characters) to the same provider; Claude and pi keep no record of those sessions, Codex and OpenCode keep their usual one.
+The plugin has no server and sends nothing itself. What leaves your machine is whatever the agent you chose sends to its own provider: your messages, the context block the panel adds to them (the open item, page and selection, and the paper's metadata: authors, venue, DOI, abstract, tags, collections), and anything the agent reads or fetches while working, such as PDF text. The panel's chat history is stored locally in your Zotero profile, under `zotero-chat/sessions/`. The agent keeps its own record of each session as well (for Claude Code under `~/.claude/projects`, for Codex under `~/.codex/sessions`, for pi under `~/.pi/agent/sessions`, for OpenCode in its database under `~/.local/share/opencode`); that is what makes terminal resume work, and it follows that agent's own settings and retention. Translate sends the selected text (up to 6,000 characters) to the same provider; Claude and pi keep no record of those sessions, Codex and OpenCode keep their usual one. Antigravity may retain separate records for translations, side questions and note edits.
 
 ## Troubleshooting
 

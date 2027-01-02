@@ -3,8 +3,9 @@
 // createElement; there is no HTML string anywhere between the agent's text and the screen.
 //
 // Policy (the panel runs in a privileged window and the agent reads the web):
-//   links    http(s): and zotero: only; anything else renders as its plain text
-//   images   data:image/png|jpeg;base64 only; anything else renders as its alt text
+//   links    http(s): and zotero: only
+//   images   data:image/png|jpeg;base64 only
+//   local image references are inert metadata for a separate host check, never a DOM href or src
 //   raw HTML renders as escaped text (it is a text node, so there is nothing to escape), except the formatting
 //            subset Zotero notes have and markdown lacks: <u> <s> <del> <sub> <sup> <mark> and <span style="color: …;
 //            background-color: …"> with a palette name or a hex colour (FORMAT_TAGS); any other attribute is dropped
@@ -20,10 +21,10 @@ export interface MdEl { tag: string; attrs?: Record<string, string>; kids?: MdNo
 export const ALLOWED_TAGS: ReadonlySet<string> = new Set([
   "p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre", "code", "em", "strong", "del",
   "a", "br", "hr", "table", "thead", "tbody", "tr", "th", "td", "img", "span",
-  "codeblock", "math", "cite", "tablewrap", "diagram", "callout", "calloutTitle", "ref", "u", "sub", "sup",
+  "codeblock", "math", "cite", "tablewrap", "diagram", "callout", "calloutTitle", "ref", "u", "sub", "sup", "localImage",
 ]);
 /** `color` and `bg` (on span only) hold a validated hex colour, nothing else. */
-export const ALLOWED_ATTRS: ReadonlySet<string> = new Set(["href", "src", "alt", "title", "start", "align", "lang", "display", "class", "colspan", "open", "color", "bg", "kind", "label"]);
+export const ALLOWED_ATTRS: ReadonlySet<string> = new Set(["href", "src", "alt", "title", "start", "align", "lang", "display", "class", "colspan", "open", "color", "bg", "kind", "label", "target"]);
 /** The only class names a tree may carry (set by this file, never from agent text). */
 export const ALLOWED_CLASSES: ReadonlySet<string> = new Set(["md-raw", "md-task", "md-task--on", "md-nobr"]);
 
@@ -51,6 +52,20 @@ export function safeImageSrc(src: string | null | undefined): string | null {
   const u = src.trim();
   if (u.length > MAX_IMG) return null;
   return /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(u) ? u : null;
+}
+
+/** Recognize a path spelling only. The host must verify the file is inside the chat workspace. */
+export function isLocalImageTarget(target: string | null | undefined): boolean {
+  if (!target || target.length > 4096 || !/\.(?:png|jpe?g|webp)$/i.test(target)) return false;
+  let path: string;
+  try { path = decodeURIComponent(target.replace(/^file:\/\/(?=\/)/i, "")); }
+  catch { return false; }
+  // Strip one local root. A second slash would name a network share. Marked can also
+  // turn a leading pair of backslashes into just one, so never accept a lone one.
+  const rest = path.replace(/^\/?[a-z]:[\\/]|^\//i, "");
+  // eslint-disable-next-line no-control-regex
+  return !/[:?#<>"|\x00-\x1f\x7f-\x9f\u2028\u2029]|%[0-9a-f]{2}/i.test(rest)
+    && rest.split(/[\\/]/).every((part) => part === "." || (!!part && !/[. ]$/.test(part)));
 }
 
 export interface ZoteroLink {
@@ -192,9 +207,21 @@ const RE = {
 
 interface MathToken { type: "mathBlock" | "mathInline"; raw: string; tex: string; display: boolean }
 
-const marked = new Marked({
+const DISPLAY_OPENER = /^ {0,3}(?:\$\$|\\\[)/;
+const DISPLAY_START = new RegExp(DISPLAY_OPENER.source, "m");
+const MAX_PENDING_DISPLAY = 3 + 2 + 4000 + 1; // indent, opener, RE.block body, first half of the closer
+const makeLexer = (streaming: boolean) => new Marked({
   gfm: true,
   breaks: false,
+  tokenizer: {
+    lheading(src) {
+      // Marked tries Setext headings before letting a display interrupt the
+      // preceding paragraph. A line of "=" or "-" inside TeX is an operator.
+      const title = this.rules.block.lheading.exec(src)?.[1];
+      if (title && DISPLAY_START.test(title) && openMathAt(title) >= 0) return undefined;
+      return false;
+    },
+  },
   extensions: [
     {
       // <u>…</u>, <sub>…</sub>, <span style="color: red">…</span>: one element with its closing tag, markdown inside.
@@ -220,11 +247,16 @@ const marked = new Marked({
     {
       name: "mathBlock",
       level: "block",
-      start: (src: string) => src.match(/^ {0,3}(\$\$|\\\[)/m)?.index,
+      start: (src: string) => src.match(DISPLAY_START)?.index,
       tokenizer(src: string) {
         const m = RE.block.exec(src);
         const tex = m && (m[1] ?? m[2]);
         if (m && tex?.trim()) return { type: "mathBlock", raw: m[0], tex, display: true } satisfies MathToken;
+        // Keep a pending display in the live tail. Otherwise Markdown can
+        // commit part of a matrix as a heading or list before the close arrives.
+        if (streaming && src.length <= MAX_PENDING_DISPLAY && DISPLAY_OPENER.test(src) && openMathAt(src) === src.search(/\S/)) {
+          return plainParagraph(src);
+        }
         return undefined;
       },
     },
@@ -281,6 +313,8 @@ const marked = new Marked({
   ],
 });
 
+const marked = makeLexer(false);
+const liveMarked = makeLexer(true);
 const plainParagraph = (src: string): Token => ({ type: "paragraph", raw: src, text: src, tokens: [{ type: "text", raw: src, text: src }] }) as Tokens.Paragraph;
 
 /** Pieces of at most CHUNK characters that concatenate back to `src`, cut at blank lines where possible. */
@@ -310,13 +344,13 @@ function chunks(src: string): string[] {
  * budget; what does not fit is shown as plain paragraphs. Normal replies are one piece. A throw from
  * marked also becomes a plain paragraph. The tokens' raw text always adds up to `src`.
  */
-export function lexBlocks(src: string): Token[] {
+export function lexBlocks(src: string, streaming = false): Token[] {
   const out: Token[] = [];
   const t0 = Date.now();
   for (const piece of chunks(src)) {
     if (Date.now() - t0 > BUDGET_MS) { out.push(plainParagraph(piece)); continue; }
     try {
-      out.push(...marked.lexer(piece));
+      out.push(...(streaming ? liveMarked : marked).lexer(piece));
     } catch {
       out.push(plainParagraph(piece));
     }
@@ -506,8 +540,15 @@ function inlineRaw(tokens: Token[] | undefined, depth: number): MdNode[] {
       case "texRef": out.push(el("ref", [(t as unknown as { label: string }).label])); break;
       case "link": {
         const l = t as Tokens.Link;
-        const kids = inline(l.tokens, depth + 1);
         const href = safeHref(l.href);
+        const local = !href && isLocalImageTarget(l.href);
+        // A linked preview is one action. Keep its label and let the outer destination win.
+        const image = local && l.tokens.length === 1 && l.tokens[0]?.type === "image" ? l.tokens[0] as Tokens.Image : null;
+        let kids = image ? [image.text || ""] : inline(l.tokens, depth + 1);
+        if (href || local) {
+          for (const n of walk(kids)) if (n.tag === "localImage") { kids = [plain(kids)]; break; }
+        }
+        if (local) { out.push(el("localImage", kids, { target: l.href })); break; }
         if (!href) { out.push(...kids); break; }
         const attrs: Record<string, string> = { href };
         if (l.title) attrs.title = l.title;
@@ -519,6 +560,7 @@ function inlineRaw(tokens: Token[] | undefined, depth: number): MdNode[] {
         const i = t as Tokens.Image;
         const src = safeImageSrc(i.href);
         if (src) out.push(el("img", undefined, { src, alt: i.text || "" }));
+        else if (isLocalImageTarget(i.href)) out.push(el("localImage", [i.text || ""], { target: i.href }));
         else out.push(i.text || "");
         break;
       }

@@ -3,7 +3,10 @@ import type { ItemHit } from "../types.ts";
 import { CHIP_ICON, clear, env, errMessage, h, icon, setKids } from "./dom.ts";
 import { t } from "../i18n.ts";
 
-interface SearchSource { search(query: string): Promise<ItemHit[]> }
+interface SearchSource {
+  search(query: string): Promise<ItemHit[]>;
+  onFiles(files?: File[]): void;
+}
 
 export class SearchPopup {
   readonly el: HTMLElement;
@@ -37,6 +40,11 @@ export class SearchPopup {
     this.el.hidden = false;
     this.lastQuery = "\u0000";
     if (mode === "plus") {
+      this.el.insertBefore(h("button.btn.btn--quiet.pop__files", {
+        type: "button",
+        onclick: () => { this.close(); this.opts.onFiles(); },
+        onkeydown: (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); this.close(); } },
+      }, icon("file"), t("attach.add")), this.list);
       this.input = h("input.pop__q", {
         type: "text", placeholder: t("search.placeholder"), "aria-label": t("search.label"),
         role: "combobox", "aria-expanded": "true", "aria-controls": "zmc-hits",
@@ -56,6 +64,7 @@ export class SearchPopup {
     this.seq++;
     env.win.clearTimeout(this.timer);
     this.el.hidden = true;
+    this.el.querySelector(".pop__files")?.remove();
     this.el.querySelector(".pop__search")?.remove();
     this.input = null;
     this.hits = [];

@@ -18,6 +18,14 @@ test("each field is checked on its own: one bad value never resets the others", 
   assert.equal(readAppearance({ glass: false }).glass, false);
 });
 
+test("chat zoom scales message text independently and safely reads older settings", () => {
+  assert.equal(withDefaults({}).appearance.chatZoom, 100);
+  for (const raw of [null, "200", NaN, Infinity]) assert.equal(readAppearance({ chatZoom: raw }).chatZoom, 100);
+  assert.equal(readAppearance({ chatZoom: 42 }).chatZoom, 70);
+  assert.equal(readAppearance({ chatZoom: 500 }).chatZoom, 200);
+  assert.deepEqual(readAppearance({ chatZoom: 133, textSize: "small" }), { ...DEFAULT_APPEARANCE, textSize: "small", chatZoom: 130 });
+});
+
 test("accent: only #rrggbb; mono is the default (\"\"), and our red is a colour like any other", () => {
   for (const bad of ["red", "#fff", "#12345g", "url(x)", "#1234567", 0x2563c9]) assert.equal(readAppearance({ accent: bad }).accent, "", String(bad));
   assert.equal(readAppearance({ accent: "#CC2936" }).accent, "#cc2936");
