@@ -237,6 +237,11 @@ function toDom(node: MdNode, rc: RenderCtx): Node {
     else if (k === "color" || k === "bg") { if (tag === "span" && HEX_COLOR.test(v)) out.style.setProperty(k === "bg" ? "background-color" : "color", v); }
     else out.setAttribute(k, v);
   }
+  if (tag === "ol") {
+    // Reserve space for the widest marker, even when a list starts at 99 or is nested.
+    const last = Number(out.getAttribute("start") ?? 1) + Math.max(0, kids.length - 1);
+    out.style.setProperty("--marker-digits", `${String(last).length}ch`);
+  }
   for (const kid of kids) out.appendChild(sub(kid));
   return out;
 }

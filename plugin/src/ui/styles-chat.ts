@@ -140,9 +140,10 @@ export const CHAT_STYLES = `
 .zmc .md :is(h1, h2, h3, h4, h5, h6) { line-height: 1.35; margin: var(--s4) 0 var(--s2); font-size: calc(var(--fs-4) * var(--chat-zoom, 1)); }
 .zmc .md > :is(h1, h2, h3, h4):first-child { margin-top: 0; }
 .zmc .md h1 { font-size: calc(var(--fs-5) * var(--chat-zoom, 1)); } .zmc .md :is(h4, h5, h6) { font-size: calc(var(--fs-3) * var(--chat-zoom, 1)); color: var(--ink-muted); }
-.zmc .md :is(ul, ol) { padding-left: var(--s5); }
+.zmc .md ul { padding-inline-start: max(var(--s5), 1.25em); }
+.zmc .md ol { padding-inline-start: max(var(--s5), calc(var(--marker-digits, 1ch) + 1em)); }
 .zmc .md li { margin: var(--s1) 0; } .zmc .md li > :is(ul, ol, p) { margin: var(--s1) 0; } .zmc .md li::marker { color: var(--ink-faint); }
-.zmc .md-task { margin-right: var(--s2); color: var(--ink-muted); } .zmc .md li:has(> .md-task) { list-style: none; margin-left: calc(-1 * var(--s4)); }
+.zmc .md-task { margin-inline-end: var(--s2); color: var(--ink-muted); } .zmc .md li:has(> .md-task) { list-style: none; margin-inline-start: calc(-1 * var(--s4)); }
 .zmc .md code { font: 0.9em var(--mono); padding: 1px var(--s1); border-radius: var(--r0); background: color-mix(in srgb, var(--ink) 7%, transparent); }
 .zmc .md pre code { padding: 0; background: none; font-size: inherit; }
 .zmc .md blockquote { margin-left: 0; padding-left: var(--s3); border-left: 2px solid var(--rule-strong); color: var(--ink-muted); }

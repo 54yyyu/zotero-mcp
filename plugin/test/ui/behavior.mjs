@@ -1957,6 +1957,42 @@ await test("chat zoom: Ctrl+wheel scales messages and math, preserving the readi
   assert.equal((await metrics()).body, initial.body);
 }, { width: 350, height: 610 });
 
+await test("chat zoom: numbered lists reserve enough space for markers in a narrow panel", async (p) => {
+  await sim(p, text => { window.__zmc.sim.nextAnswer = text; }, [
+    "1. A long sentence that wraps onto the next line in a narrow panel.", "2. Two", "3. Three",
+    "", "Next", "", "9. Nine", "10. Ten",
+    "", "Nested", "", "99. Last two-digit item", "100. Three digits", "     1. Inside",
+    "", "Large start", "", "999999. Before", "1000000. After",
+    "", "- Bullet", "- [x] Task",
+  ].join("\n"));
+  await send(p, "Show numbered steps");
+  await done(p);
+  await p.waitForSelector(".md ol");
+  for (const [steps, zoom] of [[0, 100], [10, 200], [-13, 70]]) {
+    const result = await p.locator(".feed").evaluate((feed, steps) => {
+      for (let i = 0; i < Math.abs(steps); i++) {
+        feed.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaMode: 1, deltaY: steps > 0 ? -3 : 3, bubbles: true, cancelable: true }));
+      }
+      const ctx = document.createElement("canvas").getContext("2d");
+      const lists = Array.from(feed.querySelectorAll(".md ol"), ol => {
+        const li = ol.lastElementChild, font = getComputedStyle(li, "::marker");
+        ctx.font = font.fontSize + " " + font.fontFamily;
+        const last = ol.start + ol.childElementCount - 1;
+        const space = li.getBoundingClientRect().left - ol.getBoundingClientRect().left;
+        return { last, space, need: ctx.measureText(last + ". ").width };
+      });
+      return { lists, overflow: feed.scrollWidth - feed.clientWidth, zoom: window.__zmc.host.getSettings().appearance.chatZoom };
+    }, steps);
+    assert.equal(result.zoom, zoom);
+    assert.equal(result.overflow, 0);
+    assert.deepEqual(result.lists.map(l => l.last), [3, 10, 100, 1, 1000000]);
+    for (const { last, space, need } of result.lists) {
+      assert.ok(space >= need, `marker ${last} at ${result.zoom}% needs ${need}px, got ${space}px`);
+    }
+    assert.equal(result.lists[3].space, result.lists[0].space, "nested list uses its own numbering");
+  }
+}, { width: 320, height: 610 });
+
 await test("chat zoom: on a wide panel the conversation expands up to the available space", async (p) => {
   await sim(p, text => { window.__zmc.sim.nextAnswer = text; }, "Matrix rank and null space.\n\n" + WIDE_MATH);
   await send(p, "Explain the relationship between the column space and the null space. ".repeat(4));
